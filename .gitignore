@@ -12,3 +12,4 @@ classifier-worker.js
 sacred-art-list.js
 models/
 wasm/
+.live-profile/
