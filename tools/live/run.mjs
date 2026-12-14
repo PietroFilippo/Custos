@@ -6,7 +6,7 @@
 //   npm run live                          check the default pages
 //   npm run live -- https://x.com/NASA    check specific pages
 //   npm run live -- --anon --capture ...  logged out, and save X's responses as fixtures
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -253,8 +253,21 @@ async function openTab(session) {
 
 // Sign-in happens in a plain browser window, not one under remote control:
 // X's sign-in refuses browsers that report navigator.webdriver, which every
-// WebDriver session sets ("Something went wrong. Please try again.").
+// WebDriver session sets ("Something went wrong. Please try again."). It
+// starts from a clean profile, because cookies from an automated session
+// (Cloudflare's bot cookie among them) make the sign-in page silently stop.
+function resetProfile(dir) {
+  if (!existsSync(dir)) return;
+  const inUse = Object.assign(new Error('The test profile is open in a Zen window. Close that window, then run this again.'), { userFacing: true });
+  // Firefox's lock symlink (macOS, Linux); on Windows the rename below fails instead.
+  if (process.platform !== 'win32' && existsSync(path.join(dir, 'lock'))) throw inUse;
+  const old = dir + '.old-' + Date.now();
+  try { renameSync(dir, old); } catch { throw inUse; }
+  rmSync(old, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+}
+
 async function runLogin() {
+  resetProfile(persistentProfile);
   writePrefs(persistentProfile);
   console.log('Opening Zen with the test profile (' + persistentProfile + ').');
   console.log('Sign in to X in that window, then close the browser. The profile stays on this computer (git-ignored).');
@@ -358,6 +371,7 @@ async function runCheck() {
 }
 
 (command === 'login' ? runLogin() : runCheck()).catch(error => {
-  console.error(error);
+  // Expected problems (a profile in use, no browser) need no stack trace.
+  console.error(error?.userFacing ? error.message : error);
   process.exitCode = 2;
 });

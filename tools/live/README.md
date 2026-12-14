@@ -15,7 +15,7 @@ npm run live -- https://x.com/NASA         # check specific pages
 npm run live -- --anon https://x.com/NASA  # logged out, in a throwaway profile
 ```
 
-`login` opens an ordinary Zen window, not one under remote control, because X's sign-in refuses automated browsers (“Something went wrong. Please try again.”). Sign in, then close the window; the session stays in the test profile.
+`login` opens an ordinary Zen window, not one under remote control, because X's sign-in refuses automated browsers (“Something went wrong. Please try again.”). It starts from a new, empty test profile each time, since X's cookies from an automated session can make its sign-in page stop responding. Sign in, then close the window; the session stays in the test profile.
 
 Without a signed-in test profile the check runs logged out. Logged out, X shows fewer posts and no sensitive media, so a signed-in run is the real test.
 
