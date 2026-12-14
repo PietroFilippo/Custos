@@ -10,7 +10,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launch } from './bidi.mjs';
+import { spawn } from 'node:child_process';
+import { findBrowser, launch } from './bidi.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -250,13 +251,19 @@ async function openTab(session) {
   return context;
 }
 
+// Sign-in happens in a plain browser window, not one under remote control:
+// X's sign-in refuses browsers that report navigator.webdriver, which every
+// WebDriver session sets ("Something went wrong. Please try again.").
 async function runLogin() {
   writePrefs(persistentProfile);
   console.log('Opening Zen with the test profile (' + persistentProfile + ').');
   console.log('Sign in to X in that window, then close the browser. The profile stays on this computer (git-ignored).');
-  const session = await launch({ profile: persistentProfile, headless: false });
-  await session.send('browsingContext.navigate', { context: await openTab(session), url: 'https://x.com/i/flow/login', wait: 'none' });
-  await new Promise(resolve => session.proc.once('exit', resolve));
+  const args = ['--no-remote', '--profile', persistentProfile];
+  if (process.platform === 'win32') args.push('--wait-for-browser');
+  args.push('https://x.com/i/jf/onboarding/web?mode=login&redirect_after_login=%2Fhome');
+  const browser = spawn(findBrowser(), args, { stdio: 'ignore' });
+  const code = await new Promise((resolve, reject) => { browser.once('exit', resolve); browser.once('error', reject); });
+  if (code) console.log('The browser exited with code ' + code + '. If it says the profile is in use, close the other window first.');
   console.log('Browser closed. Run `npm run live` to check Custos while signed in.');
 }
 
