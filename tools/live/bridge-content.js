@@ -1,34 +1,231 @@
-// Live-test bridge, page side. Only in the harness's temporary copy of the
-// add-on. The harness evaluates code in X's page realm, which cannot reach
-// extension APIs; this relays window messages to the background bridge.
+// Live-test bridge, page side. Only in the harness's test copies of the
+// add-on, never packaged. Content scripts of one add-on share a scope in
+// Firefox, so this can read Custos's content-side state directly.
+//
+// It answers the harness two ways:
+// - automated runs ask through window messages from X's page realm, which
+//   cannot reach extension APIs;
+// - in attach mode (your everyday browser, no remote control) it watches the
+//   page itself and sends a report to the background after each page load,
+//   navigation and scroll.
 (() => {
-  const port = browser.runtime.connect({ name: 'custosLiveTest' });
-  port.onMessage.addListener(({ id, reply }) => {
-    window.postMessage({ custosLiveReply: id, payload: JSON.stringify(reply) }, '*');
+  const mediaPath = /^\/(media|tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|card_img)\//;
+  const custosUi = '.tabcloser-media-overlay, .tabcloser-lightbox, .tabcloser-controls';
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  // Post images and videos, found by their address rather than X's markup, so
+  // a markup change shows up as media that Custos never picked up.
+  function postMedia() {
+    const found = [];
+    for (const element of document.querySelectorAll('img[src], video')) {
+      if (element.closest(custosUi)) continue;
+      let url;
+      try { url = new URL(element.currentSrc || element.src || element.poster || ''); } catch { continue; }
+      const isVideo = element.tagName === 'VIDEO';
+      if (!isVideo && !(url.hostname === 'pbs.twimg.com' && mediaPath.test(url.pathname))) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) continue;
+      let where = isVideo ? 'video' : url.pathname;
+      if (isVideo && element.poster) try { where = new URL(element.poster).pathname; } catch {}
+      found.push({ element, rect, isVideo, where, kind: isVideo ? 'video' : url.pathname.split('/')[1] });
+    }
+    return found;
+  }
+
+  // What X rendered versus what Custos recognized.
+  function pageSummary() {
+    const media = postMedia().map(({ element, rect, kind, where }) => {
+      const root = element.closest('[data-tabcloser-media-state]');
+      return {
+        kind,
+        path: where,
+        inArticle: !!element.closest('article'),
+        inView: rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth,
+        state: root ? root.dataset.tabcloserMediaState : null,
+        rootTag: root ? root.tagName.toLowerCase() : null,
+      };
+    });
+    const testIds = {};
+    for (const element of document.querySelectorAll('[data-testid]')) testIds[element.dataset.testid] = (testIds[element.dataset.testid] || 0) + 1;
+    const states = {};
+    for (const element of document.querySelectorAll('[data-tabcloser-media-state]')) {
+      states[element.dataset.tabcloserMediaState] = (states[element.dataset.tabcloserMediaState] || 0) + 1;
+    }
+    return {
+      href: location.href.split('?')[0],
+      title: document.title,
+      // Links only the signed-in navigation has.
+      loggedIn: !!document.querySelector('a[href="/notifications"], a[href="/i/bookmarks"], a[href="/compose/post"], [aria-label="Account menu"]'),
+      bridge: document.documentElement.getAttribute('data-custos-live-bridge'),
+      articles: document.querySelectorAll('article').length,
+      statusLinks: document.querySelectorAll('a[href*="/status/"]').length,
+      testIdCount: Object.keys(testIds).length,
+      testIds: Object.entries(testIds).sort((a, b) => b[1] - a[1]).slice(0, 40),
+      media,
+      custos: {
+        roots: document.querySelectorAll('[data-tabcloser-media-state]').length,
+        states,
+        overlays: document.querySelectorAll('.tabcloser-media-overlay').length,
+        hiddenNames: document.querySelectorAll('[data-tabcloser-hide]').length,
+        aliases: document.querySelectorAll('.tabcloser-alias').length,
+      },
+    };
+  }
+
+  // Status IDs of the posts on the page, for the cover check.
+  function statusIds() {
+    return [...new Set([...document.querySelectorAll('[data-href*="/status/"], a[href*="/status/"]')]
+      .map(element => (element.getAttribute('data-href') || element.getAttribute('href') || '').match(/\/status\/(\d+)/)?.[1])
+      .filter(Boolean))];
+  }
+
+  // After the posts are labeled sensitive: is every post image in view hidden?
+  // What is painted over each image must be a Custos cover, or the image
+  // itself must be invisible. Media under X's own overlays is skipped.
+  function coverSummary() {
+    const results = [];
+    for (const { element, rect, where } of postMedia()) {
+      if (rect.right < 1 || rect.left > innerWidth - 1 || rect.bottom < 1 || rect.top > innerHeight - 1) continue;
+      const root = element.closest('[data-tabcloser-media-state]');
+      // Custos blurs the media cell's children, so look up from the image too.
+      let invisible = false;
+      for (let node = element; node && node !== document.body && !invisible; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        invisible = style.visibility === 'hidden' || style.opacity === '0' || /blur\((?!0)/.test(style.filter);
+      }
+      // Several points down the middle, since X's sign-in prompts can cover part of a post.
+      let covered = false, own = false;
+      for (const fraction of [0.5, 0.3, 0.15, 0.7]) {
+        const x = Math.min(Math.max(rect.left + rect.width / 2, 1), innerWidth - 1);
+        const y = rect.top + rect.height * fraction;
+        if (y < 1 || y > innerHeight - 1) continue;
+        const top = document.elementFromPoint(x, y);
+        if (!top) continue;
+        covered = !!top.closest('.tabcloser-media-overlay');
+        own = covered || top === element || element.contains(top) || !!root?.contains(top) || !!top.closest('a, [data-href]')?.contains(element);
+        if (own) break;
+      }
+      if (!own && !invisible) { results.push({ path: where, skipped: 'under the page’s own overlay' }); continue; }
+      results.push({ path: where, state: root ? root.dataset.tabcloserMediaState : null, covered, invisible, hidden: covered || invisible });
+    }
+    return results;
+  }
+
+  function contentState() {
+    return {
+      pagePayloadsWanted: typeof pagePayloadsWanted === 'undefined' ? 'unreachable' : pagePayloadsWanted,
+      pageScriptsQueued: typeof pageScripts === 'undefined' ? 'unreachable' : pageScripts.size,
+      pageScriptBytes: typeof pageScriptBytes === 'undefined' ? 'unreachable' : pageScriptBytes,
+      mode: typeof mode === 'undefined' ? 'unreachable' : mode,
+      sensitiveUrls: typeof sensitiveUrls === 'undefined' ? 'unreachable' : sensitiveUrls.size,
+    };
+  }
+
+  const local = {
+    summary: () => ({ ok: true, page: pageSummary() }),
+    statusIds: () => ({ ok: true, ids: statusIds() }),
+    covers: () => ({ ok: true, covers: coverSummary() }),
+    content: () => ({ ok: true, ...contentState() }),
+  };
+
+  // Firefox suspends an idle background page, which closes this port; the
+  // next request opens a new one, which starts the background again.
+  let port = null, nextId = 0;
+  const pending = new Map();
+  function connect() {
+    port = browser.runtime.connect({ name: 'custosLiveTest' });
+    port.onMessage.addListener(message => {
+      if (message?.attach) { startAttach(message.attach); return; }
+      const resolve = pending.get(message?.id);
+      if (resolve) { pending.delete(message.id); resolve(message.reply); }
+    });
+    port.onDisconnect.addListener(() => {
+      port = null;
+      for (const resolve of pending.values()) resolve({ ok: false, error: 'disconnected' });
+      pending.clear();
+    });
+  }
+  const request = message => new Promise(resolve => {
+    if (!port) connect();
+    const id = 'c' + (++nextId);
+    pending.set(id, resolve);
+    setTimeout(() => { if (pending.delete(id)) resolve({ ok: false, error: 'no reply' }); }, 20000);
+    try { port.postMessage({ ...message, id }); } catch {
+      // Closed before onDisconnect ran.
+      connect();
+      port.postMessage({ ...message, id });
+    }
   });
+  // Once more if the background was asleep and the port closed on the way.
+  const ask = async message => {
+    const reply = await request(message);
+    return reply?.error === 'disconnected' ? request(message) : reply;
+  };
+  connect();
+
   window.addEventListener('message', event => {
     if (event.source !== window || typeof event.data?.custosLiveRequest !== 'string') return;
     let message;
     try { message = JSON.parse(event.data.payload); } catch { return; }
-    if (message.action === 'content') {
-      // Content-side state. Firefox content scripts of one add-on share a
-      // scope, so the coordinator's top-level bindings are readable here.
+    const id = event.data.custosLiveRequest;
+    const answer = reply => window.postMessage({ custosLiveReply: id, payload: JSON.stringify(reply) }, '*');
+    if (local[message.action]) {
       let reply;
-      try {
-        reply = {
-          ok: true,
-          pagePayloadsWanted: typeof pagePayloadsWanted === 'undefined' ? 'unreachable' : pagePayloadsWanted,
-          pageScriptsQueued: typeof pageScripts === 'undefined' ? 'unreachable' : pageScripts.size,
-          pageScriptBytes: typeof pageScriptBytes === 'undefined' ? 'unreachable' : pageScriptBytes,
-          mode: typeof mode === 'undefined' ? 'unreachable' : mode,
-          sensitiveUrls: typeof sensitiveUrls === 'undefined' ? 'unreachable' : sensitiveUrls.size,
-          log: globalThis.__custosLiveContentLog || [],
-        };
-      } catch (error) { reply = { ok: false, error: String(error) }; }
-      window.postMessage({ custosLiveReply: event.data.custosLiveRequest, payload: JSON.stringify(reply) }, '*');
+      try { reply = local[message.action](); } catch (error) { reply = { ok: false, error: String(error?.stack || error) }; }
+      answer(reply);
       return;
     }
-    port.postMessage({ ...message, id: event.data.custosLiveRequest });
+    request(message).then(answer);
   });
+
+  // Attach mode: report each page once it has settled, again after scrolling
+  // (at most every 15 seconds, six times a page), and only while the tab is
+  // in view. The cover check labels every post on the page sensitive, which
+  // blurs it until reload, so it runs only when asked for, once a page.
+  let attached = false;
+  function startAttach({ wait = 12, covers = false } = {}) {
+    if (attached || window.top !== window) return;
+    attached = true;
+    let href = location.href, since = Date.now(), timer = null, reports = 0, lastReport = 0, covered = false, deferred = null, busy = false;
+    const schedule = (delay, reason) => { clearTimeout(timer); timer = setTimeout(() => send(reason), delay); };
+    // X's data for a page can arrive just before its address changes.
+    const pageStart = (reason, start = Date.now() - 1500) => {
+      href = location.href; since = start; reports = 0; covered = false; deferred = null;
+      schedule(wait * 1000, reason);
+    };
+    const loadedAt = Math.floor(performance.timeOrigin) || Date.now();
+    async function send(reason) {
+      if (document.visibilityState !== 'visible') { deferred = reason; return; }
+      if (busy) { schedule(2000, reason); return; }
+      busy = true;
+      try {
+        const page = pageSummary();
+        let coverResult = null;
+        if (covers && !covered) {
+          covered = true;
+          const labeled = await ask({ action: 'label', tweetIds: statusIds() });
+          await sleep(2500);
+          coverResult = { labeled, items: coverSummary() };
+        }
+        await ask({ action: 'attachReport', reason, since, loadedAt, page, content: contentState(), covers: coverResult });
+        reports++;
+        lastReport = Date.now();
+      } finally {
+        busy = false;
+      }
+    }
+    // X navigates without reloading the page when signed in.
+    setInterval(() => { if (location.href !== href) pageStart('navigation'); }, 500);
+    addEventListener('scroll', () => {
+      if (!reports || reports >= 6) return;
+      schedule(Math.max(3000, 15000 - (Date.now() - lastReport)), 'scroll');
+    }, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && deferred) { const reason = deferred; deferred = null; schedule(1500, reason); }
+    });
+    if (document.readyState === 'complete') pageStart('load', loadedAt);
+    else addEventListener('load', () => pageStart('load', loadedAt), { once: true });
+  }
+
   document.documentElement.setAttribute('data-custos-live-bridge', 'ready');
 })();

@@ -99,7 +99,8 @@ npm test                # unit, DOM, and background tests
 npm run lint:extension  # web-ext lint on dist/
 npm run package         # artifacts/custos-<version>.zip, the file uploaded to AMO
 npm run package:source  # artifacts/custos-<version>-source.zip, the source archive for review
-npm run live            # run Custos in Zen or Firefox against the real x.com (tools/live/README.md)
+npm run live            # run Custos in Zen or Firefox against the real x.com, logged out (tools/live/README.md)
+npm run live -- attach  # the same signed in, in your everyday Zen while you browse X
 ```
 
 `npm run build` bundles the classifier (`classifier-runtime.js`, `classifier-worker.js`) from `classifier-entry.js` and `classifier-worker-entry.js` with esbuild, copies the NSFWJS model and the TensorFlow.js WebAssembly binaries from `node_modules`, writes `sacred-art-list.js` from `assets/sacred-art/CREDITS.json`, and re-encodes the paintings at JPEG quality 82. Every other file is copied unchanged. No build step downloads anything.
@@ -127,7 +128,7 @@ Maintainers refresh the adult-domain snapshot with `npm run update:adult-list` (
 | `icons/` | Lowered-eye icon (`custos.svg`) with PNG exports |
 | `scripts/` | Build, package, model evaluation, and list update scripts |
 | `test/` | Automated tests (`npm test`) |
-| `tools/live/` | Live check against x.com in Zen or Firefox over WebDriver BiDi (`npm run live`); not packaged |
+| `tools/live/` | Live check against x.com: automated over WebDriver BiDi (`npm run live`), or in your everyday Zen (`npm run live -- attach`); not packaged |
 
 ## License and credits
 

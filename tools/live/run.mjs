@@ -1,21 +1,19 @@
 #!/usr/bin/env node
-// Live check of Custos against the real X in Zen (or Firefox), driven over
-// WebDriver BiDi. See tools/live/README.md.
+// Live check of Custos against the real X. See tools/live/README.md.
 //
-//   npm run live -- login                 sign in to X once in a dedicated test profile
-//   npm run live                          check the default pages
-//   npm run live -- https://x.com/NASA    check specific pages
-//   npm run live -- --anon --capture ...  logged out, and save X's responses as fixtures
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+//   npm run live                          logged out, in a throwaway Zen profile under remote control
+//   npm run live -- https://x.com/NASA    the same, on specific pages
+//   npm run live -- attach                signed in: in your everyday Zen, while you browse X
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
-import { findBrowser, launch } from './bidi.mjs';
+import { launch } from './bidi.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
-const persistentProfile = path.join(root, '.live-profile');
 
 const args = process.argv.slice(2);
 const flags = new Map();
@@ -25,16 +23,16 @@ for (const arg of args) {
   if (match) flags.set(match[1], match[2] ?? true);
   else positional.push(arg);
 }
-const command = positional[0] === 'login' ? 'login' : 'check';
+const command = ['attach', 'login'].includes(positional[0]) ? positional[0] : 'check';
 const urls = positional.filter(value => /^https?:\/\//.test(value));
-const headless = !flags.has('headed') && command !== 'login';
+const headless = !flags.has('headed');
 const waitSec = Number(flags.get('wait') || 12);
 const scrolls = Number(flags.get('scroll') ?? 2);
 const capture = flags.has('capture');
-const anonymous = flags.has('anon') || (command === 'check' && !existsSync(persistentProfile));
 
-// Settings the check runs with. "full" is labels + classifier with profile
-// protection for flagged accounts, so every page-side path is exercised.
+// Settings for the test copy. "full" is labels + classifier with profile
+// protection for flagged accounts, so every page-side path is exercised. The
+// test copy keeps them in its own storage, never in your installed Custos.
 const presets = {
   full: {
     x: { labeled: true, model: true, sensitivity: 'balanced', replaceText: false, groupMedia: false },
@@ -49,6 +47,7 @@ if (!settings) throw new Error('Unknown --settings; use ' + Object.keys(presets)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const outDir = path.resolve(String(flags.get('out') || path.join(root, 'artifacts', 'live', stamp)));
+const userFacing = message => Object.assign(new Error(message), { userFacing: true });
 
 function writePrefs(profile) {
   mkdirSync(profile, { recursive: true });
@@ -67,14 +66,33 @@ function writePrefs(profile) {
     .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n') + '\n');
 }
 
-// A temporary copy of the add-on with the bridge scripts added. The real
-// manifest is never modified.
-function buildTestCopy() {
+function hashTree(dir, hash = createHash('sha256'), sub = '') {
+  const entries = readdirSync(path.join(dir, sub), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+  for (const entry of entries) {
+    const relative = sub ? sub + '/' + entry.name : entry.name;
+    if (entry.isDirectory()) hashTree(dir, hash, relative);
+    else hash.update(relative + '\0').update(readFileSync(path.join(dir, relative)));
+  }
+  return hash;
+}
+
+// A copy of the add-on with the bridge scripts added, in a temporary folder.
+// The real manifest is never modified. The build ID changes only when the
+// add-on, the bridges or the configuration change.
+//
+// The attach copy runs next to your installed Custos, so it has an ID (and
+// storage) of its own: Firefox deletes an add-on's data when a temporary
+// add-on with the same ID is removed. It may read whether the installed
+// Custos is on (the management permission), since both on one page would
+// spoil the check.
+const installedId = 'custos@pietrofilippo';
+const attachId = 'custos-live-test@pietrofilippo';
+function buildTestCopy(liveConfig) {
   for (const generated of ['classifier-runtime.js', 'classifier-worker.js', 'sacred-art-list.js', 'models', 'wasm']) {
-    if (!existsSync(path.join(root, generated))) throw new Error('Missing ' + generated + '; run `npm run build` first.');
+    if (!existsSync(path.join(root, generated))) throw userFacing('Missing ' + generated + '; run `npm run build` first.');
   }
   const target = mkdtempSync(path.join(tmpdir(), 'custos-live-ext-'));
-  const skip = new Set(['.git', 'node_modules', 'artifacts', 'design', 'dist', 'docs', 'test', 'tools', 'scripts', '.live-profile', '.model-corpus', 'coverage']);
+  const skip = new Set(['.git', 'node_modules', 'artifacts', 'design', 'dist', 'docs', 'test', 'tools', 'scripts', '.model-corpus', 'coverage']);
   cpSync(root, target, {
     recursive: true,
     filter: source => {
@@ -85,16 +103,26 @@ function buildTestCopy() {
     },
   });
   const manifest = JSON.parse(readFileSync(path.join(target, 'manifest.json'), 'utf8'));
-  writeFileSync(path.join(target, 'live-test-config.js'), 'globalThis.CUSTOS_LIVE_TEST = ' + JSON.stringify({ settings }) + ';\n');
   cpSync(path.join(here, 'bridge-background.js'), path.join(target, 'live-bridge-background.js'));
   cpSync(path.join(here, 'bridge-content.js'), path.join(target, 'live-bridge-content.js'));
   manifest.background.scripts.push('live-test-config.js', 'live-bridge-background.js');
   manifest.content_scripts.push({ matches: manifest.content_scripts[0].matches, js: ['live-bridge-content.js'], run_at: 'document_start' });
+  if (liveConfig.attach) {
+    manifest.name = 'Custos (live test)';
+    manifest.browser_specific_settings.gecko.id = attachId;
+    manifest.permissions.push('management');
+  }
   writeFileSync(path.join(target, 'manifest.json'), JSON.stringify(manifest, null, 2));
-  return target;
+  // The build ID covers every file as written, the configuration included.
+  const writeConfig = config => writeFileSync(path.join(target, 'live-test-config.js'), 'globalThis.CUSTOS_LIVE_TEST = ' + JSON.stringify(config) + ';\n');
+  writeConfig(liveConfig);
+  const build = hashTree(target).digest('hex').slice(0, 12);
+  if (liveConfig.attach) writeConfig({ ...liveConfig, attach: { ...liveConfig.attach, build } });
+  return { target, build };
 }
 
-// Runs in X's page realm and asks the background bridge for its report.
+// Runs in X's page realm and asks the bridge, which relays to the background
+// unless the content side can answer itself.
 const bridgeCall = message => `new Promise((resolve) => {
   const id = 'r' + Math.random().toString(36).slice(2);
   const timer = setTimeout(() => { removeEventListener('message', onReply); resolve(JSON.stringify({ ok: false, error: 'bridge timeout' })); }, 8000);
@@ -108,105 +136,17 @@ const bridgeCall = message => `new Promise((resolve) => {
   postMessage({ custosLiveRequest: id, payload: ${JSON.stringify(JSON.stringify(message))} }, '*');
 })`;
 
-// Page summary: what X rendered versus what Custos recognized. Media is
-// found by its image host and path, independent of X's markup, so a markup
-// change shows up as media that Custos never picked up.
-const pageSummary = `(() => {
-  const mediaPath = /^\\/(media|tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|card_img)\\//;
-  const custosUi = '.tabcloser-media-overlay, .tabcloser-lightbox, .tabcloser-controls';
-  const visible = element => { const rect = element.getBoundingClientRect(); return rect.width >= 40 && rect.height >= 40; };
-  const media = [];
-  for (const element of document.querySelectorAll('img[src], video')) {
-    if (element.closest(custosUi)) continue;
-    let url;
-    try { url = new URL(element.currentSrc || element.src || element.poster || ''); } catch { continue; }
-    const isVideo = element.tagName === 'VIDEO';
-    if (!isVideo && !(url.hostname === 'pbs.twimg.com' && mediaPath.test(url.pathname))) continue;
-    if (!visible(element)) continue;
-    const root = element.closest('[data-tabcloser-media-state]');
-    media.push({
-      kind: isVideo ? 'video' : url.pathname.split('/')[1],
-      path: isVideo ? (element.poster ? new URL(element.poster).pathname : 'video') : url.pathname,
-      inArticle: !!element.closest('article'),
-      state: root ? root.dataset.tabcloserMediaState : null,
-      rootTag: root ? root.tagName.toLowerCase() : null,
-    });
-  }
-  const testIds = {};
-  for (const element of document.querySelectorAll('[data-testid]')) testIds[element.dataset.testid] = (testIds[element.dataset.testid] || 0) + 1;
-  return JSON.stringify({
-    href: location.href,
-    title: document.title,
-    loggedIn: !!document.querySelector('a[href="/compose/post"], a[href="/home"][aria-label], [aria-label="Account menu"]'),
-    bridge: document.documentElement.getAttribute('data-custos-live-bridge'),
-    articles: document.querySelectorAll('article').length,
-    statusLinks: document.querySelectorAll('a[href*="/status/"]').length,
-    testIdCount: Object.keys(testIds).length,
-    testIds: Object.entries(testIds).sort((a, b) => b[1] - a[1]).slice(0, 40),
-    media,
-    custos: {
-      roots: document.querySelectorAll('[data-tabcloser-media-state]').length,
-      states: [...document.querySelectorAll('[data-tabcloser-media-state]')].reduce((counts, element) => {
-        counts[element.dataset.tabcloserMediaState] = (counts[element.dataset.tabcloserMediaState] || 0) + 1; return counts;
-      }, {}),
-      overlays: document.querySelectorAll('.tabcloser-media-overlay').length,
-      hiddenNames: document.querySelectorAll('[data-tabcloser-hide]').length,
-      aliases: document.querySelectorAll('.tabcloser-alias').length,
-    },
-  });
-})()`;
-
-// Status IDs of the posts on screen, for the cover check.
-const statusIds = `JSON.stringify([...new Set([...document.querySelectorAll('[data-href*="/status/"], a[href*="/status/"]')]
-  .map(element => (element.getAttribute('data-href') || element.getAttribute('href') || '').match(/\\/status\\/(\\d+)/)?.[1])
-  .filter(Boolean))])`;
-
-// After the posts are labeled sensitive: is every post image in view hidden?
-// What is painted at the middle of each image must be a Custos cover, or the
-// image itself must be invisible. Media under X's own overlays is skipped.
-const coverSummary = `(() => {
-  const mediaPath = /^\\/(media|tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|card_img)\\//;
-  const custosUi = '.tabcloser-media-overlay, .tabcloser-lightbox, .tabcloser-controls';
-  const results = [];
-  for (const element of document.querySelectorAll('img[src], video')) {
-    if (element.closest(custosUi)) continue;
-    let url;
-    try { url = new URL(element.currentSrc || element.src || element.poster || ''); } catch { continue; }
-    const isVideo = element.tagName === 'VIDEO';
-    if (!isVideo && !(url.hostname === 'pbs.twimg.com' && mediaPath.test(url.pathname))) continue;
-    const rect = element.getBoundingClientRect();
-    if (rect.width < 40 || rect.height < 40) continue;
-    if (rect.right < 1 || rect.left > innerWidth - 1 || rect.bottom < 1 || rect.top > innerHeight - 1) continue;
-    const where = isVideo ? (element.poster ? new URL(element.poster).pathname : 'video') : url.pathname;
-    const root = element.closest('[data-tabcloser-media-state]');
-    // Custos blurs the media cell's children, so look up from the image too.
-    let invisible = false;
-    for (let node = element; node && node !== document.body && !invisible; node = node.parentElement) {
-      const style = getComputedStyle(node);
-      invisible = style.visibility === 'hidden' || style.opacity === '0' || /blur\\((?!0)/.test(style.filter);
-    }
-    // Several points down the middle, since X's sign-in prompts can cover part of a post.
-    let covered = false, own = false;
-    for (const fraction of [0.5, 0.3, 0.15, 0.7]) {
-      const x = Math.min(Math.max(rect.left + rect.width / 2, 1), innerWidth - 1);
-      const y = rect.top + rect.height * fraction;
-      if (y < 1 || y > innerHeight - 1) continue;
-      const top = document.elementFromPoint(x, y);
-      if (!top) continue;
-      covered = !!top.closest('.tabcloser-media-overlay');
-      own = covered || top === element || element.contains(top) || !!root?.contains(top) || !!top.closest('a, [data-href]')?.contains(element);
-      if (own) break;
-    }
-    if (!own && !invisible) { results.push({ path: where, skipped: 'under the page\u2019s own overlay' }); continue; }
-    results.push({ path: where, state: root ? root.dataset.tabcloserMediaState : null, covered, invisible, hidden: covered || invisible });
-  }
-  return JSON.stringify(results);
-})()`;
+const sumData = data => Object.values(data || {}).reduce((sum, item) => ({
+  graphql: sum.graphql + (item.graphql || 0), embedded: sum.embedded + (item.embedded || 0),
+  payloads: sum.payloads + (item.payloads || 0), tweets: sum.tweets + (item.tweets || 0),
+}), { graphql: 0, embedded: 0, payloads: 0, tweets: 0 });
 
 function judge(page, bridge, browserApi) {
   const checks = [];
   const add = (status, name, detail) => checks.push({ status, name, detail });
-  add(page.bridge === 'ready' ? 'pass' : 'fail', 'Content scripts injected', page.bridge === 'ready' ? 'bridge ready' : 'the X content scripts did not run');
+  const injected = page?.bridge === 'ready';
+  add(injected ? 'pass' : 'fail', 'Content scripts injected', injected ? 'bridge ready' : 'the X content scripts did not run');
+  if (!injected) return checks;
   if (!bridge?.ok) {
     add('fail', 'Background reachable', bridge?.error || 'no reply');
     return checks;
@@ -216,17 +156,17 @@ function judge(page, bridge, browserApi) {
     ? 'tab ' + visibleTabs.map(tab => tab.id).join(', ')
     : 'browser.tabs sees no X tab, so nothing Custos sends to a tab can arrive');
   const xOn = bridge.xProtection.labeled.enabled || bridge.xProtection.model.enabled;
+  if (!xOn) add('warn', 'X protection', 'off in the settings, so the data and media checks were skipped');
   // X's data reaches Custos two ways: GraphQL responses, and data embedded in
   // server-rendered pages. Posts on screen with no recognized posts in that
   // data means X changed its format (or where it sends it).
-  const health = Object.values(bridge.xData || {}).reduce((sum, item) => ({
-    graphql: sum.graphql + item.graphql, embedded: sum.embedded + item.embedded,
-    payloads: sum.payloads + item.payloads, tweets: sum.tweets + item.tweets,
-  }), { graphql: 0, embedded: 0, payloads: 0, tweets: 0 });
+  const health = sumData(bridge.xData);
   const graphqlSeen = browserApi.filter(item => /\/graphql\/[^/]+\/[A-Za-z]+$/.test(item.url.split('?')[0])).length;
   if (xOn) {
     const detail = `${health.tweets} posts recognized in ${health.payloads} payloads (${health.graphql} GraphQL responses, ${health.embedded} server-rendered batches; the browser saw ${graphqlSeen} GraphQL requests)`;
+    const sinceLoad = bridge.xDataSinceLoad ? sumData(bridge.xDataSinceLoad) : null;
     if (health.tweets > 0) add('pass', 'X data read', detail);
+    else if (sinceLoad?.tweets > 0) add('warn', 'X data read', `X sent no new posts for this page (it can show posts it loaded earlier); ${sinceLoad.tweets} posts recognized in this tab since it loaded`);
     else if (page.articles > 0) add('fail', 'X data read', 'posts are on screen but none were recognized in X\'s data: ' + detail);
     else add('warn', 'X data read', detail);
     const media = page.media.filter(item => item.inArticle || item.kind === 'video');
@@ -234,12 +174,36 @@ function judge(page, bridge, browserApi) {
     if (!media.length) add('warn', 'Media discovered', 'no post media visible on this page');
     else if (missed.length) add('fail', 'Media discovered', `${missed.length} of ${media.length} visible media items have no Custos state (e.g. ${missed.slice(0, 3).map(item => item.path).join(', ')})`);
     else add('pass', 'Media discovered', `${media.length} visible media items, all tracked (${JSON.stringify(page.custos.states)})`);
-    const stuck = media.filter(item => item.state === 'pending');
-    if (stuck.length) add('warn', 'Media decided', `${stuck.length} still pending after the wait`);
+    // Custos classifies media as it scrolls into view; until then it stays hidden.
+    const pending = media.filter(item => item.state === 'pending');
+    const stuck = pending.filter(item => item.inView !== false);
+    if (stuck.length) add('warn', 'Media decided', `${stuck.length} in view still pending after the wait${pending.length > stuck.length ? ` (and ${pending.length - stuck.length} further down the page)` : ''}`);
   }
-  const errors = bridge.logs.filter(item => item.level === 'error');
+  const errors = (bridge.logs || []).filter(item => item.level === 'error');
   add(errors.length ? 'warn' : 'pass', 'Background errors', errors.length ? errors.slice(0, 3).map(item => item.text.slice(0, 200)).join(' | ') : 'none');
   return checks;
+}
+
+// After every post on the page was labeled sensitive: is each post image in view hidden?
+function judgeCovers(labeled, covers) {
+  const checked = (covers || []).filter(item => !item.skipped);
+  const open = checked.filter(item => !item.hidden);
+  if (!labeled?.ok) return { status: 'fail', name: 'Covers', detail: 'could not label posts: ' + (labeled?.error || 'no reply') };
+  if (!checked.length) return { status: 'warn', name: 'Covers', detail: `labeled ${labeled.tweetIds} posts; no post media in view to check` };
+  if (open.length) return { status: 'fail', name: 'Covers', detail: `${open.length} of ${checked.length} labeled media in view still visible (e.g. ${open.slice(0, 3).map(item => item.path + ' ' + item.state).join(', ')})` };
+  return { status: 'pass', name: 'Covers', detail: `all ${checked.length} labeled media in view hidden (${checked.filter(item => item.covered).length} under a cover)` };
+}
+
+function printResult(heading, checks) {
+  console.log('\n' + heading);
+  for (const check of checks) console.log(`  ${check.status.toUpperCase().padEnd(4)} ${check.name}: ${check.detail}`);
+}
+
+function finish(results) {
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(results, null, 1));
+  const failed = results.some(result => result.checks.some(check => check.status === 'fail'));
+  console.log(`\n${failed ? 'FAILED' : results.length ? 'OK' : 'NO PAGES CHECKED'}: report${results.length ? ' and screenshots' : ''} in ${outDir}`);
+  process.exitCode = failed || !results.length ? 1 : 0;
 }
 
 // Zen opens its first window on a placeholder "empty tab" that it hides from
@@ -251,49 +215,21 @@ async function openTab(session) {
   return context;
 }
 
-// Sign-in happens in a plain browser window, not one under remote control:
-// X's sign-in refuses browsers that report navigator.webdriver, which every
-// WebDriver session sets ("Something went wrong. Please try again."). It
-// starts from a clean profile, because cookies from an automated session
-// (Cloudflare's bot cookie among them) make the sign-in page silently stop.
-function resetProfile(dir) {
-  if (!existsSync(dir)) return;
-  const inUse = Object.assign(new Error('The test profile is open in a Zen window. Close that window, then run this again.'), { userFacing: true });
-  // Firefox's lock symlink (macOS, Linux); on Windows the rename below fails instead.
-  if (process.platform !== 'win32' && existsSync(path.join(dir, 'lock'))) throw inUse;
-  const old = dir + '.old-' + Date.now();
-  try { renameSync(dir, old); } catch { throw inUse; }
-  rmSync(old, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
-}
-
-async function runLogin() {
-  resetProfile(persistentProfile);
-  writePrefs(persistentProfile);
-  console.log('Opening Zen with the test profile (' + persistentProfile + ').');
-  console.log('Sign in to X in that window, then close the browser. The profile stays on this computer (git-ignored).');
-  const args = ['--no-remote', '--profile', persistentProfile];
-  if (process.platform === 'win32') args.push('--wait-for-browser');
-  args.push('https://x.com/i/jf/onboarding/web?mode=login&redirect_after_login=%2Fhome');
-  const browser = spawn(findBrowser(), args, { stdio: 'ignore' });
-  const code = await new Promise((resolve, reject) => { browser.once('exit', resolve); browser.once('error', reject); });
-  if (code) console.log('The browser exited with code ' + code + '. If it says the profile is in use, close the other window first.');
-  console.log('Browser closed. Run `npm run live` to check Custos while signed in.');
-}
-
+// Automated, logged out: X refuses to sign in browsers under remote control,
+// so signed-in checks use attach mode instead.
 async function runCheck() {
   mkdirSync(outDir, { recursive: true });
-  const profile = anonymous ? mkdtempSync(path.join(tmpdir(), 'custos-live-profile-')) : persistentProfile;
+  const profile = mkdtempSync(path.join(tmpdir(), 'custos-live-profile-'));
   writePrefs(profile);
-  const extension = buildTestCopy();
-  const targets = urls.length ? urls : anonymous
-    ? ['https://x.com/NASA']
-    : ['https://x.com/home', 'https://x.com/NASA/media'];
-  console.log(`Custos live check: ${anonymous ? 'logged-out temporary profile' : 'signed-in test profile'}, settings "${flags.get('settings') || 'full'}", report in ${outDir}`);
+  const { target: extension } = buildTestCopy({ settings });
+  const targets = urls.length ? urls : ['https://x.com/NASA'];
+  console.log(`Custos live check: logged out, throwaway profile, settings "${flags.get('settings') || 'full'}", report in ${outDir}`);
   const session = await launch({ profile, headless, width: 1280, height: 1400 });
   const results = [];
   try {
     await session.send('webExtension.install', { extensionData: { type: 'path', path: extension } });
     const context = await openTab(session);
+    const ask = async message => JSON.parse(await session.evaluate(context, bridgeCall(message)));
     const responses = [];
     session.on(event => {
       if (event.method === 'network.responseCompleted') responses.push(event.params);
@@ -303,7 +239,7 @@ async function runCheck() {
     await sleep(2000); // the bridge applies settings right after Custos boots
     for (const [index, url] of targets.entries()) {
       responses.length = 0;
-      if (index > 0) await session.evaluate(context, bridgeCall({ action: 'reset' })).catch(() => {});
+      if (index > 0) await ask({ action: 'reset' }).catch(() => {});
       const since = Date.now();
       await session.send('browsingContext.navigate', { context, url, wait: 'complete' });
       await sleep(waitSec * 1000);
@@ -313,10 +249,12 @@ async function runCheck() {
       }
       await session.evaluate(context, 'scrollTo(0, 0)', { awaitPromise: false });
       await sleep(2500);
-      const page = JSON.parse(await session.evaluate(context, pageSummary, { awaitPromise: false }));
-      const bridge = JSON.parse(await session.evaluate(context, bridgeCall({ action: 'report', since })));
-      const content = JSON.parse(await session.evaluate(context, bridgeCall({ action: 'content' })));
-      const probe = JSON.parse(await session.evaluate(context, bridgeCall({ action: 'probe' })));
+      const injected = await session.evaluate(context, 'document.documentElement.getAttribute("data-custos-live-bridge")', { awaitPromise: false });
+      const summary = injected === 'ready' ? await ask({ action: 'summary' }) : null;
+      const page = summary?.ok ? summary.page : { bridge: injected || null, href: url, media: [] };
+      const bridge = injected === 'ready' ? await ask({ action: 'report', since }) : null;
+      const content = injected === 'ready' ? await ask({ action: 'content' }) : null;
+      const probe = injected === 'ready' ? await ask({ action: 'probe' }) : null;
       const browserApi = responses.map(item => ({ url: item.request.url, status: item.response.status }))
         .filter(item => /api\.x\.com|\/i\/api\//.test(item.url));
       const checks = judge(page, bridge, browserApi);
@@ -338,40 +276,176 @@ async function runCheck() {
         }
         record.html = await session.evaluate(context, '(document.querySelector("main") || document.body).outerHTML', { awaitPromise: false });
       }
-      if (!flags.has('no-covers') && settings.x?.labeled !== false) {
+      if (injected === 'ready' && !flags.has('no-covers') && settings.x?.labeled !== false) {
         // Last, since it changes the page: label every post and look at the covers.
-        const ids = JSON.parse(await session.evaluate(context, statusIds, { awaitPromise: false }));
-        const labeled = JSON.parse(await session.evaluate(context, bridgeCall({ action: 'label', tweetIds: ids })));
+        const { ids = [] } = await ask({ action: 'statusIds' });
+        const labeled = await ask({ action: 'label', tweetIds: ids });
         await sleep(2500);
-        const covers = JSON.parse(await session.evaluate(context, coverSummary, { awaitPromise: false }));
+        const { covers = [] } = await ask({ action: 'covers' });
         const coverShot = await session.send('browsingContext.captureScreenshot', { context });
         writeFileSync(path.join(outDir, name + '-covered.png'), Buffer.from(coverShot.data, 'base64'));
-        const checked = covers.filter(item => !item.skipped);
-        const open = checked.filter(item => !item.hidden);
-        if (!labeled.ok) checks.push({ status: 'fail', name: 'Covers', detail: 'could not label posts: ' + (labeled.error || 'no reply') });
-        else if (!checked.length) checks.push({ status: 'warn', name: 'Covers', detail: `labeled ${labeled.tweetIds} posts; no post media in view to check` });
-        else if (open.length) checks.push({ status: 'fail', name: 'Covers', detail: `${open.length} of ${checked.length} labeled media in view still visible (e.g. ${open.slice(0, 3).map(item => item.path + ' ' + item.state).join(', ')})` });
-        else checks.push({ status: 'pass', name: 'Covers', detail: `all ${checked.length} labeled media in view hidden (${checked.filter(item => item.covered).length} under a cover)` });
+        checks.push(judgeCovers(labeled, covers));
         record.covers = covers;
       }
       writeFileSync(path.join(outDir, name + '.json'), JSON.stringify(record, null, 1));
       results.push({ url, checks, loggedIn: page.loggedIn });
-      console.log(`\n${url}${page.loggedIn ? '' : ' (logged out)'}`);
-      for (const check of checks) console.log(`  ${check.status.toUpperCase().padEnd(4)} ${check.name}: ${check.detail}`);
+      printResult(`${url}${page.loggedIn ? '' : ' (logged out)'}`, checks);
     }
   } finally {
     await session.close();
     rmSync(extension, { recursive: true, force: true });
-    if (anonymous) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
-  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(results, null, 1));
-  const failed = results.some(result => result.checks.some(check => check.status === 'fail'));
-  console.log(`\n${failed ? 'FAILED' : 'OK'}: report and screenshots in ${outDir}`);
-  process.exitCode = failed ? 1 : 0;
+  finish(results);
 }
 
-(command === 'login' ? runLogin() : runCheck()).catch(error => {
-  // Expected problems (a profile in use, no browser) need no stack trace.
+// Signed in, without remote control and without signing in again: a test
+// copy of Custos runs in your everyday Zen, in place of the installed one,
+// and posts a report of each X page you open to this process. Reports stay
+// on this computer; the server answers only on 127.0.0.1 and only to
+// requests that carry the test copy's token.
+async function runAttach() {
+  const port = Number(flags.get('port') || 47321);
+  const covers = flags.has('covers');
+  const stopAfter = Number(flags.get('reports') || 0);
+  const liveDir = path.join(root, 'artifacts', 'live');
+  const addonDir = path.join(liveDir, 'attach-addon');
+  const tokenFile = path.join(liveDir, 'attach-token.txt');
+  mkdirSync(liveDir, { recursive: true });
+  let token = existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() : '';
+  if (!/^[0-9a-f]{32}$/.test(token)) {
+    token = randomBytes(16).toString('hex');
+    writeFileSync(tokenFile, token + '\n');
+  }
+
+  // Replace the test copy only when it changed, so a copy that is already
+  // loaded keeps working across runs.
+  const { target, build } = buildTestCopy({ settings, attach: { url: `http://127.0.0.1:${port}`, token, wait: waitSec, covers, installedId } });
+  const buildFile = path.join(addonDir, 'live-build.txt');
+  const previous = existsSync(buildFile) ? readFileSync(buildFile, 'utf8').trim() : null;
+  if (previous !== build) {
+    rmSync(addonDir, { recursive: true, force: true });
+    cpSync(target, addonDir, { recursive: true });
+    writeFileSync(buildFile, build + '\n');
+  }
+  rmSync(target, { recursive: true, force: true });
+
+  const tokenBytes = Buffer.from(token);
+  const authorized = request => {
+    const given = Buffer.from(String(request.headers['x-custos-token'] || ''));
+    return given.length === tokenBytes.length && timingSafeEqual(given, tokenBytes);
+  };
+  const results = [];
+  let reports = 0, warnedBuild = false, stop;
+  const stopped = new Promise(resolve => { stop = resolve; });
+  const installedCheck = () => ({ status: 'fail', name: 'Installed Custos off', detail: 'your installed Custos is running on this page too, so the results are mixed; turn it off in about:addons and reload the tab' });
+  const staleCopy = seen => {
+    if (seen === build || warnedBuild) return;
+    warnedBuild = true;
+    console.log('\nThe loaded test copy is older than this one. In about:debugging, click Reload under Custos, then reload your X tabs.');
+  };
+
+  function onReport(body) {
+    staleCopy(body.build);
+    reports += 1;
+    const name = String(reports).padStart(2, '0');
+    const background = body.background || null;
+    const browserApi = (background?.apiRequests || []).map(item => ({ url: String(item.url || '') }));
+    const checks = judge(body.page, background, browserApi);
+    if (body.installed?.enabled) checks.unshift(installedCheck());
+    if (body.covers) checks.push(judgeCovers(body.covers.labeled, body.covers.items));
+    const jpeg = typeof body.screenshot === 'string' && body.screenshot.match(/^data:image\/jpeg;base64,(.+)$/s);
+    if (jpeg) writeFileSync(path.join(outDir, name + '.jpg'), Buffer.from(jpeg[1], 'base64'));
+    writeFileSync(path.join(outDir, name + '.json'), JSON.stringify({
+      url: body.url, reason: body.reason, build: body.build, version: body.version, checks,
+      page: body.page, content: body.content, background, covers: body.covers?.items || null,
+      screenshot: jpeg ? name + '.jpg' : null, screenshotError: body.screenshotError || null,
+    }, null, 1));
+    results.push({ url: body.url, reason: body.reason, checks, loggedIn: !!body.page?.loggedIn });
+    const time = new Date().toTimeString().slice(0, 8);
+    printResult(`[${time}] ${body.url} (${body.page?.loggedIn ? 'signed in' : 'not signed in'}; ${body.reason})`, checks);
+    if (stopAfter && reports >= stopAfter) stop();
+  }
+
+  const server = createServer((request, response) => {
+    // The test copy's background page is a moz-extension:// origin.
+    const origin = String(request.headers.origin || '');
+    const cors = origin.startsWith('moz-extension://') ? {
+      'access-control-allow-origin': origin,
+      'access-control-allow-methods': 'POST',
+      'access-control-allow-headers': 'content-type, x-custos-token',
+    } : {};
+    if (request.method === 'OPTIONS') { response.writeHead(204, cors).end(); return; }
+    if (request.method !== 'POST' || !['/hello', '/report'].includes(request.url)) { response.writeHead(404, cors).end(); return; }
+    if (!authorized(request)) { response.writeHead(403, cors).end(); request.resume(); return; }
+    const chunks = [];
+    let size = 0;
+    request.on('data', chunk => {
+      size += chunk.length;
+      if (size > 64 * 1024 * 1024) { response.writeHead(413, cors).end(); request.destroy(); return; }
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { response.writeHead(400, cors).end(); return; }
+      response.writeHead(204, cors).end();
+      try {
+        if (request.url === '/hello') {
+          console.log(`\n[${new Date().toTimeString().slice(0, 8)}] Test copy connected (Custos ${body.version}${body.browser ? ', ' + body.browser : ''}). Open or reload an X tab.`);
+          if (body.installed?.enabled) console.log('Your installed Custos is still on. Turn it off in about:addons (Add-ons and themes), then reload your X tabs.');
+          staleCopy(body.build);
+        } else {
+          onReport(body);
+        }
+      } catch (error) {
+        console.error('Could not process a report:', error);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', error => reject(error.code === 'EADDRINUSE'
+      ? userFacing(`Port ${port} is in use. Is another \`npm run live -- attach\` running? Use --port=<n> for another port.`)
+      : error));
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  mkdirSync(outDir, { recursive: true });
+
+  const manifest = path.join(addonDir, 'manifest.json');
+  console.log(`Custos attach check: your everyday Zen, signed in, no remote control. Listening on 127.0.0.1:${port}.
+
+${previous === build
+    ? 'The test copy has not changed. If it is still loaded in Zen, just browse X.\nOtherwise, load it:'
+    : previous
+      ? 'The test copy changed. If an older one is loaded, click Reload under "Custos (live test)" in about:debugging and reload your X tabs.\nOtherwise, load it:'
+      : 'Load the test copy:'}
+  1. In Zen, open about:addons and turn off Custos. Your rules and settings stay as they are;
+     while it is off they do not apply. The test copy protects X meanwhile, with settings "${flags.get('settings') || 'full'}".
+  2. Open  about:debugging#/runtime/this-firefox , click "Load Temporary Add-on..." and choose
+     ${manifest}
+     It stays until you remove it there or restart Zen, and has storage of its own.
+  3. Reload your X tabs, then browse X as usual. Each page is checked ${waitSec} s after it opens, and again after you scroll.${covers ? '\n     --covers: each page\'s posts are then treated as sensitive and covered, until you reload the tab.' : ''}
+
+Reports go to ${outDir}. Press Ctrl+C when you are done, then turn Custos back on in about:addons.`);
+
+  const hint = setTimeout(() => {
+    if (!reports) console.log('\nNo report yet. Check that the test copy is loaded (step 2) and that an X tab is in front.');
+  }, 90 * 1000);
+  process.once('SIGINT', () => stop());
+  await stopped;
+  clearTimeout(hint);
+  server.close();
+  server.closeAllConnections?.();
+  finish(results);
+  console.log('Turn your installed Custos back on in about:addons. The test copy goes away when you remove it in about:debugging or restart Zen.');
+}
+
+function runLogin() {
+  throw userFacing('Signing in is no longer needed. Run `npm run live -- attach` to check Custos in your everyday Zen, where you are already signed in to X.');
+}
+
+const runners = { check: runCheck, attach: runAttach, login: runLogin };
+Promise.resolve().then(runners[command]).catch(error => {
+  // Expected problems (port in use, missing build) need no stack trace.
   console.error(error?.userFacing ? error.message : error);
   process.exitCode = 2;
 });
