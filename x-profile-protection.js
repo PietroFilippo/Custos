@@ -8,7 +8,9 @@
     'Justice', 'Faith', 'Hope', 'Meekness', 'Gentleness', 'Modesty', 'Perseverance', 'Constancy'];
   const maxAccounts = 5000;
   const handlePattern = /^[A-Za-z0-9_]{1,15}$/;
-  const nameContainerSelector = '[data-testid="User-Name"], [data-testid="UserName"], [data-testid="UserCell"], [data-testid="HoverCard"]';
+  // Name blocks of X's earlier client by test ID, plus blocks Custos found by
+  // their @handle in markup without test IDs (marked so they are found again).
+  const nameContainerSelector = '[data-testid="User-Name"], [data-testid="UserName"], [data-testid="UserCell"], [data-testid="HoverCard"], [data-tabcloser-name-block]';
   // Rules target the avatar container and banner link themselves: the style
   // engine matches those by attribute, whereas a descendant or [style*=]
   // pattern would be re-checked against nearly every element X restyles while
@@ -55,7 +57,11 @@
     return virtues[hashString(accountFor(handle)?.id || handle) % virtues.length] + ' ✝';
   }
 
+  // The signed-in account: from X's data when a viewer query was seen, else
+  // from the earlier client's account switcher.
+  let viewerHandle = null;
   function ownHandle() {
+    if (viewerHandle) return viewerHandle;
     const container = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"] [data-testid^="UserAvatar-Container-"]');
     const handle = container?.getAttribute('data-testid').slice('UserAvatar-Container-'.length);
     return handle && handlePattern.test(handle) ? handle.toLowerCase() : null;
@@ -145,7 +151,7 @@
 
   // The display name is the first text block that is not the @handle.
   function nameElement(container) {
-    for (const candidate of container.querySelectorAll('div[dir]')) {
+    for (const candidate of container.querySelectorAll('div[dir], h1[dir], h2[dir]')) {
       if (candidate.closest('.tabcloser-controls')) continue;
       const text = textOf(candidate);
       if (text && !text.startsWith('@') && text !== '·') return candidate;
@@ -252,8 +258,30 @@
     }
   }
 
+  // Markup without test IDs: a name block is the nearest ancestor of a
+  // flagged account's @handle (a few levels up, never a whole post) that also
+  // holds a display name.
+  function nameBlocksByHandle(target) {
+    const blocks = new Set();
+    for (const node of within(target, '[dir="ltr"]')) {
+      if (node.closest(nameContainerSelector) || extensionOwnedElement(node)) continue;
+      const match = textOf(node).match(/^@([A-Za-z0-9_]{1,15})$/);
+      if (!match || !nameApplies(match[1].toLowerCase())) continue;
+      let current = node.parentElement;
+      for (let depth = 0; current && depth < 5; depth += 1, current = current.parentElement) {
+        if (current.matches('article, [role="article"], [role="link"], main, body') || current.querySelector(postTextSelector)) break;
+        if (nameElement(current)) {
+          current.setAttribute('data-tabcloser-name-block', '');
+          blocks.add(current);
+          break;
+        }
+      }
+    }
+    return blocks;
+  }
+
   function applyNamesWithin(target) {
-    for (const container of within(target, nameContainerSelector)) {
+    for (const container of new Set([...within(target, nameContainerSelector), ...nameBlocksByHandle(target)])) {
       if (extensionOwnedElement(container)) continue;
       const handle = handleWithin(container);
       if (!nameApplies(handle)) continue;
@@ -288,13 +316,23 @@
         const child = heading.children.length === 1 ? heading.firstElementChild : null;
         if (child && !heading.closest(nameContainerSelector) && names.has(textOf(child))) showAlias(child, pageHandle);
       }
+      // Late-2026 client: the top bar repeats the name above the first post.
+      const main = document.querySelector('main');
+      const firstPost = main?.querySelector('article, [role="article"]');
+      for (const candidate of main ? main.querySelectorAll('div[dir="auto"]') : []) {
+        if (firstPost && (firstPost.compareDocumentPosition(candidate) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+        if (candidate.dataset.tabcloserHide || candidate.closest(nameContainerSelector + ', a, [data-tabcloser-hide]')) continue;
+        if (candidate.children.length <= 1 && names.has(textOf(candidate))) showAlias(candidate, pageHandle);
+      }
     }
-    for (const bio of document.querySelectorAll('[data-testid="UserDescription"], [data-testid="UserUrl"]')) {
+    const bios = [...document.querySelectorAll('[data-testid="UserDescription"], [data-testid="UserUrl"]')];
+    if (!bios.length && nameApplies(pageHandle)) bios.push(...profileHeaderBios(pageHandle));
+    for (const bio of bios) {
       const card = bio.closest('[data-testid="HoverCard"]');
       const owner = card ? handleWithin(card) : pageHandle;
       if (bio.dataset.tabcloserHide === 'bio' || !nameApplies(owner)) continue;
       hideFor(bio, 'bio', owner);
-      if (bio.matches('[data-testid="UserDescription"]')) {
+      if (bio.matches('[data-testid="UserDescription"], div[dir]')) {
         const notice = document.createElement('div');
         notice.className = 'tabcloser-controls tabcloser-bio-notice';
         notice.textContent = 'Bio hidden by Custos';
@@ -310,9 +348,36 @@
     document.title = (match[1] || '') + aliasFor(match[3]) + ' / X';
   }
 
+  // Late-2026 client profile header: the bio is the dir=auto block of the
+  // header that holds the name (h1) and the following count; the website is
+  // its external link.
+  function profileHeaderBios(handle) {
+    const name = document.querySelector('main h1');
+    let header = name?.parentElement;
+    for (let depth = 0; header && depth < 8; depth += 1, header = header.parentElement) {
+      if (header.querySelector('a[href="/' + handle + '/following" i], a[href="/' + handle + '/verified_followers" i]')) break;
+      if (header.matches('main, body')) return [];
+    }
+    if (!header || header.matches('main, body')) return [];
+    const bios = [...header.querySelectorAll('div[dir="auto"]')].filter(node => !node.closest('a, ' + nameContainerSelector) &&
+      !node.querySelector('h1') && textOf(node) && !textOf(node).startsWith('@'));
+    const links = [...header.querySelectorAll('a[target="_blank"][href^="http"]')];
+    return [...bios, ...links];
+  }
+
+  // The post's own author: the earlier client's User-Name block, the
+  // late-2026 client's "<id>-author" block, or the first profile link of the
+  // post itself (never one in "reposted by" context or a quoted post).
   function authorHandle(article) {
-    const author = [...article.querySelectorAll('[data-testid="User-Name"]')].find(node => tweetLayerFor(node, article) === article);
-    return author ? handleWithin(author) : null;
+    const own = node => tweetLayerFor(node, article) === article;
+    const author = [...article.querySelectorAll('[data-testid="User-Name"], [id$="-author"]')].find(own);
+    if (author) return handleWithin(author);
+    for (const link of article.querySelectorAll('a[href^="/"]')) {
+      if (!own(link) || link.closest('[id$="-social"], [data-testid="socialContext"]')) continue;
+      const match = (link.getAttribute('href') || '').match(/^\/([A-Za-z0-9_]{1,15})$/);
+      if (match) return match[1].toLowerCase();
+    }
+    return null;
   }
 
   function isolate(element) {
@@ -357,7 +422,8 @@
   function applyCollapseWithin(target) {
     if (!statusIdFromHref(location.pathname)) return;
     for (const article of within(target, 'article')) {
-      if (article.hasAttribute('data-tabcloser-collapsed')) continue;
+      // A quoted post (a nested article) folds with the reply, never alone.
+      if (article.hasAttribute('data-tabcloser-collapsed') || article.parentElement?.closest('article')) continue;
       const handle = authorHandle(article);
       if (!collapseApplies(article, handle)) continue;
       article.setAttribute('data-tabcloser-collapsed', handle);
@@ -426,13 +492,24 @@
       buildStyle();
       refresh();
     }
-    if (message?.type === 'xSensitiveMediaMetadata' && Array.isArray(message.metadata?.accounts) && message.metadata.accounts.length) {
-      for (const account of message.metadata.accounts) remember(account);
+    if (message?.type === 'xSensitiveMediaMetadata') applyMetadata(message.metadata);
+  });
+  function applyMetadata(metadata) {
+    if (typeof metadata?.viewerHandle === 'string' && handlePattern.test(metadata.viewerHandle) &&
+        viewerHandle !== metadata.viewerHandle.toLowerCase()) {
+      viewerHandle = metadata.viewerHandle.toLowerCase();
+      if (config.images !== 'off') buildStyle();
+    }
+    if (Array.isArray(metadata?.accounts) && metadata.accounts.length) {
+      for (const account of metadata.accounts) remember(account);
       buildStyle();
       // A newly flagged account may already be on screen: rescan once.
       if (updateFlaggedHandles()) schedule();
     }
-  });
+  }
+  // Server-rendered page data comes back as a reply to the coordinator
+  // (x-protection-v2.js), which hands it on through this list.
+  if (typeof TabCloserXMetadataSinks !== 'undefined') TabCloserXMetadataSinks.push(applyMetadata);
 
   new MutationObserver(mutations => {
     const names = (config.names || config.collapse) && (flaggedHandles.size || marked.size);

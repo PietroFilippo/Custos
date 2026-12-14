@@ -177,7 +177,9 @@ test('quote replacement and like blocking are opt-in and reversible', () => {
   assert.match(coordinator, /settings\.replaceText/, 'quote swap must respect its toggle');
   assert.match(coordinator, /settings\.blockLike/, 'like blocking must respect its toggle');
   assert.match(coordinator, /restoreLayerText\(article, layer\)/, 'released media must restore the original text of its own layer');
-  assert.match(coordinator, /closest\('\[data-testid="like"\]'\)/, 'only the like button is blocked, not unlike');
+  assert.match(coordinator, /likeButtonSelector = '\[data-testid="like"\], \[data-engagement-action="like"\] button:not\(\[aria-pressed="true"\]\)'/,
+    'only the like button is blocked, not unlike');
+  assert.match(coordinator, /closest\(likeButtonSelector\)/);
   assert.ok(JSON.stringify(quotes.match(/text:/g).length) > 10, 'quote collection present');
 });
 

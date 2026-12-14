@@ -1,6 +1,29 @@
-# Project status — 5 October 2026
+# Project status — 14 December 2026
 
-## Current development milestone: 0.5.0
+## Current development milestone: 0.5.1
+
+0.5.1 restores X protection after X's late-2026 rewrite of its web client, and adds a live check that runs Custos in Zen against the real x.com (`npm run live`, see `tools/live/README.md`). Before the fix, that check found that Custos read no posts from X's data and tracked none of the post media on screen (a profile, a video post, a photo post, a news account).
+
+What X changed (observed on x.com, 13–14 December 2026):
+
+- The new client renders without `data-testid` attributes. A post is a `div[role="article"][data-href="/<user>/status/<id>"]` around an `<article role="none">`; its parts carry ids ending in `-author`, `-text`, `-attachments`, and `-counts`; the like button is `[data-engagement-action="like"] > button[aria-pressed]`; the profile name is an `h1`.
+- The first screen of posts is rendered on the server. Its data arrives in inline scripts that run and remove themselves, so there is no GraphQL response for it. Later pages use GraphQL, which moved to `api.x.com/graphql/<id>/<Operation>`.
+- Post media moved to `media_entities2` (`legacy.entities.media` keeps only link stubs). An account's `possibly_sensitive` sits at the user's root, interstitials in `profile_metadata`, and pictures in `avatar.image_url` and `banner.image_url`.
+- Images on the page use `?format=jpg` where X's data says `.jpg`.
+
+Changes:
+
+- **Media found by address, not markup:** post media is any image from X's media paths on `pbs.twimg.com` (photos, video and GIF thumbnails, link-preview images) or a `<video>`; its cell is the largest wrapper holding only that media. Post IDs also come from `data-href`. In full mode, such an image stays hidden until Custos has claimed it, so a future markup change shows blurred media rather than unprotected media.
+- **Server-rendered data:** the content script collects inline scripts while the page streams in, and the background reads the JSON they carry exactly like a GraphQL response. The labels go back in the reply, because Firefox may not name the sender's tab that early.
+- **GraphQL on `api.x.com`:** read (CORS preflights skipped), including requests Firefox reports without a tab, whose labels then go to every X tab; multipart and line-delimited bodies are parsed.
+- **New data shapes:** media from `media_entities2`, account flags at the user's root and in `profile_metadata`, avatar and banner keys, and bio links. Image keys drop the file extension so X's data and the page's URLs match; manual hides and “Not sensitive” marks saved with an extension still match.
+- **Profile protection without test IDs:** names are found by the @handle beside them; the profile header (name, bio, website) and top bar are handled; the signed-in account is read from X's viewer data so your own picture never blurs.
+- **Like blocking** recognizes the new button and still leaves Unlike available.
+- **Live check:** `npm run live` installs a temporary copy of Custos with a small test bridge into a separate Zen or Firefox instance over WebDriver BiDi (no browser-control extension), opens X pages, and reports whether X's data was read, whether every post image and video on screen is tracked, and whether covers land on media when its posts are labeled, with screenshots. It runs logged out, or signed in after `npm run live -- login`. Zen opens its first window on a placeholder tab that it hides from add-ons; the check works in a tab of its own.
+
+Validation: 214 automated tests pass, including fixtures built from the new markup and data that fail on 0.5.0; `npm run build` and `npm run lint:extension` pass with no findings. The live check passes logged out on a profile, a video post, a seven-photo post, and two other accounts, and covers land on labeled media. **Not yet verified:** signed-in pages (the home timeline over `api.x.com`, your own account, hover cards) and how the new client presents X's own sensitive-media warnings. Run `npm run live -- login` once, then `npm run live`.
+
+## Previous milestone: 0.5.0
 
 0.5.0 renames the add-on from TabCloser to **Custos** (Latin “guardian”, after *custodia oculorum*, custody of the eyes) ahead of the first public release, and builds on the unreleased 0.4.1 with a redesigned interface, a blur-first presentation for hidden X media, profile protection on X, and fixes for coverage gaps. The add-on gets its permanent public ID `custos@pietrofilippo` (previously `tabcloser@personal.local`); a new ID is a separate Firefox add-on, so the existing development install must be set up again. Permissions are unchanged and new settings default off. A signed release has not been published.
 
@@ -69,12 +92,15 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
+0.5.1 is not yet submitted. After the signed-in live check, follow the release checklist and submit it as an update to the listed add-on.
+
 0.5.0 was submitted to addons.mozilla.org as a listed, Firefox-only add-on on 6 October 2026 (tag `v0.5.0`, commit `af0fd87`), with the source archive, listing text, and privacy policy (screenshots are added in the Developer Hub). It is waiting for Mozilla's review; after approval, smoke-test the AMO install and publish GitHub release notes (see the release checklist).
 
 ## Recommended next steps
 
-1. Smoke-test 0.5.0 in Zen against live X: verify account fields (following, avatar, banner) in real responses, aliases in posts/user cells/hover cards/profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. Adjust the fixtures to any real DOM differences.
-2. Re-test the five videos in the verified X account, collect known mature videos alongside safe videos, and measure both missed content and false positives before further threshold changes. Keep private media out of Git.
-3. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.
-4. Complete the release checklist, including multiple-site Zen testing and the source-archive rebuild, then submit 0.5.0 as a listed add-on on AMO following `docs/AMO_LISTING.md`.
-5. Verify video marks live: the background page must load `video.twimg.com` files and read their frames (it does this for images already; video decoding in the background page is new).
+1. Run the live check signed in (`npm run live -- login`, then `npm run live`), and add fixtures from `--capture` for anything it finds. Run it again whenever X looks different.
+2. Smoke-test in Zen against live X, signed in: aliases in posts, user cells, hover cards, and profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. The live check covers discovery and covers; these need a look.
+3. Re-test the five videos in the verified X account, collect known mature videos alongside safe videos, and measure both missed content and false positives before further threshold changes. Keep private media out of Git.
+4. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.
+5. Complete the release checklist, including multiple-site Zen testing and the source-archive rebuild, then submit 0.5.1 as an update to the listed add-on following `docs/AMO_LISTING.md`.
+6. Verify video marks live: the background page must load `video.twimg.com` files and read their frames (it does this for images already; video decoding in the background page is new).

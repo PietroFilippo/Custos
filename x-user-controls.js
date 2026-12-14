@@ -29,6 +29,23 @@
       return url.protocol === 'https:' && /^(pbs|video)\.twimg\.com$/.test(url.hostname);
     } catch { return false; }
   }
+  // Media keys are "<post>|<media URL>" with the URL normalized as in
+  // x-metadata.js. Since 0.5.1 an image's file extension on pbs.twimg.com is
+  // dropped (X's pages ask for "?format=jpg", its data says ".jpg"); keys
+  // saved before keep matching through this.
+  function canonicalMediaKey(key) {
+    const split = key.indexOf('|');
+    const url = key.slice(split + 1);
+    return /^https:\/\/pbs\.twimg\.com\//.test(url) ? key.slice(0, split + 1) + url.replace(/\.(?:jpe?g|png|webp|gif)$/i, '') : key;
+  }
+  function canonicalEntries(values) {
+    const result = {};
+    for (const [key, value] of Object.entries(values || {})) {
+      const canonical = validMedia(key) ? canonicalMediaKey(key) : key;
+      if (!(canonical in result)) result[canonical] = value;
+    }
+    return result;
+  }
   function dayAt(now) {
     const date = new Date(now);
     return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
@@ -38,12 +55,12 @@
     const entries = (values, valid) => Object.fromEntries(Object.entries(values || {})
       .filter(([key, at]) => valid(key) && Number.isFinite(at)));
     const ledger = raw.ledger || {};
-    const safe = Object.fromEntries(Object.entries(raw.safe || {})
+    const safe = Object.fromEntries(Object.entries(canonicalEntries(raw.safe))
       .filter(([key, mark]) => validMedia(key) && Number.isFinite(mark?.at) && Number.isFinite(mark?.activeAt))
       .map(([key, mark]) => [key, { at: mark.at, activeAt: Math.max(mark.activeAt, mark.at + SAFE_MARK_DELAY_MS) }]));
     return {
       // Legacy whole-post choices now hide its text and media separately.
-      posts: entries(raw.posts, validPost), texts: entries(raw.texts, validPost), media: entries(raw.media, validMedia),
+      posts: entries(raw.posts, validPost), texts: entries(raw.texts, validPost), media: entries(canonicalEntries(raw.media), validMedia),
       safe,
       ledger: {
         day: /^\d{4}-\d{2}-\d{2}$/.test(ledger.day) ? ledger.day : '',
@@ -122,7 +139,7 @@
     return pending.length ? Math.min(...pending) : null;
   }
   return {
-    normalize, validPost, validMedia, remaining, begin, end, postLimitSec, POST_LIMIT_MS, MIN_POST_SEC, MAX_POST_SEC, MAX_DAILY_SEC,
+    normalize, validPost, validMedia, canonicalMediaKey, remaining, begin, end, postLimitSec, POST_LIMIT_MS, MIN_POST_SEC, MAX_POST_SEC, MAX_DAILY_SEC,
     safeMarksPerDay, marksLeft, markSafe, safeMarkList, nextSafeActivation, SAFE_MARK_DELAY_MS, MAX_SAFE_MARKS_PER_DAY,
   };
 });

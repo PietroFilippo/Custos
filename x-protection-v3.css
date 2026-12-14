@@ -33,6 +33,13 @@
   visibility: hidden !important;
 }
 
+/* The same fail-closed rule by media file, for markup without known test IDs
+   (X's late-2026 client): X's photos, video and GIF posters, link-card images,
+   and videos stay hidden until they sit inside a cell with a Custos verdict. */
+:where(html:not([data-tabcloser-x-protection="off"]):not([data-tabcloser-x-protection="labeled"])) :where(img[src^="https://pbs.twimg.com/media/"], img[src^="https://pbs.twimg.com/tweet_video_thumb/"], img[src^="https://pbs.twimg.com/ext_tw_video_thumb/"], img[src^="https://pbs.twimg.com/amplify_video_thumb/"], img[src^="https://pbs.twimg.com/card_img/"], video):where(:not([data-tabcloser-media-state] *, .tabcloser-media-overlay *)) {
+  visibility: hidden !important;
+}
+
 /* Any root with a verdict ("safe", "pending", "protected") re-anchors
    visibility for its subtree; pending/protected control exposure via blur. */
 [data-tabcloser-media-state] {
@@ -317,7 +324,8 @@
 .tabcloser-manual-text-notice { padding: 8px 10px !important; border-radius: 8px !important; background: var(--tabcloser-surface-raised) !important; border: 1px solid var(--tabcloser-line-soft) !important; }
 
 /* Like stays visibly unavailable on posts whose media is hidden. */
-html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-testid="like"] {
+html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-testid="like"],
+html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-engagement-action="like"] button:not([aria-pressed="true"]) {
   cursor: not-allowed !important;
   opacity: 0.45 !important;
 }

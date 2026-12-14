@@ -589,7 +589,7 @@ test('“Not sensitive” marks on videos: the background re-scores the thumbnai
   queue = [confident];
   assert.match((await mark('4')).error, /too confident/, 'a confident thumbnail refuses the mark');
   const controls = await h.send({ type: 'xControlGet' }, xSender);
-  assert.deepEqual(controls.safeMarks.map(entry => entry.key), ['500|' + poster('2')]);
+  assert.deepEqual(controls.safeMarks.map(entry => entry.key), ['500|' + poster('2').replace(/\.jpg$/, '')], 'stored keys carry no image extension');
 });
 
 test('right-click hide items hide when the page reports nothing left to hide, and come back after the menu closes', async () => {
@@ -603,4 +603,42 @@ test('right-click hide items hide when the page reports nothing left to hide, an
   const silent = await start({ tabReply: () => { throw new Error('no content script'); } });
   await silent.events.menuShown({ menuIds: ['tabcloser-hide-media'], frameId: 0 }, { id: 1 });
   assert.deepEqual(silent.menuUpdates, [], 'without an answer the items stay as they are');
+});
+
+test('X 2026: GraphQL on api.x.com is read; preflights and other sites’ tabless requests are not', async () => {
+  const tweet = { __typename: 'Tweet', rest_id: '55', legacy: { possibly_sensitive: true },
+    media_entities2: [{ media_url_https: 'https://pbs.twimg.com/media/S55.jpg' }] };
+  const payload = new TextEncoder().encode(JSON.stringify({ data: { post: tweet } }));
+  const h = await start({ xProtection: { labeled: { enabled: true } } });
+  h.events.request({ tabId: 3, requestId: 'p', method: 'OPTIONS', url: 'https://api.x.com/graphql/abc/HomeTimeline' });
+  assert.equal(h.filters.length, 0, 'CORS preflights carry no data');
+  h.events.request({ tabId: -1, requestId: 'w', method: 'GET', url: 'https://api.x.com/graphql/abc/HomeTimeline', documentUrl: 'https://example.com/' });
+  assert.equal(h.filters.length, 0, 'a tabless request from another site is ignored');
+  h.events.request({ tabId: -1, requestId: 'x', method: 'GET', url: 'https://api.x.com/graphql/abc/HomeTimeline', documentUrl: 'https://x.com/home' });
+  assert.equal(h.filters.length, 1, 'a tabless request from an X page is read');
+  h.events.request({ tabId: 3, requestId: 'r', method: 'GET', url: 'https://api.x.com/graphql/abc/HomeTimeline?variables=%7B%7D' });
+  assert.equal(h.filters.length, 2);
+  const filter = h.filters[1];
+  filter.ondata({ data: payload.buffer });
+  await filter.onstop();
+  const delivered = h.tabMessages.find(entry => entry.message.type === 'xSensitiveMediaMetadata');
+  assert.equal(delivered.tabId, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(delivered.message.metadata.tweetIds)), ['55']);
+  assert.deepEqual(JSON.parse(JSON.stringify(delivered.message.metadata.urls)), ['https://pbs.twimg.com/media/S55']);
+});
+
+test('X 2026: server-rendered page data is answered in the reply, even before Firefox names the tab', async () => {
+  const tweet = { __typename: 'Tweet', rest_id: '66', legacy: { possibly_sensitive: true },
+    media_entities2: [{ media_url_https: 'https://pbs.twimg.com/media/S66.jpg' }] };
+  const script = '($R=>$R[1]={value:' + JSON.stringify(JSON.stringify({ data: { post: tweet } })) + '})($R["tsr"]);';
+  const h = await start({ xProtection: { labeled: { enabled: true } } });
+  const reply = await h.send({ type: 'xPagePayloads', scripts: [script] }, { url: 'https://x.com/someone/status/66' });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.tweets, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.metadata.tweetIds)), ['66']);
+  assert.equal(h.tabMessages.some(entry => entry.message.type === 'xSensitiveMediaMetadata'), false, 'nothing is sent to a tab');
+  assert.equal((await h.send({ type: 'xPagePayloads', scripts: [script] }, { url: 'https://example.com/' })).ok, false, 'only X pages');
+  const off = await start();
+  assert.equal((await off.send({ type: 'xPagePayloads', scripts: [script] }, { url: 'https://x.com/home' })).metadata, null,
+    'nothing is read while X protection is off');
 });

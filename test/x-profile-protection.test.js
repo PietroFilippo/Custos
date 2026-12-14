@@ -252,3 +252,56 @@ test('an alias survives X redrawing the name on hover', async () => {
     assert.equal(aliases().length, 1, 'exactly one alias remains');
   } finally { h.close(); }
 });
+
+// X's late-2026 web client renders without data-testid attributes. These
+// fixtures follow its markup as captured from x.com in December 2026.
+const post2026 = (id, handle, name, text) => `
+  <div role="article" data-href="/${handle}/status/${id}" id="post-${id}">
+    <article role="none">
+      <div id="_R_${id}_-author"><a href="/${handle}"><span><div dir="auto">${name}</div></span></a>
+        <span dir="ltr">@${handle}</span><a href="/${handle}/status/${id}"><time id="_R_${id}_-time">1h</time></a></div>
+      <div dir="auto" lang="en"><span id="_R_${id}_-text">${text}</span></div>
+    </article>
+  </div>`;
+
+test('X 2026 markup: a flagged profile page hides its name, bio, and website without test IDs', async () => {
+  const html = `
+    <main>
+      <div><button aria-label="Back"></button><div><div><span><div dir="auto" id="top-name">Spicy name</div></span></div><div>720 posts</div></div></div>
+      <a aria-label="Opens header photo" href="/Spicy_One/header_photo"><div><img src="https://pbs.twimg.com/profile_banners/777/1/1500x500"></div></a>
+      <div id="header">
+        <div><div><a aria-label="Opens profile photo" href="/Spicy_One/photo"><div><img src="https://pbs.twimg.com/profile_images/9001/a_400x400.jpg"></div></a></div>
+          <div><span><h1 dir="auto" id="profile-name">Spicy name</h1></span><span><span dir="ltr" id="profile-handle">@Spicy_One</span></span></div></div>
+        <div dir="auto" id="profile-bio"><span>explicit bio</span></div>
+        <div><div><div>Somewhere</div></div><div><a id="profile-site" href="https://t.co/x" target="_blank">example.test</a></div></div>
+        <div><a href="/Spicy_One/following"><div><span>1</span> <span>Following</span></div></a>
+          <a href="/Spicy_One/verified_followers"><div><span>2</span> <span>Followers</span></div></a></div>
+      </div>
+      ${post2026(400, 'Spicy_One', 'Spicy name', 'a post')}
+    </main>`;
+  const h = await start(flaggedProfile, { url: 'https://x.com/Spicy_One', html });
+  try {
+    const name = h.document.getElementById('profile-name');
+    assert.equal(name.dataset.tabcloserHide, 'name', 'the h1 name is replaced');
+    assert.match(name.previousElementSibling?.textContent || name.parentElement.querySelector('.tabcloser-alias')?.textContent || '', /^[A-Z][a-z]+ ✝$/);
+    assert.equal(h.document.getElementById('profile-bio').dataset.tabcloserHide, 'bio');
+    assert.equal(h.document.getElementById('profile-site').dataset.tabcloserHide, 'bio');
+    assert.equal(h.document.getElementById('top-name').dataset.tabcloserHide, 'name', 'the top bar repeats the name');
+    assert.ok(h.document.querySelector('#post-400 [data-tabcloser-hide="name"]'), 'the author of a post is found by @handle');
+    await h.send({ type: 'xProtectionChanged', xProtection: { profile: { ...flaggedProfile, names: false } } });
+    assert.equal(h.document.querySelector('.tabcloser-alias, [data-tabcloser-hide], .tabcloser-bio-notice'), null,
+      'switching names off restores everything');
+  } finally { h.close(); }
+});
+
+test('X 2026 markup: replies by a flagged account collapse; the focal post and other replies stay', async () => {
+  const html = `<main>${post2026(500, 'friend', 'Friend', 'focal post')}${post2026(501, 'Spicy_One', 'Spicy name', 'reply text')}${post2026(502, 'friend', 'Friend', 'friendly reply')}</main>`;
+  const h = await start(flaggedProfile, { url: 'https://x.com/friend/status/500', html });
+  try {
+    const collapsed = [...h.document.querySelectorAll('[data-tabcloser-collapsed]')];
+    assert.equal(collapsed.length, 1, 'one reply collapses');
+    assert.ok(h.document.getElementById('post-501').contains(collapsed[0]), 'the flagged reply is the one collapsed');
+    assert.equal(collapsed[0].getAttribute('data-tabcloser-collapsed'), 'spicy_one');
+    assert.equal(h.document.querySelector('#post-500 [data-tabcloser-collapsed], #post-502 [data-tabcloser-collapsed]'), null);
+  } finally { h.close(); }
+});

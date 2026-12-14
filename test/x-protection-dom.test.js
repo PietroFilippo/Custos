@@ -2102,7 +2102,7 @@ test('“Not sensitive” marks: two-step request, hidden while pending, release
     mark.click();
     await flush(h.window, 3);
     const sent = messages.find(message => message.type === 'xControlMarkSafe');
-    assert.equal(sent.key, key);
+    assert.equal(sent.key, key.replace(/\.jpg$/, ''), 'image keys carry no file extension');
     assert.equal(sent.url, 'https://pbs.twimg.com/media/fixture.jpg');
     assert.match(h.window.document.querySelector('.tabcloser-control-panel').textContent, /will show from/);
     assert.equal(image().dataset.tabcloserMediaState, 'protected', 'a pending mark keeps the image hidden');
@@ -2244,7 +2244,7 @@ test('a video hidden by the classifier can be marked, is released once the mark 
     markButton.click();
     await flush(h.window, 6);
     const sent = messages.find(message => message.type === 'xControlMarkSafe');
-    assert.equal(sent.key, key);
+    assert.equal(sent.key, key.replace(/\.jpg$/, ''), 'image keys carry no file extension');
     assert.equal(sent.url, posterUrl);
     assert.equal(sent.videoSource, source, 'the background gets the video file to sample');
     assert.equal(root().dataset.tabcloserMediaState, 'protected', 'a pending mark keeps the video hidden');
@@ -2279,5 +2279,68 @@ test('the right-click hide items only show when the media or text is not already
     assert.deepEqual(await stateFor('text'), { media: false, text: true }, 'no media hide on text');
     h.window.document.getElementById('text').dataset.tabcloserQuoted = 'yes';
     assert.deepEqual(await stateFor('safe-photo'), { media: true, text: false }, 'text replaced by a quote offers no text hide');
+  } finally { h.dom.window.close(); }
+});
+
+// X's late-2026 web client renders without data-testid attributes: a post is
+// a div[role=article][data-href] around <article role="none">, and its parts
+// carry ids ending in -author, -text, -attachments, -counts.
+const post2026 = (id, media, { liked = false } = {}) => `
+  <div role="article" data-href="/nasa/status/${id}" id="post-${id}">
+    <article role="none">
+      <div id="_R_${id}_-author"><a href="/nasa">NASA</a><span dir="ltr">@nasa</span></div>
+      <div dir="auto" lang="en"><span id="_R_${id}_-text">Post ${id}</span></div>
+      <div id="_R_${id}_-attachments">${media}</div>
+      <div id="_R_${id}_-counts"><div data-engagement-action="like"><button id="like-${id}" type="button"
+        aria-label="10 Likes. Like" aria-pressed="${liked}"><svg><use href="#icon-heart"></use></svg></button></div></div>
+    </article>
+  </div>`;
+
+test('X 2026 markup: post photos without test IDs are found, and X’s label by file URL hides them', async () => {
+  const photo = '<a href="/nasa/status/801/photo/1"><div><div><img id="photo-801" alt="Image" src="https://pbs.twimg.com/media/NEWPIC?format=jpg&name=small"></div></div></a>';
+  const h = await startCoordinator(`<main>${post2026(801, photo)}</main>`, {
+    url: 'https://x.com/home', config: { labeled: { enabled: true }, model: { enabled: false } },
+  });
+  try {
+    const image = h.window.document.getElementById('photo-801');
+    const root = () => image.closest('[data-tabcloser-media-state]');
+    assert.notEqual(root()?.dataset.tabcloserMediaState, 'protected', 'labels-only mode leaves unlabeled media alone');
+    // X's data names the file "NEWPIC.jpg"; the page asks for "NEWPIC?format=jpg".
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: ['https://pbs.twimg.com/media/NEWPIC.jpg'], tweetIds: [] } });
+    await flush(h.window, 12);
+    assert.equal(root()?.dataset.tabcloserMediaState, 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: a video whose only post link is the data-href wrapper is labeled by post ID', async () => {
+  const poster = 'https://pbs.twimg.com/amplify_video_thumb/9/img/p.jpg?format=jpg&name=small';
+  const video = `<div role="group" aria-label="Video"><div><img alt="" src="${poster}"><video id="video-802" poster="${poster}"></video></div></div>`;
+  const h = await startCoordinator(`<main>${post2026(802, video)}</main>`, {
+    url: 'https://x.com/home', config: { labeled: { enabled: true }, model: { enabled: false } },
+  });
+  try {
+    const element = h.window.document.getElementById('video-802');
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['802'] } });
+    await flush(h.window, 12);
+    assert.equal(element.closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState, 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: Like is blocked on a post with hidden media; Unlike stays available', async () => {
+  const photo = id => `<a href="/nasa/status/${id}/photo/1"><div><img alt="Image" src="https://pbs.twimg.com/media/P${id}?format=jpg&name=small"></div></a>`;
+  const h = await startCoordinator(`<main>${post2026(803, photo(803))}${post2026(804, photo(804), { liked: true })}</main>`, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, blockLike: true },
+    classify: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.9 }),
+  });
+  try {
+    const click = id => {
+      const event = new h.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      h.window.document.querySelector(`#like-${id} use`).dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    assert.equal(h.window.document.querySelector('#post-803 [data-tabcloser-media-state]').dataset.tabcloserMediaState, 'protected');
+    assert.equal(click(803), true, 'liking media the user never saw is blocked');
+    assert.equal(click(804), false, 'an existing like can still be undone');
   } finally { h.dom.window.close(); }
 });

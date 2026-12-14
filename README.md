@@ -2,7 +2,7 @@
 
 *Custody of the eyes for Firefox.* Custos sets time limits on distracting sites, blocks known adult websites, and hides sensitive media on X (Twitter) with an on-device classifier. Nothing you browse or see is sent anywhere.
 
-*Formerly TabCloser.* Version **0.5.0**, Manifest V3, Firefox 140 or later on desktop (and Zen on a recent build). See [Project status](docs/PROJECT_STATUS.md) for the state of development.
+*Formerly TabCloser.* Version **0.5.1**, Manifest V3, Firefox 140 or later on desktop (and Zen on a recent build). See [Project status](docs/PROJECT_STATUS.md) for the state of development.
 
 > **Custos is not perfect.** Automatic detection can hide harmless media and can miss sensitive media, and the adult-site list can block a harmless site or miss a new one. Custos lowers exposure; it cannot guarantee that nothing gets through.
 
@@ -78,7 +78,7 @@ Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted ti
 
 - **False positives and misses.** The classifier targets nudity, pornography, sexualized imagery, and hentai. It can hide harmless media (swimwear, fitness, art, skin tones) and miss sensitive media, especially brief scenes in videos. Other sensitive categories depend on X's labels. X labels come from X or the poster and can be wrong too.
 - **Known-domain blocking.** The adult-site list cannot know every adult page or new domain, and can include a harmless site. An unlocked setting can be turned off for a false positive; the block page never offers a bypass.
-- **X only.** Media protection covers x.com and twitter.com, not embedded posts on other sites, media files opened directly, or alternative X front-ends. X changes its pages and responses from time to time, which can break detection until Custos is updated.
+- **X only.** Media protection covers x.com and twitter.com, not embedded posts on other sites, media files opened directly, or alternative X front-ends. X changes its pages and responses from time to time, which can break detection until Custos is updated. Custos avoids depending on X's markup details where it can (it finds media by its address on X's media servers, and reads X's data wherever the page gets it), and a [live check](tools/live/README.md) shows quickly what a change broke.
 - **Locks protect settings inside Custos.** They do not stop anyone from disabling or removing the add-on in the browser.
 - **Desktop only.** Firefox for Android lacks APIs Custos relies on.
 
@@ -99,6 +99,7 @@ npm test                # unit, DOM, and background tests
 npm run lint:extension  # web-ext lint on dist/
 npm run package         # artifacts/custos-<version>.zip, the file uploaded to AMO
 npm run package:source  # artifacts/custos-<version>-source.zip, the source archive for review
+npm run live            # run Custos in Zen or Firefox against the real x.com (tools/live/README.md)
 ```
 
 `npm run build` bundles the classifier (`classifier-runtime.js`, `classifier-worker.js`) from `classifier-entry.js` and `classifier-worker-entry.js` with esbuild, copies the NSFWJS model and the TensorFlow.js WebAssembly binaries from `node_modules`, writes `sacred-art-list.js` from `assets/sacred-art/CREDITS.json`, and re-encodes the paintings at JPEG quality 82. Every other file is copied unchanged. No build step downloads anything.
@@ -126,6 +127,7 @@ Maintainers refresh the adult-domain snapshot with `npm run update:adult-list` (
 | `icons/` | Lowered-eye icon (`custos.svg`) with PNG exports |
 | `scripts/` | Build, package, model evaluation, and list update scripts |
 | `test/` | Automated tests (`npm test`) |
+| `tools/live/` | Live check against x.com in Zen or Firefox over WebDriver BiDi (`npm run live`); not packaged |
 
 ## License and credits
 

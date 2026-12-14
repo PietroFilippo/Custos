@@ -15,7 +15,17 @@
   const manualTexts = new Map();
   const send = message => browser.runtime.sendMessage(message);
   const seconds = ms => ms > 0 && ms < 100 ? '<0.1' : (Math.max(0, ms || 0) / 1000).toFixed(1);
-  const textHidden = root => root?.matches?.('[data-testid="tweetText"]') && (posts.has(statusIdFor(root)) || texts.has(statusIdFor(root)));
+  // Post text: the outermost postTextSelector match (x-protection-v2.js).
+  const isPostText = node => !!node?.matches?.(postTextSelector) && !node.parentElement?.closest(postTextSelector);
+  const textHidden = root => isPostText(root) && (posts.has(statusIdFor(root)) || texts.has(statusIdFor(root)));
+  // Media keys are "<post>|<media URL>"; the URL part is compared normalized,
+  // so keys saved with an image extension still match the page's media.
+  const canonicalKey = key => {
+    const split = typeof key === 'string' ? key.indexOf('|') : -1;
+    if (split < 0) return key;
+    const url = key.slice(split + 1);
+    return key.slice(0, split + 1) + (TabCloserXMetadata.normalizeMediaUrl(url) || url);
+  };
 
   function manuallyHidden(root) {
     return textHidden(root) || posts.has(statusIdFor(root)) || media.has(stableMediaVerificationKey(root));
@@ -337,8 +347,9 @@
     return connected.filter(node => !connected.some(other => other !== node && other.contains(node)));
   }
   function textsWithin(target) {
-    const found = new Set(target.querySelectorAll ? target.querySelectorAll('[data-testid="tweetText"]') : []);
-    const own = target instanceof Element ? target.closest('[data-testid="tweetText"]') : null;
+    const found = new Set(target.querySelectorAll ? [...target.querySelectorAll(postTextSelector)].filter(isPostText) : []);
+    let own = target instanceof Element ? target.closest(postTextSelector) : null;
+    while (own?.parentElement?.closest(postTextSelector)) own = own.parentElement.closest(postTextSelector);
     if (own) found.add(own);
     return found;
   }
@@ -405,11 +416,11 @@
     stopReveal();
     if (panelRoot) closePanel();
     snapshot = next;
-    posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set(next.media || []);
+    posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set((next.media || []).map(canonicalKey));
     const previousActive = safeActive;
     const marks = Array.isArray(next.safeMarks) ? next.safeMarks : [];
-    safeActive = new Set(marks.filter(mark => mark.active).map(mark => mark.key));
-    safePending = new Map(marks.filter(mark => !mark.active).map(mark => [mark.key, mark.activeAt]));
+    safeActive = new Set(marks.filter(mark => mark.active).map(mark => canonicalKey(mark.key)));
+    safePending = new Map(marks.filter(mark => !mark.active).map(mark => [canonicalKey(mark.key), mark.activeAt]));
     refresh();
     refreshMarked(previousActive);
   }
@@ -442,7 +453,7 @@
     const media = !!root && !!stableMediaVerificationKey(root) && root.dataset.tabcloserMediaState !== 'protected';
     const article = target?.closest('article');
     const statusId = target && statusIdFor(target);
-    const texts = article && statusId ? [...article.querySelectorAll('[data-testid="tweetText"]')].filter(text => statusIdFor(text) === statusId) : [];
+    const texts = article && statusId ? [...article.querySelectorAll(postTextSelector)].filter(text => isPostText(text) && statusIdFor(text) === statusId) : [];
     const text = texts.some(item => !textHidden(item) && item.dataset.tabcloserQuoted !== 'yes' && !item.hasAttribute('data-tabcloser-hidden-text'));
     return { media, text };
   }

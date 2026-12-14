@@ -32,13 +32,29 @@ const verifiedSafeMediaKeys = new Set();
 const warningPattern = /(?:sensitive content|content warning|warning\s*:\s*(?:nudity|adult content)|may contain sensitive|potentially sensitive)/i;
 const maxDirectVideoEntries = 500;
 const maxSensitiveLabels = 5000;
-// Link-preview images are media cells too (never the whole card, whose text
-// and link must stay untouched).
+// Media cells of X's earlier web client, found by their test IDs. Link-preview
+// images are media cells too (never the whole card, whose text and link must
+// stay untouched). The client X shipped in late 2026 has no test IDs; its
+// media is found by the media files themselves (see genericMediaRootFor).
 const mediaSelector = '[data-testid="tweetPhoto"], [data-testid="videoComponent"], [data-testid="videoPlayer"], ' +
   '[data-testid="card.layoutLarge.media"], [data-testid="card.layoutSmall.media"]';
 const mediaElementSelector = 'img[src], video, source[src]';
+// Post media by file: photos, video and GIF posters, and link-card images on
+// X's image host, plus every <video>. X has changed its markup several times;
+// these paths have stayed the same.
+const postMediaPathPattern = /^\/(?:media|tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|card_img)\//;
+const postMediaCandidateSelector = 'img[src*="/media/"], img[src*="_video_thumb/"], img[src*="/card_img/"], video';
+// Post text: the earlier client's test ID, or the language-tagged text block
+// both clients render (X tags post text with its detected language). A var,
+// so x-interactions.js and x-profile-protection.js share it.
+var postTextSelector = '[data-testid="tweetText"], div[lang][dir]';
+// Only Like is blocked; Unlike stays usable. X's 2026 client marks a liked
+// post's button aria-pressed="true".
+const likeButtonSelector = '[data-testid="like"], [data-engagement-action="like"] button:not([aria-pressed="true"])';
 const statusPathPattern = /\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?/;
 const statusLinkSelector = 'a[href*="/status/"]';
+// The late-2026 client names each post and quoted card on its wrapper.
+const statusWrapperSelector = '[data-href*="/status/"]';
 const extensionUiSelector = '.tabcloser-media-overlay, .tabcloser-lightbox, .tabcloser-controls';
 
 const xMetadataDebugPrefix = '[Custos DEBUG metadata-v1]';
@@ -71,6 +87,9 @@ function statusIdFor(node) {
   const directLink = node.closest?.(statusLinkSelector);
   const directId = directLink ? statusIdFromHref(directLink.getAttribute('href') || '') : null;
   if (directId) return directId;
+  const wrapper = node.closest?.(statusWrapperSelector);
+  const wrapperId = wrapper ? statusIdFromHref(wrapper.getAttribute('data-href') || '') : null;
+  if (wrapperId) return wrapperId;
   const article = node.closest?.('article');
   const layer = article ? tweetLayerFor(node, article) : null;
   const articleLink = layer && [...layer.querySelectorAll(statusLinkSelector)]
@@ -131,10 +150,117 @@ function mediaRootFor(node) {
   const link = node.closest(statusLinkSelector);
   const href = link?.getAttribute('href') || '';
   if (/\/status\/\d+\/(?:photo|video)\/\d+/.test(href) && link.querySelector('img, video')) return link;
-  // No generic parent fallback: it turned every emoji/avatar <img> in tweet
-  // text into a "media root", flooding the classifier and injecting overlays
-  // into text spans (which wedges X's virtualized scroller).
+  // Markup-independent: a media file of X's own (never an emoji, avatar, or
+  // other decorative image) gets the cell that holds only it.
+  if (node.matches('img, video')) return genericMediaRootFor(node);
+  const marked = node.closest('[data-tabcloser-media-state]');
+  if (marked) return marked;
+  // A layer drawn over the media (video controls, a context-menu target):
+  // the one media file inside it.
+  if (!node.matches('article, [role="article"], main, body') && !node.querySelector('article')) {
+    const inner = [...node.querySelectorAll(postMediaCandidateSelector)].filter(element => mediaKeyFor(element));
+    if (inner.length && new Set(inner.map(mediaKeyFor)).size === 1) return genericMediaRootFor(inner[0]);
+  }
   return null;
+}
+
+// --- Media cells by file, for markup without known test IDs ---
+// A media cell is the largest element around a media file that holds no
+// other media file and no text beyond a badge ("GIF", "ALT", a duration).
+// Images on other hosts, emoji, and avatars never count.
+const uniqueVideoKeys = new WeakMap();
+let uniqueVideoCounter = 0;
+
+function mediaKeyFor(element) {
+  if (!(element instanceof Element) || extensionOwnedElement(element)) return null;
+  if (element.tagName === 'VIDEO') {
+    const poster = element.getAttribute('poster');
+    const key = poster ? TabCloserXMetadata.normalizeMediaUrl(poster) : null;
+    if (key) return key;
+    if (!uniqueVideoKeys.has(element)) uniqueVideoKeys.set(element, 'video#' + (++uniqueVideoCounter));
+    return uniqueVideoKeys.get(element);
+  }
+  if (element.tagName !== 'IMG' || decorativeImage(element)) return null;
+  const value = element.getAttribute('src') || '';
+  try {
+    const url = new URL(value, location.href);
+    if (!url.hostname.endsWith('twimg.com')) return null;
+    return TabCloserXMetadata.normalizeMediaUrl(url.href);
+  } catch {
+    return null;
+  }
+}
+
+function isPostMediaElement(element) {
+  if (element?.tagName === 'VIDEO') return !extensionOwnedElement(element);
+  if (element?.tagName !== 'IMG' || decorativeImage(element)) return false;
+  try {
+    const url = new URL(element.getAttribute('src') || '', location.href);
+    return url.hostname === 'pbs.twimg.com' && postMediaPathPattern.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function postMediaWithin(container) {
+  const found = [];
+  if (container instanceof Element && container.matches(postMediaCandidateSelector)) found.push(container);
+  if (container.querySelectorAll) found.push(...container.querySelectorAll(postMediaCandidateSelector));
+  return found.filter(isPostMediaElement);
+}
+
+function exclusiveTo(container, key) {
+  for (const element of container.querySelectorAll('img, video')) {
+    const other = mediaKeyFor(element);
+    if (other && other !== key) return false;
+  }
+  return true;
+}
+
+// Letters only: digits, punctuation, and Custos's own labels do not count.
+function badgeTextOnly(container) {
+  let letters = 0;
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.parentElement?.closest(extensionUiSelector)) continue;
+    letters += text.data.replace(/[\s\d\p{P}\p{S}]/gu, '').length;
+    if (letters > 6) return false;
+  }
+  return true;
+}
+
+const mediaCellBoundarySelector = 'article, [role="article"], [role="link"], [role="dialog"], main, body';
+
+function genericMediaRootFor(element) {
+  if (!isPostMediaElement(element)) return null;
+  const key = mediaKeyFor(element);
+  if (!key || !element.parentElement) return null;
+  // Keep a cell that already carries a verdict while it still holds only
+  // this media, so a re-render never moves the verdict to another element.
+  const marked = element.parentElement.closest('[data-tabcloser-media-state]');
+  if (marked && !marked.matches(mediaSelector) && exclusiveTo(marked, key)) return marked;
+  if (marked && !marked.matches(mediaSelector) && !marked.matches(statusLinkSelector)) releaseRoot(marked);
+  let root = element.parentElement;
+  for (let depth = 0; depth < 12; depth += 1) {
+    const parent = root.parentElement;
+    if (!parent || parent.matches(mediaCellBoundarySelector) || !exclusiveTo(parent, key) || !badgeTextOnly(parent)) break;
+    root = parent;
+  }
+  return root;
+}
+
+// A cell that turned out to hold more than one media file (X added a second
+// one later) loses its verdict; each file then gets a cell of its own.
+function releaseRoot(root) {
+  overlayFor(root)?.remove();
+  clearOverlayHost(overlayHostFor(root));
+  restoreRootPlayback(root);
+  untrackBlurSize(root);
+  intersectionObserver.unobserve(root);
+  observedRoots.delete(root);
+  rootRecords.delete(root);
+  delete root.dataset.tabcloserMediaState;
+  delete root.dataset.tabcloserMediaReason;
 }
 
 function decorativeImage(image) {
@@ -242,8 +368,10 @@ function visualVerdictProtects(root) {
 function overlayHostFor(root) {
   // X's clickable photo/video cell is usually an ancestor link that is taller
   // than the media root; the overlay must cover (and the blocker must guard)
-  // that whole cell, not just the root.
-  return root.closest?.(statusLinkSelector) || root;
+  // that whole cell, not just the root. Only a photo or video link counts: a
+  // link to the post itself could wrap its text too.
+  if (root.matches?.(statusLinkSelector)) return root;
+  return root.closest?.('a[href*="/status/"][href*="/photo/"], a[href*="/status/"][href*="/video/"]') || root;
 }
 
 function overlayFor(root) {
@@ -499,7 +627,8 @@ function quoteForKey(key) {
 function tweetLayerFor(node, article) {
   let current = node;
   while (current && current !== article) {
-    if (current instanceof Element && current.matches('div[role="link"]')) return current;
+    // A quoted post: a div[role=link] card, or (late-2026 client) a nested <article>.
+    if (current instanceof Element && current.matches('div[role="link"], article')) return current;
     current = current.parentElement;
   }
   return article;
@@ -528,8 +657,8 @@ function applyQuoteFor(root) {
     layer = article;
   }
   if (!article) return;
-  const text = [...article.querySelectorAll('[data-testid="tweetText"]')]
-    .find(candidate => tweetLayerFor(candidate, article) === layer);
+  const text = [...article.querySelectorAll(postTextSelector)]
+    .find(candidate => tweetLayerFor(candidate, article) === layer && !candidate.parentElement?.closest(postTextSelector));
   // X can redraw the text element alone, leaving the old quote behind.
   for (const orphan of article.querySelectorAll('.tabcloser-quote')) {
     if (tweetLayerFor(orphan, article) === layer && !orphan.previousElementSibling?.matches('[data-tabcloser-quoted="yes"]')) orphan.remove();
@@ -557,7 +686,7 @@ function applyQuoteFor(root) {
 // Restores the quote-replaced text of one tweet layer (the post itself, or a
 // quoted card inside it), leaving other layers and manual text hides alone.
 function restoreLayerText(article, layer) {
-  for (const text of article.querySelectorAll('[data-testid="tweetText"][data-tabcloser-quoted]')) {
+  for (const text of article.querySelectorAll('[data-tabcloser-quoted]')) {
     if (tweetLayerFor(text, article) !== layer) continue;
     delete text.dataset.tabcloserQuoted;
     if (!text.hasAttribute('data-tabcloser-manual-text')) text.removeAttribute('data-tabcloser-hidden-text');
@@ -747,6 +876,11 @@ function candidateRootsWithin(container) {
     const specialRoot = nativeWarningRootFor(link) || searchMediaRootFor(link);
     if (specialRoot) roots.add(specialRoot);
   });
+  // Media files themselves, for markup without known test IDs.
+  for (const element of postMediaWithin(container)) {
+    const root = mediaRootFor(element);
+    if (root) roots.add(root);
+  }
   return [...roots];
 }
 
@@ -1551,8 +1685,8 @@ function discoverWithin(container) {
   // X can redraw a post's text without touching its media: put the quote
   // back for a layer whose media is already hidden.
   if (settings.replaceText && container instanceof Element) {
-    const texts = [...container.querySelectorAll('[data-testid="tweetText"]')];
-    const own = container.closest('[data-testid="tweetText"]');
+    const texts = [...container.querySelectorAll(postTextSelector)];
+    const own = container.closest(postTextSelector);
     if (own) texts.push(own);
     for (const text of texts) {
       const article = text.closest('article');
@@ -1607,7 +1741,7 @@ function queueDiscovery(container) {
 function scanKnownRootsForMetadata() {
   const roots = new Set();
   const matchedRoots = [];
-  const nodes = [...document.querySelectorAll('[data-tabcloser-media-state], ' + mediaSelector)];
+  const nodes = [...document.querySelectorAll('[data-tabcloser-media-state], ' + mediaSelector), ...postMediaWithin(document)];
   // Media-search tiles carry no media test id; in labels-only mode they are
   // never marked before a label arrives, so they are looked up directly.
   if (isMediaSearchPage()) {
@@ -1654,6 +1788,9 @@ function setProtection(config) {
   const nextMode = modelEnabled ? 'full' : labeledEnabled ? 'labeled' : 'off';
   document.documentElement.toggleAttribute('data-tabcloser-block-like', nextSettings.blockLike && nextMode !== 'off');
   const key = JSON.stringify([nextMode, nextSettings.sensitivity, nextSettings.replaceText, nextSettings.blockLike, nextSettings.groupMedia]);
+  // Before the early return: profile protection needs page data even when
+  // media protection is unchanged.
+  setPagePayloadsWanted(config, nextMode);
   if (key === protectionKey) {
     // Presentation (sacred art) and profile settings never invalidate verdicts.
     const artChanged = settings.sacredArt !== nextSettings.sacredArt;
@@ -1716,8 +1853,9 @@ function addSensitiveMetadata(metadata) {
   for (const [tweetId, source] of Object.entries(metadata?.videoSourcesByTweetId || {})) {
     if (rememberDirectVideoSource(tweetId, source)) directVideoTweetIds.add(String(tweetId));
   }
-  for (const [poster, entry] of Object.entries(metadata?.videoSourcesByPoster || {})) {
-    if (!approvedXMediaUrl(entry?.url) || !/^https:\/\//.test(poster)) continue;
+  for (const [rawPoster, entry] of Object.entries(metadata?.videoSourcesByPoster || {})) {
+    if (!approvedXMediaUrl(entry?.url) || !/^https:\/\//.test(rawPoster)) continue;
+    const poster = TabCloserXMetadata.normalizeMediaUrl(rawPoster) || rawPoster;
     directVideoSourcesByPoster.delete(poster);
     directVideoSourcesByPoster.set(poster, entry.url);
     trimOldestMapEntries(directVideoSourcesByPoster);
@@ -1757,7 +1895,7 @@ function blockPendingOrProtectedActivation(event) {
   if (!(event.target instanceof Element) || event.target.closest('.tabcloser-controls')) return;
   // Liking a censored post would endorse content the user never saw.
   if (settings.blockLike) {
-    const likeButton = event.target.closest('[data-testid="like"]');
+    const likeButton = event.target.closest(likeButtonSelector);
     if (likeButton && ownMediaProtected(likeButton.closest('article'))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1841,6 +1979,71 @@ new MutationObserver(mutations => {
   attributes: true,
   attributeFilter: ['src', 'srcset', 'poster', 'href'],
 });
+
+// Metadata that arrives as a reply rather than as a message also reaches the
+// other content scripts (profile protection) through this list.
+var TabCloserXMetadataSinks = globalThis.TabCloserXMetadataSinks || [];
+function applyMetadataEverywhere(metadata) {
+  addSensitiveMetadata(metadata);
+  for (const sink of TabCloserXMetadataSinks) {
+    try { sink(metadata); } catch (error) { console.debug(xMetadataDebugPrefix, 'metadata sink failed', error); }
+  }
+}
+
+// X's server-rendered pages (the late-2026 client) carry the first screen of
+// posts inside inline scripts that run and remove themselves while the page
+// streams in, so no GraphQL response is ever seen for them. Their text goes
+// to the background, which reads it exactly like a GraphQL response. Later
+// navigation within X uses GraphQL again.
+const pageScripts = new Set();
+let pageScriptTimer = null;
+let pageScriptBytes = 0;
+let pagePayloadsWanted = null; // unknown until settings load
+const maxPageScriptBytes = 16 * 1024 * 1024;
+
+function flushPageScripts() {
+  pageScriptTimer = null;
+  if (pagePayloadsWanted === null) return;
+  const ready = [];
+  for (const script of pageScripts) {
+    // Finished once it ran and removed itself, or the parser moved past it.
+    if (script.isConnected && !script.nextSibling && document.readyState === 'loading') continue;
+    pageScripts.delete(script);
+    const text = script.textContent || '';
+    if (!pagePayloadsWanted || text.length < 200 || pageScriptBytes + text.length > maxPageScriptBytes) continue;
+    if (!text.includes('\\"data\\":') && !text.includes('"data":')) continue;
+    pageScriptBytes += text.length;
+    ready.push(text);
+  }
+  if (ready.length) {
+    browser.runtime.sendMessage({ type: 'xPagePayloads', scripts: ready })
+      .then(reply => { if (reply?.metadata) applyMetadataEverywhere(reply.metadata); })
+      .catch(() => {});
+  }
+  if (pageScripts.size) pageScriptTimer = setTimeout(flushPageScripts, 50);
+}
+
+function setPagePayloadsWanted(config, nextMode) {
+  const profile = config?.profile;
+  const profileActive = !!profile && ((profile.images && profile.images !== 'off') || profile.names === true || profile.collapse === true);
+  pagePayloadsWanted = nextMode !== 'off' || profileActive;
+  if (pageScripts.size && pageScriptTimer == null) pageScriptTimer = setTimeout(flushPageScripts, 0);
+}
+
+const pageScriptObserver = new MutationObserver(mutations => {
+  for (const mutation of mutations) {
+    for (const node of mutation.addedNodes) {
+      if (node.nodeName === 'SCRIPT' && !node.src) pageScripts.add(node);
+    }
+  }
+  if (pageScripts.size && pageScriptTimer == null) pageScriptTimer = setTimeout(flushPageScripts, 20);
+});
+pageScriptObserver.observe(document.documentElement, { childList: true, subtree: true });
+// The stream ends with the document; afterwards there is nothing to catch.
+window.addEventListener('load', () => setTimeout(() => {
+  pageScriptObserver.disconnect();
+  if (pageScripts.size) flushPageScripts();
+}, 5000), { once: true });
 
 function isVideoRoot(root) {
   return mediaElementsWithin(root, 'video').length > 0 || sourceValues(root).some(value => /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(value || ''));

@@ -536,12 +536,104 @@ function sendXMetadataDiagnostic(tabId, event, details = {}) {
 
 // Only operations that can carry tweet/media or account payloads are worth
 // parsing; misses simply fall back to the poster classifier.
-const xTweetOperationPattern = /Timeline|Tweet|Search|Bookmark|Media|Conversation|List|Detail|Likes|Explore|User|Follow|Retweeters|Favoriters|Community|Viewer/i;
+const xTweetOperationPattern = /Timeline|Tweet|Search|Bookmark|Media|Conversation|List|Detail|Likes|Explore|User|Follow|Retweeters|Favoriters|Community|Viewer|Post|Feed|Home|Notification|Thread|Profile/i;
 const maxCapturedXGraphqlBytes = 8 * 1024 * 1024;
 
+// How much X data each tab delivered and how many posts Custos recognized in
+// it. A page that keeps receiving data with no recognizable posts means X
+// changed its format; the live check (tools/live) reads these counts.
+const xDataHealth = new Map();
+function recordXDataHealth(tabId, source, payloads, tweets) {
+  const entry = xDataHealth.get(tabId) || { graphql: 0, embedded: 0, payloads: 0, tweets: 0, lastAt: 0 };
+  entry[source] += 1;
+  entry.payloads += payloads;
+  entry.tweets += tweets;
+  entry.lastAt = Date.now();
+  xDataHealth.set(tabId, entry);
+  if (xDataHealth.size > 200) xDataHealth.delete(xDataHealth.keys().next().value);
+}
+
+// One pipeline for every X payload, whether it came from a GraphQL response
+// or from data embedded in a server-rendered page. Returns the metadata for
+// the page, or null when there is nothing to tell it.
+function collectXPayloads(healthKey, payloads, { source, operation = null, focalTweetId = null, debug = false, capturedBytes = 0, tabId = null } = {}) {
+  if (!state.xProtection.labeled.enabled && !xProfileActive()) return null;
+  const metadata = { urls: [], tweetIds: [], accounts: [], videoSourcesByTweetId: {}, videoSourcesByPoster: {} };
+  const regionalTweetIds = [];
+  let tweets = 0;
+  const profileActive = xProfileActive();
+  for (const payload of payloads) {
+    const media = TabCloserXMetadata.extractSensitiveMedia(payload);
+    const videoSources = TabCloserXMetadata.directVideoSources(payload);
+    metadata.urls.push(...media.urls);
+    metadata.tweetIds.push(...media.tweetIds);
+    Object.assign(metadata.videoSourcesByTweetId, videoSources.byTweet);
+    Object.assign(metadata.videoSourcesByPoster, videoSources.byPoster);
+    tweets += TabCloserXMetadata.countTweets(payload);
+    if (debug) regionalTweetIds.push(...TabCloserXMetadata.extractAgeVerificationTweetIds(payload));
+    // Account flags go only to this tab's page memory; nothing is stored.
+    if (profileActive) {
+      metadata.accounts.push(...TabCloserXMetadata.extractAccounts(payload));
+      metadata.viewerHandle ??= TabCloserXMetadata.extractViewerHandle(payload) || undefined;
+    }
+  }
+  metadata.urls = [...new Set(metadata.urls)];
+  metadata.tweetIds = [...new Set(metadata.tweetIds)];
+  recordXDataHealth(healthKey, source, payloads.length, tweets);
+  if (debug && Number.isInteger(tabId)) sendXMetadataDiagnostic(tabId, 'intercept-complete', {
+    operation,
+    focalTweetId,
+    capturedBytes,
+    extractedTweetIds: metadata.tweetIds,
+    regionalTweetIds,
+    deliveredTweetIds: metadata.tweetIds,
+    extractedUrlCount: metadata.urls.length,
+    directVideoSourceCount: Object.keys(metadata.videoSourcesByTweetId).length,
+    signals: payloads[0] ? TabCloserXMetadata.summarizeSensitivitySignals(payloads[0], focalTweetId) : null,
+  });
+  const useful = metadata.urls.length || metadata.tweetIds.length || metadata.accounts.length || metadata.viewerHandle ||
+    Object.keys(metadata.videoSourcesByTweetId).length || Object.keys(metadata.videoSourcesByPoster).length;
+  return useful ? { metadata, tweets } : { metadata: null, tweets };
+}
+
+// GraphQL responses go to the tab that asked for them. When Firefox names
+// no tab (tabId -1) for a request an X page made, as for Zen's placeholder
+// tab, every X tab gets the labels, which only ever add protection.
+async function deliverXPayloads(tabId, payloads, options = {}) {
+  const result = collectXPayloads(Number.isInteger(tabId) && tabId >= 0 ? tabId : 'worker', payloads, { ...options, tabId });
+  if (!result?.metadata) return;
+  const message = { type: 'xSensitiveMediaMetadata', metadata: result.metadata };
+  if (Number.isInteger(tabId) && tabId >= 0) {
+    await browser.tabs.sendMessage(tabId, message);
+    return;
+  }
+  const tabs = await browser.tabs.query({ url: xTabUrlPatterns }).catch(() => []);
+  await Promise.all(tabs.map(tab => browser.tabs.sendMessage(tab.id, message).catch(() => {})));
+}
+
+// Server-rendered data arrives while the page is still loading, when Firefox
+// may not yet name the sender's tab; the metadata goes back in the reply.
+async function handleXPagePayloads(msg, sender) {
+  if (!isXPageUrl(sender?.url || sender?.tab?.url || '') || !Array.isArray(msg.scripts)) return { ok: false };
+  const payloads = [];
+  for (const text of msg.scripts.slice(0, 200)) {
+    if (typeof text === 'string') payloads.push(...TabCloserXMetadata.extractEmbeddedPayloads(text));
+  }
+  if (!payloads.length) return { ok: true, payloads: 0, tweets: 0, metadata: null };
+  const healthKey = Number.isInteger(sender?.tab?.id) ? sender.tab.id : 'page';
+  const result = collectXPayloads(healthKey, payloads, { source: 'embedded' });
+  return { ok: true, payloads: payloads.length, tweets: result?.tweets || 0, metadata: result?.metadata || null };
+}
+
 function observeXGraphqlResponse(details) {
-  if (details.tabId < 0) return;
-  const operation = new URL(details.url).pathname.split('/').pop() || '';
+  // A request without a tab still counts when an X page made it.
+  if (details.method === 'OPTIONS') return; // api.x.com is cross-origin: skip CORS preflights
+  if (details.tabId < 0 && !isXPageUrl(details.documentUrl || details.originUrl || '')) return;
+  const path = new URL(details.url).pathname;
+  // api.x.com/graphql/<id>/<Operation> (late-2026 client) and
+  // x.com/i/api/graphql/<id>/<Operation> (earlier clients).
+  if (!/\/graphql\//.test(path)) return;
+  const operation = path.split('/').pop() || '';
   if (!xTweetOperationPattern.test(operation)) return;
   const focalTweetId = focalTweetIdFromXGraphqlUrl(details.url);
   const debug = /TweetDetail/i.test(operation);
@@ -602,30 +694,9 @@ function observeXGraphqlResponse(details) {
     if (!state.xProtection.labeled.enabled && !xProfileActive()) return;
     responseChunks.push(decoder.decode());
     try {
-      const payload = JSON.parse(responseChunks.join(''));
-      const metadata = TabCloserXMetadata.extractSensitiveMedia(payload);
-      const videoSources = TabCloserXMetadata.directVideoSources(payload);
-      metadata.videoSourcesByTweetId = videoSources.byTweet;
-      metadata.videoSourcesByPoster = videoSources.byPoster;
-      const extractedTweetIds = [...metadata.tweetIds];
-      const regionalTweetIds = TabCloserXMetadata.extractAgeVerificationTweetIds(payload);
-      // Account flags go only to this tab's page memory; nothing is stored.
-      metadata.accounts = xProfileActive() ? TabCloserXMetadata.extractAccounts(payload) : [];
-      if (debug) sendXMetadataDiagnostic(details.tabId, 'intercept-complete', {
-        operation,
-        focalTweetId,
-        capturedBytes,
-        extractedTweetIds,
-        regionalTweetIds,
-        deliveredTweetIds: metadata.tweetIds,
-        extractedUrlCount: metadata.urls.length,
-        directVideoSourceCount: Object.keys(metadata.videoSourcesByTweetId).length,
-        signals: TabCloserXMetadata.summarizeSensitivitySignals(payload, focalTweetId),
-      });
-      if (metadata.urls.length || metadata.tweetIds.length || metadata.accounts.length ||
-          Object.keys(metadata.videoSourcesByTweetId).length || Object.keys(metadata.videoSourcesByPoster).length) {
-        await browser.tabs.sendMessage(details.tabId, { type: 'xSensitiveMediaMetadata', metadata });
-      }
+      const payloads = TabCloserXMetadata.parseGraphqlBody(responseChunks.join(''));
+      if (!payloads.length) throw new Error('unreadable GraphQL response');
+      await deliverXPayloads(details.tabId, payloads, { source: 'graphql', operation, focalTweetId, debug, capturedBytes });
     } catch (error) {
       if (debug) sendXMetadataDiagnostic(details.tabId, 'parse-error', {
         operation,
@@ -648,11 +719,16 @@ function observeXGraphqlResponse(details) {
 browser.webRequest.onBeforeRequest.addListener(
   observeXGraphqlResponse,
   {
+    // Broad on purpose: X has moved its API between hosts and paths
+    // (x.com/i/api/graphql, api.x.com/graphql). The listener returns at once
+    // for anything that is not a GraphQL operation.
     urls: [
-      '*://x.com/i/api/graphql/*',
-      '*://*.x.com/i/api/graphql/*',
-      '*://twitter.com/i/api/graphql/*',
-      '*://*.twitter.com/i/api/graphql/*',
+      '*://x.com/i/api/*',
+      '*://*.x.com/i/api/*',
+      '*://api.x.com/*',
+      '*://twitter.com/i/api/*',
+      '*://*.twitter.com/i/api/*',
+      '*://api.twitter.com/*',
     ],
     types: ['xmlhttprequest'],
   },
@@ -960,7 +1036,7 @@ async function sampleVideoForMark(source) {
 // thumbnail and samples frames across the whole video.
 async function verifySafeMark(msg, sender) {
   if (!Number.isInteger(sender?.tab?.id) || !isXPageUrl(sender?.tab?.url || sender?.url || '')) return { ok: false, error: 'Mark media on X.' };
-  const key = msg.key;
+  const key = TabCloserXUserControls.validMedia(msg.key) ? TabCloserXUserControls.canonicalMediaKey(msg.key) : msg.key;
   const noIdentity = { ok: false, error: 'This image or video has no stable identity.' };
   if (!TabCloserXUserControls.validMedia(key) || typeof msg.url !== 'string') return noIdentity;
   let url;
@@ -1012,6 +1088,8 @@ async function handleXControlMessage(msg, sender, verified = null) {
   const fromX = Number.isInteger(sender?.tab?.id) && isXPageUrl(sender?.tab?.url || sender.url || '');
   const fromSettings = sender?.url?.split(/[?#]/)[0] === browser.runtime.getURL('options.html');
   if (!fromX && !fromSettings) return { ok: false, error: 'Unavailable outside X or Custos settings.' };
+  // Keys saved or sent before 0.5.1 may still carry an image extension.
+  if (TabCloserXUserControls.validMedia(msg.key)) msg = { ...msg, key: TabCloserXUserControls.canonicalMediaKey(msg.key) };
   if (msg.type === 'xControlGet') return { ok: true, ...xControlSnapshot(msg.postId) };
   if (msg.type === 'xControlHide' || msg.type === 'xControlRemove') {
     const valid = ['post', 'text'].includes(msg.scope) ? TabCloserXUserControls.validPost(msg.key) : msg.scope === 'media' && TabCloserXUserControls.validMedia(msg.key);
@@ -1335,6 +1413,7 @@ async function handleMessage(msg, sender) {
         queuedMediaLoads: xMediaLoadQueue.length,
         activeMediaLoads: activeXMediaLoads,
         modelVersion: TabCloserXVerdict.MODEL_VERSION,
+        xData: Number.isInteger(sender?.tab?.id) ? xDataHealth.get(sender.tab.id) || null : null,
       };
     case 'unblock': {
       const key = normalizeRuleDomain(msg.domain);
@@ -1371,6 +1450,10 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
   if (msg.type === 'classifyXMedia' || msg.type === 'getXProtectionDiagnostics') {
     if (bootPromise) await bootPromise;
     return handleMessage(msg, sender);
+  }
+  if (msg.type === 'xPagePayloads') {
+    if (bootPromise) await bootPromise;
+    return handleXPagePayloads(msg, sender);
   }
   if (msg.type === 'xControlMarkSafe') {
     // Re-scoring can take a moment; it runs outside the state queue, and the
