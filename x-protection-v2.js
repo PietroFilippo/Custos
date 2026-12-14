@@ -229,7 +229,14 @@ function badgeTextOnly(container) {
   return true;
 }
 
-const mediaCellBoundarySelector = 'article, [role="article"], [role="link"], [role="dialog"], main, body';
+const mediaCellBoundarySelector = 'article, [role="article"], [role="link"], [role="dialog"], dialog, [aria-modal="true"], main, body';
+
+// A media cell is never a full-screen layer such as X's photo viewer:
+// covering that would cover the viewer's own buttons, and the page with it.
+function coversViewport(element) {
+  const rect = element.getBoundingClientRect();
+  return rect.width >= innerWidth * 0.9 && rect.height >= innerHeight * 0.9;
+}
 
 function genericMediaRootFor(element) {
   if (!isPostMediaElement(element)) return null;
@@ -240,13 +247,16 @@ function genericMediaRootFor(element) {
   const marked = element.parentElement.closest('[data-tabcloser-media-state]');
   if (marked && !marked.matches(mediaSelector) && exclusiveTo(marked, key)) return marked;
   if (marked && !marked.matches(mediaSelector) && !marked.matches(statusLinkSelector)) releaseRoot(marked);
-  let root = element.parentElement;
+  const chain = [element.parentElement];
   for (let depth = 0; depth < 12; depth += 1) {
-    const parent = root.parentElement;
+    const parent = chain[chain.length - 1].parentElement;
     if (!parent || parent.matches(mediaCellBoundarySelector) || !exclusiveTo(parent, key) || !badgeTextOnly(parent)) break;
-    root = parent;
+    chain.push(parent);
   }
-  return root;
+  // Measured once for the candidate, not at every step: a layout read per
+  // ancestor would slow discovery on a long timeline.
+  while (chain.length > 1 && coversViewport(chain[chain.length - 1])) chain.pop();
+  return chain[chain.length - 1];
 }
 
 // A cell that turned out to hold more than one media file (X added a second
@@ -365,13 +375,26 @@ function visualVerdictProtects(root) {
   return !!tweetId && visuallyProtectedTweetIds.has(tweetId);
 }
 
+const mediaLinkSelector = 'a[href*="/status/"][href*="/photo/"], a[href*="/status/"][href*="/video/"]';
+
 function overlayHostFor(root) {
   // X's clickable photo/video cell is usually an ancestor link that is taller
   // than the media root; the overlay must cover (and the blocker must guard)
   // that whole cell, not just the root. Only a photo or video link counts: a
   // link to the post itself could wrap its text too.
   if (root.matches?.(statusLinkSelector)) return root;
-  return root.closest?.('a[href*="/status/"][href*="/photo/"], a[href*="/status/"][href*="/video/"]') || root;
+  const link = root.closest?.(mediaLinkSelector);
+  if (link) return link;
+  // X's late-2026 client marks the media's own wrapper inert and lays the
+  // photo link over it as a sibling. A cover inside the inert wrapper could
+  // not be clicked (every click would open X's viewer instead), so it goes on
+  // the cell holding both, above the link, as long as that cell holds no
+  // other media.
+  const parent = root.parentElement;
+  if (!parent || parent.matches(mediaCellBoundarySelector)) return root;
+  const linkLayer = [...parent.children].some(child => child !== root && child.matches(mediaLinkSelector));
+  if (!linkLayer && !root.hasAttribute?.('inert')) return root;
+  return postMediaWithin(parent).every(element => root.contains(element)) ? parent : root;
 }
 
 function overlayFor(root) {
@@ -1891,13 +1914,20 @@ function addSensitiveMetadata(metadata) {
   }
 }
 
+// X's late-2026 client acts when the pointer goes down, not on the click: a
+// press on a photo opens X's viewer before any click arrives. A covered cell
+// keeps the whole gesture to itself. Presses are only stopped, never
+// cancelled, so scrolling and focus behave as before.
+const pressEventTypes = new Set(['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']);
+
 function blockPendingOrProtectedActivation(event) {
   if (!(event.target instanceof Element) || event.target.closest('.tabcloser-controls')) return;
+  const press = pressEventTypes.has(event.type);
   // Liking a censored post would endorse content the user never saw.
   if (settings.blockLike) {
     const likeButton = event.target.closest(likeButtonSelector);
     if (likeButton && ownMediaProtected(likeButton.closest('article'))) {
-      event.preventDefault();
+      if (!press) event.preventDefault();
       event.stopImmediatePropagation();
       event.stopPropagation();
       return;
@@ -1907,7 +1937,7 @@ function blockPendingOrProtectedActivation(event) {
   // beyond the media root that carries the state attribute.
   const root = event.target.closest('[data-tabcloser-media-state="pending"], [data-tabcloser-media-state="protected"], [data-tabcloser-overlay-host]');
   if (!root) return;
-  event.preventDefault();
+  if (!press) event.preventDefault();
   event.stopImmediatePropagation();
   event.stopPropagation();
   // A plain click on censored media opens the painting large when sacred art
@@ -1929,6 +1959,7 @@ function blockPendingOrProtectedActivation(event) {
 
 window.addEventListener('click', blockPendingOrProtectedActivation, true);
 window.addEventListener('auxclick', blockPendingOrProtectedActivation, true);
+for (const type of pressEventTypes) window.addEventListener(type, blockPendingOrProtectedActivation, { capture: true, passive: true });
 document.addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') blockPendingOrProtectedActivation(event);
   // X's "L" hotkey likes the focused tweet; block it for censored posts, but

@@ -2344,3 +2344,118 @@ test('X 2026 markup: Like is blocked on a post with hidden media; Unlike stays a
     assert.equal(click(804), false, 'an existing like can still be undone');
   } finally { h.dom.window.close(); }
 });
+
+test('X 2026 markup: a press on covered media never reaches X; on safe media it does', async () => {
+  const photo = id => `<a href="/nasa/status/${id}/photo/1"><div><img id="photo-${id}" alt="Image" src="https://pbs.twimg.com/media/Q${id}?format=jpg&name=small"></div></a>`;
+  const h = await startCoordinator(`<main>${post2026(805, photo(805))}${post2026(806, photo(806))}</main>`, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: message => (JSON.stringify(message).includes('Q805') ? { verdict: 'protect', reason: 'visual' } : { verdict: 'safe', reason: 'visual' }),
+  });
+  try {
+    await flush(h.window, 12);
+    const stateOf = id => h.window.document.getElementById('photo-' + id).closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState;
+    assert.equal(stateOf(805), 'protected');
+    assert.equal(stateOf(806), 'safe');
+    // X's client listens below the window, as React does on its root.
+    const seen = [];
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      h.window.document.querySelector('main').addEventListener(type, event => seen.push(type + ':' + event.target.id));
+    }
+    const press = id => {
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+        const Event = type.startsWith('pointer') && h.window.PointerEvent ? h.window.PointerEvent : h.window.MouseEvent;
+        h.window.document.getElementById('photo-' + id).dispatchEvent(new Event(type, { bubbles: true, cancelable: true, button: 0 }));
+      }
+    };
+    press(805);
+    assert.deepEqual(seen, [], 'X never sees a press on covered media, so its photo viewer cannot open');
+    press(806);
+    assert.deepEqual(seen, ['pointerdown:photo-806', 'mousedown:photo-806', 'pointerup:photo-806', 'mouseup:photo-806']);
+  } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: a photo in a full-screen viewer gets a cell its own size, never the viewer', async () => {
+  // A viewer layer like X's: the photo, and icon-only buttons with no text.
+  const html = `<main>${post2026(807, '')}</main>
+    <div id="viewer" style="position: fixed; inset: 0">
+      <div id="viewer-body">
+        <div id="stage"><img id="viewer-photo" alt="Image" src="https://pbs.twimg.com/media/V807?format=jpg&name=large"></div>
+        <button id="close" aria-label="Close"><svg></svg></button>
+      </div>
+    </div>`;
+  const h = await startCoordinator(html, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.9 }),
+    prepare(window) {
+      const full = { x: 0, y: 0, left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, right: window.innerWidth, bottom: window.innerHeight };
+      const original = window.HTMLElement.prototype.getBoundingClientRect;
+      window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+        if (this.id === 'viewer' || this.id === 'viewer-body') return full;
+        if (this.id === 'stage') return { x: 212, y: 84, left: 212, top: 84, width: 600, height: 600, right: 812, bottom: 684 };
+        return original.call(this);
+      };
+    },
+  });
+  try {
+    await flush(h.window, 12);
+    const root = h.window.document.getElementById('viewer-photo').closest('[data-tabcloser-media-state]');
+    assert.equal(root?.id, 'stage', 'the photo is hidden in a cell its own size');
+    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('close').closest('[data-tabcloser-media-state], [data-tabcloser-overlay-host]'), null,
+      'the viewer’s Close button stays outside the cover');
+  } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: a photo in a native dialog stays inside the dialog', async () => {
+  const html = `<main>${post2026(808, '')}</main>
+    <div id="portal"><dialog id="dialog" open><div id="frame"><img id="dialog-photo" alt="Image" src="https://pbs.twimg.com/media/D808?format=jpg&name=large"></div></dialog></div>`;
+  const h = await startCoordinator(html, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.9 }),
+  });
+  try {
+    await flush(h.window, 12);
+    const root = h.window.document.getElementById('dialog-photo').closest('[data-tabcloser-media-state]');
+    assert.equal(root?.id, 'frame');
+  } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: the cover sits above X’s link layer, outside the inert media wrapper, and clicks reach Custos', async () => {
+  // As X renders a gallery photo: the media wrapper is inert and the photo
+  // link is a sibling drawn over it.
+  const cell = `<div class="relative h-full w-full" id="cell">
+      <div inert="" class="h-full w-full" id="wrapper"><div data-slot="xds-context-menu-trigger" class="h-full w-full">
+        <img id="photo-809" alt="Image" class="h-full w-full object-cover" src="https://pbs.twimg.com/media/G809?format=jpg&name=large"></div></div>
+      <a class="absolute inset-0 z-10" id="photo-link" href="/nasa/status/809/photo/1"><span class="sr-only">Open image</span></a>
+    </div>`;
+  const h = await startCoordinator(`<main>${post2026(809, `<div class="relative">${cell}</div>`)}</main>`, {
+    url: 'https://x.com/nasa/status/809',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => ({ verdict: 'protect', reason: 'visual' }),
+    interactions: true,
+  });
+  try {
+    await flush(h.window, 12);
+    const document = h.window.document;
+    const root = document.getElementById('photo-809').closest('[data-tabcloser-media-state]');
+    assert.equal(root?.dataset.tabcloserMediaState, 'protected');
+    const overlay = document.querySelector('.tabcloser-media-overlay');
+    assert.ok(overlay, 'the media is covered');
+    assert.equal(overlay.closest('[inert]'), null, 'the cover is outside the inert wrapper, so its buttons can be clicked');
+    assert.equal(overlay.parentElement.id, 'cell', 'the cover is on the cell that holds the photo and X’s link');
+    assert.ok(document.getElementById('photo-link').compareDocumentPosition(overlay) & h.window.Node.DOCUMENT_POSITION_FOLLOWING,
+      'the cover comes after X’s link, so it is drawn above it');
+    // Whatever lands on X's link layer (a click that misses the cover) is kept from X.
+    const seen = [];
+    for (const type of ['pointerdown', 'mousedown', 'click']) document.querySelector('main').addEventListener(type, () => seen.push(type));
+    for (const type of ['pointerdown', 'mousedown', 'click']) {
+      const Event = type === 'pointerdown' && h.window.PointerEvent ? h.window.PointerEvent : h.window.MouseEvent;
+      document.getElementById('photo-link').dispatchEvent(new Event(type, { bubbles: true, cancelable: true, button: 0 }));
+    }
+    assert.deepEqual(seen, [], 'X’s photo link never opens the viewer for covered media');
+    assert.ok(document.querySelector('.tabcloser-control-panel'), 'the click opens “Why hidden?” instead');
+  } finally { h.dom.window.close(); }
+});

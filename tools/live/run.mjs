@@ -33,6 +33,8 @@ const capture = flags.has('capture');
 // Settings for the test copy. "full" is labels + classifier with profile
 // protection for flagged accounts, so every page-side path is exercised. The
 // test copy keeps them in its own storage, never in your installed Custos.
+// Attach mode adds what you would use while browsing: paintings over hidden
+// media and a small daily allowance of temporary reveals.
 const presets = {
   full: {
     x: { labeled: true, model: true, sensitivity: 'balanced', replaceText: false, groupMedia: false },
@@ -41,8 +43,11 @@ const presets = {
   labels: { x: { labeled: true, model: false }, profile: { images: 'off', names: false, collapse: false } },
   off: { x: { labeled: false, model: false }, profile: { images: 'off', names: false, collapse: false } },
 };
-const settings = presets[flags.get('settings') || 'full'];
-if (!settings) throw new Error('Unknown --settings; use ' + Object.keys(presets).join(', '));
+const preset = presets[flags.get('settings') || 'full'];
+if (!preset) throw new Error('Unknown --settings; use ' + Object.keys(presets).join(', '));
+const settings = command === 'attach' && preset.x.labeled
+  ? { ...preset, x: { ...preset.x, sacredArt: !flags.has('blur'), revealDailySec: 30, revealPerPostSec: 3 } }
+  : preset;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -179,6 +184,11 @@ function judge(page, bridge, browserApi) {
     const stuck = pending.filter(item => item.inView !== false);
     if (stuck.length) add('warn', 'Media decided', `${stuck.length} in view still pending after the wait${pending.length > stuck.length ? ` (and ${pending.length - stuck.length} further down the page)` : ''}`);
   }
+  // A cover the size of the screen hides the whole page and the buttons on it.
+  const fullScreen = page.layers?.fullScreenCovers || [];
+  if (page.layers) add(fullScreen.length ? 'fail' : 'pass', 'No full-screen cover', fullScreen.length
+    ? `${fullScreen.length} Custos cover(s) fill the screen (${fullScreen.map(item => item.tag + (item.classes ? '.' + item.classes.split(' ')[0] : '')).join(', ')}); see layers in the report`
+    : (page.layers.dialogs.length ? `${page.layers.dialogs.length} X dialog(s) open, covers stay inside the media` : 'none'));
   const errors = (bridge.logs || []).filter(item => item.level === 'error');
   add(errors.length ? 'warn' : 'pass', 'Background errors', errors.length ? errors.slice(0, 3).map(item => item.text.slice(0, 200)).join(' | ') : 'none');
   return checks;
@@ -419,7 +429,7 @@ ${previous === build
       ? 'The test copy changed. If an older one is loaded, click Reload under "Custos (live test)" in about:debugging and reload your X tabs.\nOtherwise, load it:'
       : 'Load the test copy:'}
   1. In Zen, open about:addons and turn off Custos. Your rules and settings stay as they are;
-     while it is off they do not apply. The test copy protects X meanwhile, with settings "${flags.get('settings') || 'full'}".
+     while it is off they do not apply. The test copy protects X meanwhile, with settings "${flags.get('settings') || 'full'}"${settings.x.sacredArt ? ',\n     paintings over hidden media, and 30 s of temporary reveals a day (--blur for no paintings)' : ''}.
   2. Open  about:debugging#/runtime/this-firefox , click "Load Temporary Add-on..." and choose
      ${manifest}
      It stays until you remove it there or restart Zen, and has storage of its own.

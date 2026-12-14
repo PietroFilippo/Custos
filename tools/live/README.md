@@ -36,9 +36,9 @@ It builds a test copy of Custos in `artifacts/live/attach-addon/`, starts a smal
 2. In `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose `artifacts/live/attach-addon/manifest.json`.
 3. Reload your X tabs and browse X as usual.
 
-Each page is checked 12 seconds after it opens and again after you scroll, and the results print as you go. Press Ctrl+C when you are done, then turn Custos back on. The test copy goes away when you remove it in `about:debugging` or restart Zen.
+Each page is checked 12 seconds after it opens, again after you scroll, and when X opens a dialog such as its photo viewer, and the results print as you go. Press Ctrl+C when you are done, then turn Custos back on. The test copy goes away when you remove it in `about:debugging` or restart Zen.
 
-The test copy is named “Custos (live test)” and has an ID and storage of its own, with the test settings below. It never touches your installed Custos: Firefox deletes an add-on's data when a temporary add-on with the same ID is removed. It also has the `management` permission, which the packaged add-on does not, only to see whether your installed Custos is still on; both on one page would spoil the results, so that fails the check.
+The test copy is named “Custos (live test)” and has an ID and storage of its own, with the test settings below, plus what you would use while browsing: paintings over hidden media (`--blur` for the plain blur) and 30 seconds of temporary reveals a day. It never touches your installed Custos: Firefox deletes an add-on's data when a temporary add-on with the same ID is removed. It also has the `management` permission, which the packaged add-on does not, only to see whether your installed Custos is still on; both on one page would spoil the results, so that fails the check.
 
 Run `npm run live -- attach` again any time. If the test copy did not change, the loaded one keeps working; if it did, the harness tells you to click **Reload** under it in `about:debugging`.
 
@@ -52,6 +52,7 @@ Run `npm run live -- attach` again any time. If the test copy did not change, th
 | `--headed` | Automated: show the browser window (the default is headless). |
 | `--no-covers` | Automated: skip the cover check (see below). |
 | `--covers` | Attach: run the cover check once per page. It covers every post's media until you reload the tab. |
+| `--blur` | Attach: the plain blur instead of paintings. |
 | `--capture` | Automated: also save X's API responses and the page markup in the report, for building test fixtures. |
 | `--port=47321` | Attach: the report server's port. |
 | `--reports=<n>` | Attach: stop after this many reports. |
@@ -67,6 +68,7 @@ Each page gets a screenshot (`NN.png`, or `NN.jpg` in attach mode), a screenshot
 - **Media discovered**: every post image and video on screen (found by its `pbs.twimg.com` / `video.twimg.com` address, independent of X's markup) has a Custos state. Missing states mean X changed its markup: compare with `mediaRootFor` and `postMediaCandidateSelector` in `x-protection-v2.js`.
 - **Media decided**: a warning while media in view is still waiting for the classifier. It stays hidden meanwhile; media further down is classified as it scrolls into view.
 - **Covers**: the check pretends X labeled every post on screen as sensitive, then verifies that each post image in view is blurred or under a cover. This is the end-to-end test that hiding still lands on the right element.
+- **No full-screen cover**: no Custos cover fills the screen. The report's `page.layers` lists X's dialogs and what is drawn at the middle of the screen (structure, sizes and effects, no text), for when something covers the page.
 - **Background errors**: errors logged by Custos's background script.
 - **Installed Custos off** (attach): fails if your installed Custos runs on the page too.
 

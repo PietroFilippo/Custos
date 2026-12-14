@@ -32,6 +32,57 @@
     return found;
   }
 
+  const box = element => (rect => [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)])(element.getBoundingClientRect());
+  const fillsScreen = element => (rect => rect.width >= innerWidth * 0.9 && rect.height >= innerHeight * 0.9)(element.getBoundingClientRect());
+  const mediaPathOf = element => {
+    try { return new URL(element.currentSrc || element.src || element.poster || '').pathname; } catch { return null; }
+  };
+
+  // An element's structure, size and visual effects, without its text.
+  function describe(element) {
+    const style = getComputedStyle(element);
+    const custos = {};
+    for (const name of element.getAttributeNames()) if (name.startsWith('data-tabcloser')) custos[name.slice(15)] = element.getAttribute(name);
+    return {
+      tag: element.tagName.toLowerCase(),
+      role: element.getAttribute('role'),
+      modal: element.getAttribute('aria-modal'),
+      classes: String(element.getAttribute('class') || '').slice(0, 160) || null,
+      box: box(element),
+      position: style.position,
+      filter: style.filter === 'none' ? null : style.filter,
+      backdrop: style.backdropFilter && style.backdropFilter !== 'none' ? style.backdropFilter : null,
+      hidden: style.visibility === 'hidden' || style.opacity === '0' || null,
+      custos: Object.keys(custos).length ? custos : null,
+    };
+  }
+
+  // X's own layers over the page (dialogs, the photo viewer, menus) and what
+  // is painted at the middle of the screen, so a report shows what covered it.
+  const dialogSelector = 'dialog[open], [role="dialog"], [aria-modal="true"]';
+  function layers() {
+    const dialogs = [...document.querySelectorAll(dialogSelector)].filter(dialog => !dialog.closest(custosUi + ', .tabcloser-control-panel'));
+    return {
+      dialogs: dialogs.slice(0, 5).map(dialog => {
+        const ancestors = [];
+        for (let node = dialog.parentElement; node && node !== document.body && ancestors.length < 6; node = node.parentElement) ancestors.push(describe(node));
+        return {
+          ...describe(dialog),
+          ancestors,
+          media: [...dialog.querySelectorAll('img[src], video')].slice(0, 12).map(element => {
+            const root = element.closest('[data-tabcloser-media-state]');
+            return { tag: element.tagName.toLowerCase(), path: mediaPathOf(element), box: box(element), hidden: getComputedStyle(element).visibility === 'hidden' || null,
+              state: root ? root.dataset.tabcloserMediaState : null, root: root ? describe(root) : null };
+          }),
+        };
+      }),
+      center: document.elementsFromPoint(innerWidth / 2, innerHeight / 2).slice(0, 14).map(describe),
+      // A Custos cover never fills the screen; if one does, the page is unusable.
+      fullScreenCovers: [...document.querySelectorAll('[data-tabcloser-media-state="pending"], [data-tabcloser-media-state="protected"], .tabcloser-media-overlay')]
+        .filter(fillsScreen).slice(0, 5).map(describe),
+    };
+  }
+
   // What X rendered versus what Custos recognized.
   function pageSummary() {
     const media = postMedia().map(({ element, rect, kind, where }) => {
@@ -69,6 +120,7 @@
         hiddenNames: document.querySelectorAll('[data-tabcloser-hide]').length,
         aliases: document.querySelectorAll('.tabcloser-alias').length,
       },
+      layers: layers(),
     };
   }
 
@@ -187,10 +239,12 @@
     if (attached || window.top !== window) return;
     attached = true;
     let href = location.href, since = Date.now(), timer = null, reports = 0, lastReport = 0, covered = false, deferred = null, busy = false;
+    let layerReports = 0;
+    const seenLayers = new WeakSet();
     const schedule = (delay, reason) => { clearTimeout(timer); timer = setTimeout(() => send(reason), delay); };
     // X's data for a page can arrive just before its address changes.
     const pageStart = (reason, start = Date.now() - 1500) => {
-      href = location.href; since = start; reports = 0; covered = false; deferred = null;
+      href = location.href; since = start; reports = 0; covered = false; deferred = null; layerReports = 0;
       schedule(wait * 1000, reason);
     };
     const loadedAt = Math.floor(performance.timeOrigin) || Date.now();
@@ -216,6 +270,15 @@
     }
     // X navigates without reloading the page when signed in.
     setInterval(() => { if (location.href !== href) pageStart('navigation'); }, 500);
+    // A dialog or viewer X opens gets a report of its own once it settles.
+    setInterval(() => {
+      if (layerReports >= 5) return;
+      const fresh = [...document.querySelectorAll(dialogSelector)].filter(dialog => !seenLayers.has(dialog) && !dialog.closest(custosUi + ', .tabcloser-control-panel'));
+      if (!fresh.length) return;
+      for (const dialog of fresh) seenLayers.add(dialog);
+      layerReports++;
+      schedule(2500, 'dialog');
+    }, 1000);
     addEventListener('scroll', () => {
       if (!reports || reports >= 6) return;
       schedule(Math.max(3000, 15000 - (Date.now() - lastReport)), 'scroll');

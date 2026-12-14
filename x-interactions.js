@@ -41,7 +41,8 @@
     return element;
   }
   function isolateControls(element) {
-    for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup']) {
+    // X's late-2026 client also acts on mouse and touch presses.
+    for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
       element.addEventListener(type, event => {
         // Media controls can live inside X's photo link. Cancel its default
         // navigation and stop the event before reaching X's delegated handlers.
