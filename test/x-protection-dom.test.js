@@ -2459,3 +2459,90 @@ test('X 2026 markup: the cover sits above X’s link layer, outside the inert me
     assert.ok(document.querySelector('.tabcloser-control-panel'), 'the click opens “Why hidden?” instead');
   } finally { h.dom.window.close(); }
 });
+
+test('X 2026 markup: media X places directly under <html> or <body> never makes the page a media cell', async () => {
+  const photo = '<a href="/nasa/status/810/photo/1"><div><img id="photo-810" alt="Image" src="https://pbs.twimg.com/media/T810?format=jpg&name=small"></div></a>';
+  const h = await startCoordinator(`<main>${post2026(810, photo)}</main>`, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => ({ verdict: 'safe', reason: 'visual' }),
+  });
+  try {
+    const document = h.window.document;
+    // As X does when it preloads a photo: files outside any post.
+    for (const [parent, id] of [[document.documentElement, 'top-image'], [document.body, 'body-image']]) {
+      const image = document.createElement('img');
+      image.id = id;
+      image.src = 'https://pbs.twimg.com/media/PRELOAD' + id + '?format=jpg&name=large';
+      parent.appendChild(image);
+    }
+    const video = document.createElement('video');
+    video.src = 'https://video.twimg.com/amplify_video/1/vid/avc1/720x1280/v.mp4';
+    document.documentElement.appendChild(video);
+    await flush(h.window, 16);
+    for (const element of [document.documentElement, document.body, document.querySelector('main')]) {
+      assert.equal(element.hasAttribute('data-tabcloser-media-state'), false, element.tagName + ' is never a media cell');
+      assert.equal([...element.children].some(child => child.classList.contains('tabcloser-media-overlay')), false, 'no cover over the whole ' + element.tagName);
+    }
+    assert.equal(document.getElementById('photo-810').closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState, 'safe', 'post media is still handled');
+  } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: photos a carousel clips are checked once the post comes into view, not when swiped to', async () => {
+  const cell = n => `<div class="relative h-full w-[306px] shrink-0">
+      <div inert="" class="h-full w-full"><img id="carousel-${n}" alt="Image" src="https://pbs.twimg.com/media/C812_${n}?format=jpg&name=small" loading="lazy"></div>
+      <a class="absolute inset-0 z-10" href="/nasa/status/812/photo/${n}"><span class="sr-only">Open image</span></a>
+    </div>`;
+  const h = await startCoordinator(`<main>${post2026(812, `<div class="flex overflow-x-auto">${[1, 2, 3].map(cell).join('')}</div>`)}</main>`, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => ({ verdict: 'safe', reason: 'visual' }),
+    prepare(window) {
+      // Only the first photo is on screen; the carousel clips the others.
+      window.IntersectionObserver = class {
+        constructor(callback) { this.callback = callback; }
+        observe(target) {
+          if (target.querySelector?.('#carousel-1')) window.setTimeout(() => this.callback([{ isIntersecting: true, target }]), 0);
+        }
+        unobserve() {}
+        disconnect() {}
+      };
+    },
+  });
+  try {
+    await flush(h.window, 16);
+    for (const n of [1, 2, 3]) {
+      assert.equal(h.window.document.getElementById('carousel-' + n).closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState, 'safe',
+        'photo ' + n + ' is checked before it is swiped to');
+    }
+  } finally { h.dom.window.close(); }
+});
+
+test('Custos\'s own video probe is never treated as post media, wherever it sits', async () => {
+  const photo = '<a href="/nasa/status/811/photo/1"><div><img id="photo-811" alt="Image" src="https://pbs.twimg.com/media/T811?format=jpg&name=small"></div></a>';
+  const h = await startCoordinator(`<main>${post2026(811, photo)}</main>`, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => ({ verdict: 'safe', reason: 'visual' }),
+  });
+  try {
+    const document = h.window.document;
+    const wrapper = document.createElement('div');
+    wrapper.id = 'probe-wrapper';
+    const probe = document.createElement('video');
+    probe.className = 'tabcloser-video-probe';
+    probe.src = 'https://video.twimg.com/amplify_video/2/vid/avc1/480x852/p.mp4';
+    wrapper.appendChild(probe);
+    document.body.appendChild(wrapper);
+    const bare = document.createElement('video');
+    bare.className = 'tabcloser-video-probe';
+    bare.src = 'https://video.twimg.com/tweet_video/PROBE.mp4';
+    document.documentElement.appendChild(bare);
+    await flush(h.window, 16);
+    for (const element of [wrapper, document.documentElement, document.body]) {
+      assert.equal(element.hasAttribute('data-tabcloser-media-state'), false, (element.id || element.tagName) + ' never becomes a media cell for a probe');
+    }
+    assert.equal(document.querySelectorAll('.tabcloser-media-overlay').length <= 1, true, 'no cover is drawn for a probe');
+    assert.equal(document.getElementById('photo-811').closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState, 'safe', 'post media is still handled');
+  } finally { h.dom.window.close(); }
+});

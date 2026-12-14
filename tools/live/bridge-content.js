@@ -77,10 +77,30 @@
         };
       }),
       center: document.elementsFromPoint(innerWidth / 2, innerHeight / 2).slice(0, 14).map(describe),
+      // Media files X places outside any post, directly under the page (a
+      // preload, say). They get no cell and stay hidden.
+      topLevelMedia: [...document.querySelectorAll('html > img, html > video, body > img, body > video, main > img, main > video, head > img, head > video')]
+        .slice(0, 10).map(element => ({ parent: element.parentElement.tagName.toLowerCase(), tag: element.tagName.toLowerCase(), path: mediaPathOf(element), box: box(element),
+          attributes: element.getAttributeNames().filter(name => !/^(src|srcset|alt|style)$/.test(name)).slice(0, 12) })),
       // A Custos cover never fills the screen; if one does, the page is unusable.
       fullScreenCovers: [...document.querySelectorAll('[data-tabcloser-media-state="pending"], [data-tabcloser-media-state="protected"], .tabcloser-media-overlay')]
         .filter(fillsScreen).slice(0, 5).map(describe),
     };
+  }
+
+  // On screen and not clipped away by a scrolling box (a carousel shows only
+  // its first photo, though the rest lie inside the window).
+  function shownOnScreen(element, rect) {
+    let { left, top, right, bottom } = rect;
+    for (let node = element.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const clip = node.getBoundingClientRect();
+      if (style.overflowX !== 'visible') { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+      if (style.overflowY !== 'visible') { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+      if (right <= left || bottom <= top) return false;
+    }
+    return bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
   }
 
   // What X rendered versus what Custos recognized.
@@ -91,7 +111,7 @@
         kind,
         path: where,
         inArticle: !!element.closest('article'),
-        inView: rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth,
+        inView: shownOnScreen(element, rect),
         state: root ? root.dataset.tabcloserMediaState : null,
         rootTag: root ? root.tagName.toLowerCase() : null,
       };

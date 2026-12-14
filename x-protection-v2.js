@@ -55,7 +55,9 @@ const statusPathPattern = /\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?/;
 const statusLinkSelector = 'a[href*="/status/"]';
 // The late-2026 client names each post and quoted card on its wrapper.
 const statusWrapperSelector = '[data-href*="/status/"]';
-const extensionUiSelector = '.tabcloser-media-overlay, .tabcloser-lightbox, .tabcloser-controls';
+// The video probe is Custos's own hidden copy of a video, sampled for frames:
+// never post media, wherever it sits.
+const extensionUiSelector = '.tabcloser-media-overlay, .tabcloser-lightbox, .tabcloser-controls, .tabcloser-video-probe';
 
 const xMetadataDebugPrefix = '[Custos DEBUG metadata-v1]';
 
@@ -138,7 +140,21 @@ function searchMediaRootFor(node) {
   return hasVideo || hasMediaImage ? link : null;
 }
 
+// The page itself is never a media cell. X places some media files directly
+// under <html> or <body> (preloads, for one); a cell there would blur and
+// shield the whole page. Such a file gets no cell, and the fail-closed rule
+// keeps it out of sight.
+const pageLevelSelector = 'html, head, body, main';
+function pageLevel(element) {
+  return element instanceof Element && element.matches(pageLevelSelector);
+}
+
 function mediaRootFor(node) {
+  const root = findMediaRoot(node);
+  return root && !pageLevel(root) ? root : null;
+}
+
+function findMediaRoot(node) {
   if (!(node instanceof Element)) return null;
   if (extensionOwnedElement(node)) return null;
   const warningRoot = nativeWarningRootFor(node);
@@ -229,7 +245,7 @@ function badgeTextOnly(container) {
   return true;
 }
 
-const mediaCellBoundarySelector = 'article, [role="article"], [role="link"], [role="dialog"], dialog, [aria-modal="true"], main, body';
+const mediaCellBoundarySelector = 'article, [role="article"], [role="link"], [role="dialog"], dialog, [aria-modal="true"], main, body, html';
 
 // A media cell is never a full-screen layer such as X's photo viewer:
 // covering that would cover the viewer's own buttons, and the page with it.
@@ -241,7 +257,7 @@ function coversViewport(element) {
 function genericMediaRootFor(element) {
   if (!isPostMediaElement(element)) return null;
   const key = mediaKeyFor(element);
-  if (!key || !element.parentElement) return null;
+  if (!key || !element.parentElement || pageLevel(element.parentElement)) return null;
   // Keep a cell that already carries a verdict while it still holds only
   // this media, so a re-render never moves the verdict to another element.
   const marked = element.parentElement.closest('[data-tabcloser-media-state]');
@@ -765,7 +781,7 @@ function updateLikeBlock(article) {
 }
 
 function setRootState(root, state, reason) {
-  if (!root?.isConnected) return;
+  if (!root?.isConnected || pageLevel(root)) return;
   if (globalThis.TabCloserXInteractions?.manuallyHidden(root)) {
     state = 'protected';
     reason = 'manual';
@@ -1635,14 +1651,21 @@ function queueRootClassification(root, record) {
 const intersectionObserver = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (!entry.isIntersecting || mode !== 'full') continue;
-    intersectionObserver.unobserve(entry.target);
-    observedRoots.delete(entry.target);
-    const record = rootRecords.get(entry.target);
-    if (record?.status === 'pending') queueRootClassification(entry.target, record);
+    // X shows a post's photos as a carousel that clips all but the first, so
+    // they never intersect until swiped to, and each would show the pending
+    // blur first. The post's other media is checked along with the one in view.
+    const waiting = layerSiblings(entry.target).filter(sibling => observedRoots.has(sibling));
+    for (const root of [entry.target, ...waiting]) {
+      intersectionObserver.unobserve(root);
+      observedRoots.delete(root);
+      const record = rootRecords.get(root);
+      if (record?.status === 'pending') queueRootClassification(root, record);
+    }
   }
 }, { rootMargin: '300px 0px' });
 
 function discoverRoot(root) {
+  if (pageLevel(root)) return;
   if (root?.isConnected && globalThis.TabCloserXInteractions?.manuallyHidden(root)) {
     setRootState(root, 'protected', 'manual');
     return;

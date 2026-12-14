@@ -66,9 +66,9 @@ Each page gets a screenshot (`NN.png`, or `NN.jpg` in attach mode), a screenshot
 - **Tab visible to Custos**: the add-on can address the tab. Zen opens its first window on a placeholder tab it hides from add-ons, so the automated check works in a tab of its own.
 - **X data read**: Custos recognized posts in X's data, from GraphQL responses or from the data X embeds in server-rendered pages. Posts on screen but none recognized means X changed its data format or where it sends it: compare the `--capture` output with `x-metadata.js`. When signed in, X can show a page from data it loaded earlier; that is a warning, not a failure, if the tab recognized posts since it loaded.
 - **Media discovered**: every post image and video on screen (found by its `pbs.twimg.com` / `video.twimg.com` address, independent of X's markup) has a Custos state. Missing states mean X changed its markup: compare with `mediaRootFor` and `postMediaCandidateSelector` in `x-protection-v2.js`.
-- **Media decided**: a warning while media in view is still waiting for the classifier. It stays hidden meanwhile; media further down is classified as it scrolls into view.
+- **Media decided**: a warning while media in view is still waiting for the classifier. It stays hidden meanwhile; media further down is classified as it scrolls into view. "In view" means on screen and not clipped by a scrolling box, such as the carousel that holds a post's photos.
 - **Covers**: the check pretends X labeled every post on screen as sensitive, then verifies that each post image in view is blurred or under a cover. This is the end-to-end test that hiding still lands on the right element.
-- **No full-screen cover**: no Custos cover fills the screen. The report's `page.layers` lists X's dialogs and what is drawn at the middle of the screen (structure, sizes and effects, no text), for when something covers the page.
+- **No full-screen cover**: no Custos cover fills the screen. The report's `page.layers` lists X's dialogs and what is drawn at the middle of the screen (structure, sizes and effects, no text), and any media file placed directly in `<html>` or `<body>` (`topLevelMedia`), for when something covers the page.
 - **Background errors**: errors logged by Custos's background script.
 - **Installed Custos off** (attach): fails if your installed Custos runs on the page too.
 
