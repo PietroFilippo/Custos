@@ -10,7 +10,10 @@ test('adult matching respects host boundaries, scheme, case, terminal dots, and 
   const domains = new Set(['adult.example', 'xn--bcher-kva.example']);
   const table = fromBuffer(Buffer.from('adult.example\nxn--bcher-kva.example\n'));
   for (const store of [domains, table]) {
-    for (const url of ['https://adult.example/', 'http://WWW.ADULT.EXAMPLE.:80/a', 'https://bücher.example']) assert.ok(match(url, store));
+    for (const url of ['https://adult.example/', 'http://WWW.ADULT.EXAMPLE.:80/a', 'https://bücher.example',
+      'view-source:https://adult.example/page', 'about:reader?url=' + encodeURIComponent('https://adult.example/article')]) {
+      assert.ok(match(url, store), url);
+    }
     for (const url of ['https://notadult.example', 'https://adult.example.safe.org', 'https://safe.org/adult.example', 'https://adult.example@safe.org', 'file://adult.example/a', 'garbage']) assert.equal(match(url, store), null);
   }
 });

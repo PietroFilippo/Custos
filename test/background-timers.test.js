@@ -33,13 +33,14 @@ function fakeVideo() {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null } = {}) {
-  let now = 100000;
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, startNow = 100000, sessionFocus = null } = {}) {
+  let now = startNow;
   let mono = 0;
   let activeId = 1;
   let focused = true;
   let timerId = 0;
   let saved;
+  let sessionSaved = { focus: sessionFocus };
   const tabs = initialTabs || [{ id: 1, url, windowId: 1 }];
   const events = {}, timers = new Map(), alarms = new Map(), removed = [], updates = [], tabMessages = [], filters = [], menuUpdates = [];
   let menuRefreshes = 0;
@@ -62,13 +63,19 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     // Image loading for classification: a fake X image that decodes to blank pixels.
     AbortController,
     fetch: async target => ({ ok: true, url: target, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) }),
-    createImageBitmap: async () => ({ close() {} }),
+    createImageBitmap: async () => (bitmapSize ? { width: bitmapSize.width, height: bitmapSize.height, close() {} } : { close() {} }),
     document: { createElement: tag => tag === 'video' ? fakeVideo() : { getContext: () => ({ drawImage() {}, getImageData: () => ({}) }) } },
     browser: {
-      storage: { local: {
-        get: async () => structuredClone({ rules, blocks, accumSec, xProtection, xUserControls, adultSites }),
-        set: async data => { saved = { ...saved, ...structuredClone(data) }; }, remove: async () => {},
-      } },
+      storage: {
+        local: {
+          get: async () => structuredClone({ rules, blocks, accumSec, xProtection, xUserControls, adultSites }),
+          set: async data => { saved = { ...saved, ...structuredClone(data) }; }, remove: async () => {},
+        },
+        session: {
+          get: async () => structuredClone(sessionSaved),
+          set: async data => { sessionSaved = { ...sessionSaved, ...structuredClone(data) }; },
+        },
+      },
       runtime: { getURL: value => 'moz-extension://test/' + value, onMessage: event('message') },
       windows: { getLastFocused: async () => ({ id: 1, focused }), onFocusChanged: event('windowFocus') },
       tabs: {
@@ -118,6 +125,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     events, timers, alarms, removed, updates, send, state, tabMessages, filters, menuUpdates,
     menuRefreshes: () => menuRefreshes,
     saved: () => saved,
+    sessionSaved: () => sessionSaved,
     advance(seconds) { now += seconds * 1000; mono += seconds * 1000; },
     // Moves only the device clock, as a user changing the system time would.
     jumpClock(seconds) { now += seconds * 1000; },
@@ -681,4 +689,109 @@ test('SafeSearch rejects duplicate query parameters and case/trailing-slash bypa
   assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://www.bing.com/IMAGES/Search/?q=test' })).redirectUrl, 'https://www.bing.com/IMAGES/Search/?q=test&adlt=strict');
   assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://images.google.com/search/?q=test' })).redirectUrl, 'https://images.google.com/search/?q=test&safe=active');
   assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://search.brave.com/images/?q=test&safesearch=strict&safesearch=off' })).redirectUrl, 'https://search.brave.com/images/?q=test&safesearch=strict');
+});
+
+test('gated aspect-preserving center crop catches suspicious non-square stills without slowing clean images', async () => {
+  const queue = [
+    // 1. Clean tall image (adultScore 0.02 < 0.2 * 0.35 = 0.07): no crop pass
+    { verdict: 'safe', reason: 'visual', adultScore: 0.02, scores: { Drawing: 0.02, Hentai: 0.01, Neutral: 0.94, Porn: 0.01, Sexy: 0.02 } },
+    // 2. Suspicious tall image (adultScore 0.14 >= 0.07): triggers center crop which flags protect
+    { verdict: 'safe', reason: 'visual', adultScore: 0.14, scores: { Drawing: 0.05, Hentai: 0.01, Neutral: 0.72, Porn: 0.09, Sexy: 0.1 } },
+    { verdict: 'protect', reason: 'visual', adultScore: 0.74, scores: { Drawing: 0.01, Hentai: 0.01, Neutral: 0.22, Porn: 0.72, Sexy: 0.04 } },
+  ];
+  let calls = 0;
+  const h = await start({
+    xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    bitmapSize: { width: 360, height: 720 },
+    classify: () => { calls += 1; return queue.shift(); },
+  });
+  const clean = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: '1|img|clean', url: 'https://pbs.twimg.com/media/TALL_CLEAN?format=jpg&name=large' }, xSender);
+  assert.equal(clean.verdict, 'safe');
+  assert.equal(calls, 1, 'clean non-square stills must not trigger a second pass');
+  const caught = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: '2|img|suspicious', url: 'https://pbs.twimg.com/media/TALL_SUSP?format=jpg&name=large' }, xSender);
+  assert.equal(caught.verdict, 'protect', 'gated center crop must promote suspicious non-square stills to protect');
+  assert.equal(caught.adultScore, 0.74);
+  assert.equal(calls, 3, 'suspicious non-square still ran full + center crop');
+});
+
+test('security hardening: site cooldowns block synchronously in webRequest, reader/view-source unwrap, and content scripts cannot mutate settings', async () => {
+  const h = await start({
+    rules: [
+      rule('x.com', { id: 'disabled-dup', enabled: false, lockUnblock: false }),
+      rule('x.com', { id: 'locked-x', enabled: true, lockUnblock: true, disableLockedUntil: 900000 }),
+    ],
+    blocks: { 'x.com': { until: 900000 } },
+    url: 'https://example.org/',
+  });
+  // Site-timer cooldown enforced synchronously inside webRequest even with adult blocking off:
+  const mainBlocked = h.events.adultRequest({ type: 'main_frame', url: 'https://x.com/home' });
+  assert.equal(typeof mainBlocked?.then, 'undefined', 'cooldown redirect must be synchronous');
+  assert.match(mainBlocked.redirectUrl, /blocked\.html\?domain=x\.com&until=900000/);
+  const subBlocked = h.events.adultRequest({ type: 'sub_frame', url: 'https://sub.x.com/embed' });
+  assert.equal(subBlocked.cancel, true, 'subframes on cooled-down domains must cancel');
+  // Legacy duplicate disabled rule cannot bypass locked early-unblock:
+  assert.equal((await h.send({ type: 'unblock', domain: 'x.com' }, settingsSender)).ok, false, 'locked duplicate must still block early unblock');
+  // view-source: and about:reader?url= unwrap to the underlying host on navigation:
+  await h.events.navigate({ frameId: 0, tabId: 1, url: 'view-source:https://x.com/home' });
+  await h.state();
+  assert.match(h.updates.at(-1)?.url || '', /blocked\.html\?domain=x\.com/);
+  await h.events.navigate({ frameId: 0, tabId: 1, url: 'about:reader?url=' + encodeURIComponent('https://x.com/post') });
+  await h.state();
+  assert.match(h.updates.at(-1)?.url || '', /blocked\.html\?domain=x\.com/);
+  // Content script senders are rejected across all settings mutations:
+  const evilSender = { tab: { id: 1, url: 'https://x.com/home' }, url: 'https://x.com/home' };
+  for (const msg of [
+    { type: 'saveRules', rules: [] },
+    { type: 'lockRule', id: 'locked-x', durationSec: 3600 },
+    { type: 'saveXProtection', labeled: false },
+    { type: 'lockXReveal', durationSec: 3600 },
+    { type: 'lockXProtection', target: 'labeled', durationSec: 3600 },
+    { type: 'unblock', domain: 'x.com' },
+    { type: 'resetAccum', domain: 'x.com' },
+  ]) {
+    assert.equal((await h.send(msg, evilSender)).ok, false, 'content script must not be allowed to send ' + msg.type);
+  }
+  // getState supports includeControls: false and exposes trustedNow:
+  const slim = await h.send({ type: 'getState', includeControls: false });
+  assert.equal(slim.xUserControls, undefined);
+  assert.equal(Number.isFinite(slim.trustedNow), true);
+});
+
+test('trusted time resists backward clock shifts, poisoned Date headers, and recovers focus across session storage', async () => {
+  const real2026 = Date.UTC(2026, 6, 1, 12, 0, 0);
+  const h = await start({
+    startNow: real2026,
+    rules: [rule('x.com', { closeAfterSec: 20, blockDurationSec: 600 })],
+    xProtection: { labeled: { enabled: true }, model: { enabled: true } },
+    url: 'https://x.com/home',
+  });
+  // Backup autoclose alarm is scheduled even when remainingSec < 30:
+  assert.ok(h.alarms.has('autoclose'), 'backup autoclose alarm must exist even for <30s timers');
+  // Session focus mirrored:
+  assert.equal(h.sessionSaved().focus?.domain, 'x.com');
+  // Legitimate server time establishes trusted clock:
+  h.events.headers({ url: 'https://x.com/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(real2026).toUTCString() }] });
+  // Poisoned 1970 header is ignored:
+  h.advance(70);
+  h.events.headers({ url: 'https://poison.example/', fromCache: false, responseHeaders: [{ name: 'Date', value: 'Thu, 01 Jan 1970 00:00:00 GMT' }] });
+  assert.ok((await h.state()).trustedNow >= real2026, '1970 Date header must be rejected');
+  // Single rogue far-future Date header is ignored without corroboration from a second host:
+  h.advance(70);
+  h.events.headers({ url: 'https://rogue.example/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(real2026 + 30 * 86400000).toUTCString() }] });
+  assert.equal((await h.send({ type: 'lockXProtection', target: 'model', durationSec: 300 }, settingsSender)).ok, true);
+  // Moving OS clock backward does NOT zero focus elapsed time or create an already-expired lock:
+  const beforeBackJump = (await h.state()).trustedNow;
+  h.jumpClock(-3600);
+  h.advance(10);
+  const lockAfterBackJump = await h.send({ type: 'lockXReveal', durationSec: 300 }, settingsSender);
+  assert.equal(lockAfterBackJump.ok, true);
+  assert.ok(lockAfterBackJump.until >= beforeBackJump + 300000, 'new lock must anchor to network time when OS clock shifts backward');
+  // Session focus recovery across restart adds elapsed focus time cleanly:
+  const restarted = await start({
+    startNow: real2026 + 15000,
+    rules: [rule('x.com', { closeAfterSec: 180 })],
+    sessionFocus: { tabId: 1, domain: 'x.com', enteredAt: real2026 },
+    url: 'https://x.com/home',
+  });
+  assert.equal((await restarted.state()).accumSec['x.com'], 15, 'restored session focus must credit elapsed seconds');
 });

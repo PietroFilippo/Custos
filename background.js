@@ -19,7 +19,7 @@ const state = {
     safeMarksPerDay: 0, // "Not sensitive" marks allowed per day (0-5); 0 turns them off
     profile: null,      // see normalizeXProfile
   },
-  focus: { tabId: null, domain: null, enteredAt: null }, // not persisted
+  focus: { tabId: null, domain: null, enteredAt: null, enteredMono: null }, // mirrored to storage.session
 };
 
 let closeTimer = null;
@@ -29,7 +29,7 @@ let stateQueue = Promise.resolve();
 let closeTimerGeneration = 0;
 let xUserControls;
 let stateLoaded = false;
-let adultList = null, adultListError = null;
+let adultList = null, adultListError = null, adultListRetryMono = -Infinity;
 
 // Browser notifications can overlap across awaits. Serialize timer/rule state,
 // including settings messages, without putting media inference on this queue.
@@ -47,8 +47,67 @@ function finiteOrNull(value) {
   return Number.isFinite(value) ? value : null;
 }
 
+const MAX_RULE_DURATION_SEC = 365 * 86400;
+
+function sanitizeStoredRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  const cleaned = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.domain !== 'string') continue;
+    const domain = normalizeRuleDomain(item.domain);
+    const closeAfterSec = Math.round(Number(item.closeAfterSec));
+    const blockDurationSec = Math.round(Number(item.blockDurationSec));
+    if (!domain || !Number.isFinite(closeAfterSec) || !Number.isFinite(blockDurationSec)) continue;
+    cleaned.push({
+      id: typeof item.id === 'string' && item.id ? item.id : uuid(),
+      domain,
+      closeAfterSec: Math.min(MAX_RULE_DURATION_SEC, Math.max(1, closeAfterSec)),
+      blockAfterClose: item.blockAfterClose === true,
+      blockDurationSec: Math.min(MAX_RULE_DURATION_SEC, Math.max(1, blockDurationSec)),
+      lockUnblock: item.lockUnblock === true,
+      enabled: item.enabled !== false,
+      disableLockedUntil: finiteOrNull(item.disableLockedUntil),
+    });
+  }
+  return cleaned;
+}
+
+function sanitizeStoredAccum(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    const normalized = normalizeRuleDomain(key);
+    const seconds = Number(value);
+    if (normalized && Number.isFinite(seconds) && seconds >= 0) out[normalized] = seconds;
+  }
+  return out;
+}
+
+function sanitizeStoredBlocks(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    const normalized = normalizeRuleDomain(key);
+    if (normalized && value && typeof value === 'object' && Number.isFinite(value.until)) {
+      out[normalized] = { until: value.until };
+    }
+  }
+  return out;
+}
+
+async function mirrorSessionFocus() {
+  if (!browser.storage?.session?.set) return;
+  const payload = state.focus.domain && state.focus.enteredAt != null
+    ? { tabId: state.focus.tabId, domain: state.focus.domain, enteredAt: state.focus.enteredAt }
+    : null;
+  await browser.storage.session.set({ focus: payload }).catch(() => {});
+}
+
 async function loadState() {
-  const data = await browser.storage.local.get(['rules', 'accumSec', 'blocks', 'xProtection', 'xUserControls', 'adultSites', 'serverClock']);
+  const [data, sessionData] = await Promise.all([
+    browser.storage.local.get(['rules', 'accumSec', 'blocks', 'xProtection', 'xUserControls', 'adultSites', 'serverClock']),
+    browser.storage?.session?.get ? browser.storage.session.get('focus').catch(() => ({})) : Promise.resolve({}),
+  ]);
   // A server time seen before a restart, aged by the device clock until a
   // fresh response arrives.
   const savedClock = data.serverClock;
@@ -56,9 +115,18 @@ async function loadState() {
     serverClock = { server: savedClock.server, wall: savedClock.wall, mono: null };
   }
   xUserControls = TabCloserXUserControls.normalize(data.xUserControls);
-  state.rules = data.rules ?? [];
-  state.accumSec = data.accumSec ?? {};
-  state.blocks = data.blocks ?? {};
+  state.rules = sanitizeStoredRules(data.rules);
+  state.accumSec = sanitizeStoredAccum(data.accumSec);
+  state.blocks = sanitizeStoredBlocks(data.blocks);
+  const savedFocus = sessionData?.focus;
+  if (savedFocus && typeof savedFocus.domain === 'string' && Number.isFinite(savedFocus.enteredAt)) {
+    state.focus = {
+      tabId: Number.isInteger(savedFocus.tabId) ? savedFocus.tabId : null,
+      domain: normalizeRuleDomain(savedFocus.domain) || null,
+      enteredAt: savedFocus.enteredAt,
+      enteredMono: null,
+    };
+  }
   state.adultSites = {
     enabled: data.adultSites?.enabled === true,
     lockUntil: finiteOrNull(data.adultSites?.lockUntil),
@@ -140,38 +208,96 @@ const xContentScriptFiles = [
 ];
 
 async function persist() {
-  await browser.storage.local.set({
+  const payload = {
     rules: state.rules,
     accumSec: state.accumSec,
     blocks: state.blocks,
     xProtection: state.xProtection,
     adultSites: state.adultSites,
-  });
+  };
+  if (serverClock) {
+    payload.serverClock = { server: serverClock.server, wall: serverClock.wall };
+  }
+  await browser.storage.local.set(payload);
 }
 
 // === Trusted time ===
 // Locks, cooldowns, and the reveal day must not end early because the system
-// clock was moved forward. Servers' Date headers give an independent clock.
-// Trusted time is never later than the device clock (plus a minute of slack
-// for ordinary skew), so it can only make a lock last longer, never shorter.
+// clock was moved forward, nor be created in the past if the clock was moved
+// backward. Servers' Date headers give an independent clock.
+const MIN_REAL_SERVER_EPOCH = Date.UTC(2025, 0, 1);
 let serverClock = null; // { server, wall, mono }
+let pendingClockJump = null; // { server, host, mono }
 const monotonic = () => (typeof performance === 'object' ? performance.now() : null);
+
+function serverClockEstimate() {
+  if (!serverClock) return null;
+  const mono = monotonic();
+  const elapsed = serverClock.mono != null && mono != null
+    ? mono - serverClock.mono
+    : Date.now() - serverClock.wall;
+  return Math.round(serverClock.server + Math.max(0, elapsed));
+}
+
 function trustedNow() {
   const now = Date.now();
-  if (!serverClock) return now;
-  const mono = monotonic();
-  const elapsed = serverClock.mono != null && mono != null ? mono - serverClock.mono : now - serverClock.wall;
-  return Math.min(now, Math.round(serverClock.server + Math.max(0, elapsed) + 60000));
+  const estimate = serverClockEstimate();
+  if (estimate == null) return now;
+  return Math.min(now, estimate + 60000);
 }
-let serverClockSavedAt = 0;
+
+// Anchor newly created deadlines (locks, cooldowns, marks, reveal holds) at or
+// above network time so a backward OS clock shift cannot create already-expired
+// locks, while never exceeding trustedNow() slack when the OS clock is ahead.
+function trustedDeadlineNow() {
+  const estimate = serverClockEstimate();
+  if (estimate == null) return Date.now();
+  return Math.max(trustedNow(), estimate);
+}
+
+let serverClockSavedMono = -Infinity;
 function recordServerTime(details) {
-  if (details.fromCache || (serverClock?.mono != null && monotonic() - serverClock.mono < 60000)) return;
+  if (details.fromCache) return;
+  const monoNow = monotonic();
+  const wallNow = Date.now();
+  if (serverClock?.mono != null && monoNow != null) {
+    const monoElapsed = monoNow - serverClock.mono;
+    const wallElapsed = wallNow - serverClock.wall;
+    const wakeOrJump = Math.abs(wallElapsed - monoElapsed) > 60000;
+    if (!wakeOrJump && monoElapsed < 60000) return;
+  }
   const header = details.responseHeaders?.find(item => item.name.toLowerCase() === 'date');
   const server = header ? Date.parse(header.value) : NaN;
   if (!Number.isFinite(server)) return;
-  serverClock = { server, wall: Date.now(), mono: monotonic() };
-  if (Date.now() - serverClockSavedAt > 600000) {
-    serverClockSavedAt = Date.now();
+  if (wallNow >= MIN_REAL_SERVER_EPOCH && server < MIN_REAL_SERVER_EPOCH) return;
+
+  let host = '';
+  try { host = new URL(details.url).hostname.toLowerCase(); } catch {}
+  const expected = serverClockEstimate() ?? wallNow;
+  if (Math.abs(server - expected) > 120000) {
+    // Require a second distinct host to corroborate large forward or backward
+    // jumps (protects against a single rogue server while recovering after OS sleep).
+    if (pendingClockJump && host && pendingClockJump.host && host !== pendingClockJump.host) {
+      const pendingElapsed = pendingClockJump.mono != null && monoNow != null
+        ? Math.max(0, monoNow - pendingClockJump.mono)
+        : 0;
+      if (Math.abs(server - (pendingClockJump.server + pendingElapsed)) <= 120000) {
+        pendingClockJump = null;
+      } else {
+        pendingClockJump = { server, host, mono: monoNow };
+        return;
+      }
+    } else {
+      pendingClockJump = { server, host, mono: monoNow };
+      return;
+    }
+  } else {
+    pendingClockJump = null;
+  }
+
+  serverClock = { server, wall: wallNow, mono: monoNow };
+  if (monoNow == null || monoNow - serverClockSavedMono > 600000) {
+    serverClockSavedMono = monoNow ?? 0;
     browser.storage.local.set({ serverClock: { server, wall: serverClock.wall } }).catch(() => {});
   }
 }
@@ -188,7 +314,7 @@ const MAX_LOCK_UNTIL = 8640000000000000;
 function lockDeadline(durationSec) {
   const seconds = Math.round(Number(durationSec));
   if (!Number.isFinite(seconds) || seconds < 60) return null;
-  const until = Math.round(trustedNow() + seconds * 1000);
+  const until = Math.round(trustedDeadlineNow() + seconds * 1000);
   return Number.isSafeInteger(until) && until <= MAX_LOCK_UNTIL ? until : null;
 }
 
@@ -253,13 +379,19 @@ function findRule(host) {
   return ruleForHost(state.rules, host);
 }
 
-async function loadAdultList() {
+async function loadAdultList({ force = false } = {}) {
+  const monoNow = monotonic();
+  if (!force && !adultList && adultListError && monoNow != null && monoNow < adultListRetryMono) {
+    return false;
+  }
   try {
     adultList = await TabCloserAdultSites.load();
     adultListError = null;
+    adultListRetryMono = -Infinity;
     return true;
   } catch (error) {
     adultListError = error.message;
+    adultListRetryMono = (monoNow ?? 0) + 5000;
     return false;
   }
 }
@@ -310,6 +442,22 @@ function safeSearchUrl(value, formData) {
   return url.href;
 }
 
+function checkSiteBlockSync(details) {
+  let hasBlocks = false;
+  for (const _ in state.blocks) { hasBlocks = true; break; }
+  if (!hasBlocks) return null;
+  const host = hostFromUrl(details.url);
+  if (!host) return null;
+  const blk = findBlock(host);
+  if (!blk) return null;
+  if (details.type === 'sub_frame') return { cancel: true };
+  return {
+    redirectUrl: browser.runtime.getURL(
+      `blocked.html?domain=${encodeURIComponent(blk.key)}&until=${blk.block.until}`
+    ),
+  };
+}
+
 function checkAdultAndSafeSearchSync(details) {
   const domain = adultSiteDomain(details.url);
   if (domain) return details.type === 'sub_frame' ? { cancel: true } : { redirectUrl: adultBlockedUrl(domain) };
@@ -336,12 +484,16 @@ browser.webRequest.onBeforeRequest.addListener(details => {
     } catch {}
   }
   if (stateLoaded) {
+    const siteBlocked = checkSiteBlockSync(details);
+    if (siteBlocked) return siteBlocked;
     if (!state.adultSites.enabled) return {};
     if (adultList) return checkAdultAndSafeSearchSync(details);
   }
   return (async () => {
     if (stateReadyPromise) await stateReadyPromise;
     else if (bootPromise) await bootPromise;
+    const siteBlocked = checkSiteBlockSync(details);
+    if (siteBlocked) return siteBlocked;
     if (!state.adultSites.enabled) return {};
     if (adultList) return checkAdultAndSafeSearchSync(details);
     // A broken installed list must not silently disable an active locked policy.
@@ -358,9 +510,13 @@ function findBlock(host) {
 // === Focus / active tab ===
 async function getActiveTab() {
   try {
-    const win = await browser.windows.getLastFocused();
-    if (!win || !win.focused) return null; // user not in any browser window
-    const tabs = await browser.tabs.query({ active: true, windowId: win.id });
+    if (browser.windows?.getLastFocused) {
+      const win = await browser.windows.getLastFocused();
+      if (!win || !win.focused) return null; // user not in any browser window
+      const tabs = await browser.tabs.query({ active: true, windowId: win.id });
+      return tabs[0] ?? null;
+    }
+    const tabs = await browser.tabs.query({ active: true, currentWindow: true });
     return tabs[0] ?? null;
   } catch {
     return null;
@@ -389,19 +545,28 @@ async function scheduleClose(remainingSec) {
   // Periodic safety commit only while a tracked site is actively focused so
   // idle sessions let the MV3 event page suspend cleanly.
   browser.alarms.create('commit', { periodInMinutes: 0.5 });
-  // Backup alarm in case event page unloads (Firefox MV3 allows 0.5 min minimum)
-  if (remainingSec >= 30) {
-    browser.alarms.create('autoclose', { delayInMinutes: remainingSec / 60 });
+  // Always keep a backup alarm in case the MV3 event page unloads even when
+  // remainingSec < 30 (Firefox MV3 enforces 0.5 min minimum delay).
+  browser.alarms.create('autoclose', { delayInMinutes: Math.max(0.5, remainingSec / 60) });
+}
+
+function focusElapsedSec() {
+  if (!state.focus.domain || state.focus.enteredAt == null) return 0;
+  const mono = monotonic();
+  if (state.focus.enteredMono != null && mono != null) {
+    return Math.max(0, (mono - state.focus.enteredMono) / 1000);
   }
+  return Math.max(0, (Date.now() - state.focus.enteredAt) / 1000);
 }
 
 async function commitFocusElapsed() {
   if (state.focus.domain && state.focus.enteredAt != null) {
-    const now = Date.now();
-    const elapsed = Math.max(0, (now - state.focus.enteredAt) / 1000);
+    const elapsed = focusElapsedSec();
     state.accumSec[state.focus.domain] =
       (state.accumSec[state.focus.domain] ?? 0) + elapsed;
-    state.focus.enteredAt = now;
+    state.focus.enteredAt = Date.now();
+    state.focus.enteredMono = monotonic();
+    await mirrorSessionFocus();
     return elapsed > 0;
   }
   return false;
@@ -420,7 +585,7 @@ async function triggerAutoClose(domainKey) {
     return;
   }
   if (rule.blockAfterClose) {
-    state.blocks[domainKey] = { until: trustedNow() + rule.blockDurationSec * 1000 };
+    state.blocks[domainKey] = { until: trustedDeadlineNow() + rule.blockDurationSec * 1000 };
   }
   state.accumSec[domainKey] = 0;
   await persist();
@@ -443,7 +608,7 @@ async function triggerAutoClose(domainKey) {
 
 async function handleFocusChange() {
   const dirty = await commitFocusElapsed();
-  state.focus = { tabId: null, domain: null, enteredAt: null };
+  state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
   await clearCloseTimer();
 
   const tab = await getActiveTab();
@@ -454,7 +619,8 @@ async function handleFocusChange() {
     const adultDomain = adultSiteDomain(tab.url);
     if (adultDomain) {
       await browser.tabs.update(tab.id, { url: adultBlockedUrl(adultDomain) }).catch(() => {});
-      state.focus = { tabId: null, domain: null, enteredAt: null };
+      state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
+      await mirrorSessionFocus();
       if (dirty) await persist();
       return;
     }
@@ -465,7 +631,8 @@ async function handleFocusChange() {
         `blocked.html?domain=${encodeURIComponent(blk.key)}&until=${blk.block.until}`
       );
       try { await browser.tabs.update(tab.id, { url }); } catch {}
-      state.focus = { tabId: null, domain: null, enteredAt: null };
+      state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
+      await mirrorSessionFocus();
       if (dirty) await persist();
       return;
     }
@@ -477,17 +644,20 @@ async function handleFocusChange() {
     const accum = state.accumSec[key] ?? 0;
     const remaining = rule.closeAfterSec - accum;
     if (remaining <= 0) {
-      state.focus = { tabId: null, domain: null, enteredAt: null };
+      state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
+      await mirrorSessionFocus();
       if (dirty) await persist();
       await triggerAutoClose(key);
       // Closing the active tab can expose a different tracked site.
       await handleFocusChange();
       return;
     }
-    state.focus = { tabId: tab.id, domain: key, enteredAt: Date.now() };
+    state.focus = { tabId: tab.id, domain: key, enteredAt: Date.now(), enteredMono: monotonic() };
+    await mirrorSessionFocus();
     await scheduleClose(remaining);
   } else {
-    state.focus = { tabId: null, domain: null, enteredAt: null };
+    state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
+    await mirrorSessionFocus();
   }
   if (dirty) await persist();
 }
@@ -889,14 +1059,6 @@ async function fetchXMediaBlob(fetchUrl, cache, signal) {
   return blob;
 }
 
-async function decodeResizedBitmap(blob, size) {
-  try {
-    return await createImageBitmap(blob, { resizeWidth: size, resizeHeight: size, resizeQuality: 'medium' });
-  } catch {
-    return createImageBitmap(blob);
-  }
-}
-
 async function imageDataFromXUrl(value) {
   if (!isApprovedXMediaUrl(value)) throw new Error('unapproved media URL');
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
@@ -906,18 +1068,30 @@ async function imageDataFromXUrl(value) {
   try {
     let bitmap;
     try {
-      bitmap = await decodeResizedBitmap(await fetchXMediaBlob(fetchUrl, 'force-cache', controller.signal), size);
+      bitmap = await createImageBitmap(await fetchXMediaBlob(fetchUrl, 'force-cache', controller.signal));
     } catch (error) {
       if (controller.signal.aborted) throw error;
       // Retry bypassing cache, falling back to the original URL if the resized
       // variant was rejected by the CDN.
       const fallbackUrl = fetchUrl !== value ? value : fetchUrl;
-      bitmap = await decodeResizedBitmap(await fetchXMediaBlob(fallbackUrl, 'reload', controller.signal), size);
+      bitmap = await createImageBitmap(await fetchXMediaBlob(fallbackUrl, 'reload', controller.signal));
     }
     try {
       const context = getClassifierCanvasContext(size);
       context.drawImage(bitmap, 0, 0, size, size);
-      return context.getImageData(0, 0, size, size);
+      const imageData = context.getImageData(0, 0, size, size);
+      // Prepare an aspect-preserving center square when the image is notably
+      // panoramic or tall so classifyXMedia can run a gated second pass on
+      // suspicious non-square stills without re-fetching or distorting proportions.
+      const width = Number(bitmap.width) || 0;
+      const height = Number(bitmap.height) || 0;
+      const side = Math.min(width, height);
+      let cropImageData = null;
+      if (side > 0 && Math.max(width, height) / side >= 1.4) {
+        context.drawImage(bitmap, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
+        cropImageData = context.getImageData(0, 0, size, size);
+      }
+      return { imageData, cropImageData };
     } finally {
       bitmap.close();
     }
@@ -953,6 +1127,21 @@ function decisionResultFromScores(scores, sensitivity) {
   };
 }
 
+function classifyImageWithTimeout(imageData, sensitivity) {
+  return enqueueXClassification(() => Promise.race([
+    TabCloserClassifier.classifyImageData(imageData, sensitivity),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('classification timeout')), 10000)),
+  ]));
+}
+
+function shouldRunGatedCenterCrop(classified, sensitivity, isFreshMark) {
+  if (classified?.reason !== 'visual') return false;
+  if (isFreshMark) return true;
+  if (sensitivity === 'lenient' || classified.verdict !== 'safe') return false;
+  const preset = TabCloserXVerdict.presetValues(sensitivity);
+  return (Number(classified.adultScore) || 0) >= preset.threshold * 0.35;
+}
+
 async function classifyXMedia(msg, sender) {
   if (!state.xProtection.model.enabled || !isXPageUrl(sender?.tab?.url || sender?.url || '')) {
     return { verdict: 'protect', reason: 'invalid', modelVersion: TabCloserXVerdict.MODEL_VERSION };
@@ -960,6 +1149,7 @@ async function classifyXMedia(msg, sender) {
   const mediaKey = typeof msg.mediaKey === 'string' ? msg.mediaKey.slice(0, 2048) : '';
   if (!mediaKey) return { verdict: 'protect', reason: 'invalid', modelVersion: TabCloserXVerdict.MODEL_VERSION };
   const sensitivity = state.xProtection.model.sensitivity;
+  const preset = TabCloserXVerdict.presetValues(sensitivity);
   const cacheKey = TabCloserXVerdict.MODEL_VERSION + '|' + sensitivity + '|' + mediaKey;
   const cached = xClassifierCache.get(cacheKey);
   if (cached) {
@@ -972,12 +1162,15 @@ async function classifyXMedia(msg, sender) {
     : null;
   const scoreKey = !isFreshMark && normalizedUrl ? TabCloserXVerdict.MODEL_VERSION + '|' + normalizedUrl : null;
   if (scoreKey) {
-    const cachedScores = xClassifierScoreCache.get(scoreKey);
-    if (cachedScores) {
-      const result = decisionResultFromScores(cachedScores, sensitivity);
-      xClassifierCache.set(cacheKey, result);
-      xClassifierDiagnostics.cacheHits += 1;
-      return result;
+    const cachedEntry = xClassifierScoreCache.get(scoreKey);
+    if (cachedEntry) {
+      const result = decisionResultFromScores(cachedEntry.scores, sensitivity);
+      const needsCropRecheck = !cachedEntry.cropChecked && shouldRunGatedCenterCrop(result, sensitivity, false);
+      if (!needsCropRecheck) {
+        xClassifierCache.set(cacheKey, result);
+        xClassifierDiagnostics.cacheHits += 1;
+        return result;
+      }
     }
   }
   const inFlight = xClassifierInFlight.get(cacheKey);
@@ -988,24 +1181,37 @@ async function classifyXMedia(msg, sender) {
       const shared = await sharedUrlJob;
       if (shared?.scores && shared.reason === 'visual') {
         const adapted = shared.sensitivity === sensitivity ? shared : decisionResultFromScores(shared.scores, sensitivity);
-        xClassifierCache.set(cacheKey, adapted);
-        xClassifierDiagnostics.cacheHits += 1;
-        return adapted;
+        const cachedEntry = xClassifierScoreCache.get(scoreKey);
+        const needsCropRecheck = cachedEntry && !cachedEntry.cropChecked && shouldRunGatedCenterCrop(adapted, sensitivity, false);
+        if (!needsCropRecheck) {
+          xClassifierCache.set(cacheKey, adapted);
+          xClassifierDiagnostics.cacheHits += 1;
+          return adapted;
+        }
+      } else {
+        return shared;
       }
-      return shared;
     }
   }
 
   xClassifierDiagnostics.requests += 1;
   const job = (async () => {
     try {
-      const imageData = msg.kind === 'url'
+      const loaded = msg.kind === 'url'
         ? await enqueueXMediaLoad(() => imageDataFromXUrl(msg.url))
-        : imageDataFromFrameMessage(msg);
-      const classified = await enqueueXClassification(() => Promise.race([
-        TabCloserClassifier.classifyImageData(imageData, sensitivity),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('classification timeout')), 10000)),
-      ]));
+        : { imageData: imageDataFromFrameMessage(msg), cropImageData: null };
+      let classified = await classifyImageWithTimeout(loaded.imageData, sensitivity);
+      let ranCrop = false;
+      if (loaded.cropImageData && shouldRunGatedCenterCrop(classified, sensitivity, isFreshMark)) {
+        ranCrop = true;
+        const cropClassified = await classifyImageWithTimeout(loaded.cropImageData, sensitivity);
+        const pickCrop = cropClassified.reason === 'visual' && (
+          (isFreshMark && TabCloserXVerdict.markEligible(classified.scores) && !TabCloserXVerdict.markEligible(cropClassified.scores)) ||
+          (cropClassified.verdict === 'protect' && classified.verdict !== 'protect') ||
+          (Number(cropClassified.adultScore) || 0) > (Number(classified.adultScore) || 0)
+        );
+        if (pickCrop) classified = cropClassified;
+      }
       const result = {
         verdict: classified.verdict,
         reason: classified.reason,
@@ -1014,12 +1220,15 @@ async function classifyXMedia(msg, sender) {
         adultScore: Number.isFinite(classified.adultScore) ? classified.adultScore : null,
         scores: classified.scores,
         sensitivity,
-        threshold: TabCloserXVerdict.presetValues(sensitivity).threshold,
+        threshold: preset.threshold,
         modelVersion: TabCloserXVerdict.MODEL_VERSION,
       };
       xClassifierCache.set(cacheKey, result);
       if (scoreKey && result.reason === 'visual' && result.scores) {
-        xClassifierScoreCache.set(scoreKey, result.scores);
+        xClassifierScoreCache.set(scoreKey, {
+          scores: result.scores,
+          cropChecked: !loaded.cropImageData || ranCrop,
+        });
       }
       if (result.verdict === 'safe') xClassifierDiagnostics.safe += 1;
       else xClassifierDiagnostics.protected += 1;
@@ -1146,7 +1355,7 @@ async function sampleVideoForMark(source) {
         if (pixels) results.push(await enqueueXClassification(() => TabCloserClassifier.classifyImageData(pixels, state.xProtection.model.sensitivity)));
       }
     }
-    return results;
+    return { results, expectedFrames: times.length };
   } finally {
     video.removeAttribute('src');
     video.load?.();
@@ -1188,14 +1397,15 @@ async function verifySafeMark(msg, sender) {
   // A video is hidden by its frames taken together, so every sampled frame
   // and the thumbnail must be borderline or safe.
   if (!TabCloserXVerdict.markEligible(result.scores)) return tooConfident;
-  let frames;
+  let sampled;
   try {
-    frames = await sampleVideoForMark(videoSource.href);
+    sampled = await sampleVideoForMark(videoSource.href);
   } catch {
     return { ok: false, error: 'Custos could not check this video again. Try later.' };
   }
-  const checked = frames.filter(frame => frame?.reason === 'visual');
-  if (checked.length < 3) return { ok: false, error: 'Custos could not check this video again. Try later.' };
+  const checked = sampled.results.filter(frame => frame?.reason === 'visual');
+  const minFrames = Math.min(3, Math.max(1, sampled.expectedFrames));
+  if (checked.length < minFrames) return { ok: false, error: 'Custos could not check this video again. Try later.' };
   if (!checked.every(frame => TabCloserXVerdict.markEligible(frame.scores))) {
     return { ok: false, error: 'Part of this video is too confident a detection to mark as not sensitive.' };
   }
@@ -1236,7 +1446,7 @@ async function handleXControlMessage(msg, sender, verified = null) {
     // never from the message.
     if (!fromX || verified?.ok !== true) return { ok: false, error: 'Mark media on X.' };
     const result = TabCloserXUserControls.markSafe(xUserControls, {
-      key: msg.key, perDay: state.xProtection.safeMarksPerDay, now: trustedNow(),
+      key: msg.key, perDay: state.xProtection.safeMarksPerDay, now: trustedDeadlineNow(),
     });
     if (!result.ok) return { ...xControlSnapshot(), ...result };
     await browser.storage.local.set({ xUserControls });
@@ -1255,12 +1465,17 @@ async function handleXControlMessage(msg, sender, verified = null) {
   }
   if (msg.type === 'xControlRevealStart') {
     if (!fromX) return { ok: false, error: 'Reveal is available only on X.' };
-    const win = await browser.windows.getLastFocused();
-    const [active] = await browser.tabs.query({ active: true, windowId: win.id });
-    if (!win.focused || active?.id !== sender.tab.id) return { ok: false, error: 'Keep the X tab focused to reveal.' };
+    if (browser.windows?.getLastFocused) {
+      const win = await browser.windows.getLastFocused();
+      const [active] = await browser.tabs.query({ active: true, windowId: win.id });
+      if (!win.focused || active?.id !== sender.tab.id) return { ok: false, error: 'Keep the X tab focused to reveal.' };
+    } else {
+      const [active] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (active?.id !== sender.tab.id) return { ok: false, error: 'Keep the X tab focused to reveal.' };
+    }
     const result = TabCloserXUserControls.begin(xUserControls, {
       postId: msg.postId, tabId: sender.tab.id, limitSec: state.xProtection.revealDailySec,
-      postLimitMs: state.xProtection.revealPerPostSec * 1000, now: trustedNow(), token: uuid(),
+      postLimitMs: state.xProtection.revealPerPostSec * 1000, now: trustedDeadlineNow(), token: uuid(),
     });
     if (result.ok) await browser.storage.local.set({ xUserControls });
     return result.ok ? result : { ...xControlSnapshot(msg.postId), ...result };
@@ -1304,6 +1519,16 @@ browser.menus?.onClicked.addListener((info, tab) => {
   }, { frameId: info.frameId || 0 }).catch(() => {});
 });
 
+// Settings-mutation messages must originate from Custos's own settings page,
+// never from a web page's content script.
+function isAllowedSettingsSender(sender) {
+  if (!sender) return true;
+  if (typeof sender.url === 'string') {
+    return sender.url.split(/[?#]/)[0] === browser.runtime.getURL('options.html');
+  }
+  return !sender.tab;
+}
+
 // === Messages from popup / options ===
 async function handleMessage(msg, sender) {
   if (msg.type.startsWith('xControl')) return handleXControlMessage(msg, sender);
@@ -1312,20 +1537,22 @@ async function handleMessage(msg, sender) {
       // include in-flight focus seconds so UI reads live time
       const pendingAccum = { ...state.accumSec };
       if (state.focus.domain && state.focus.enteredAt != null) {
-        const elapsed = Math.max(0, (Date.now() - state.focus.enteredAt) / 1000);
+        const elapsed = focusElapsedSec();
         pendingAccum[state.focus.domain] =
           (pendingAccum[state.focus.domain] ?? 0) + elapsed;
       }
-      return {
+      const response = {
         rules: state.rules,
         accumSec: pendingAccum,
         blocks: state.blocks,
         xProtection: state.xProtection,
-        xUserControls: xControlSnapshot(),
         adultSites: { ...state.adultSites, listCount: adultList?.metadata.count || 0, listUpdatedAt: adultList?.metadata.retrievedAt || null, error: adultListError },
-        focus: { ...state.focus },
+        focus: { tabId: state.focus.tabId, domain: state.focus.domain, enteredAt: state.focus.enteredAt },
         now: Date.now(),
+        trustedNow: trustedNow(),
       };
+      if (msg.includeControls !== false) response.xUserControls = xControlSnapshot();
+      return response;
     }
     case 'saveAdultSites': {
       if (sender?.url?.split(/[?#]/)[0] !== browser.runtime.getURL('options.html')) return { ok: false, error: 'Open Custos settings to change this protection.' };
@@ -1333,7 +1560,7 @@ async function handleMessage(msg, sender) {
       if (!msg.enabled && isLockActive(state.adultSites.lockUntil)) return { ok: false, error: 'Adult-site protection is locked until ' + new Date(state.adultSites.lockUntil).toLocaleString() + '.' };
       // The lock keeps the domain block on. SafeSearch only changes search
       // pages, so it stays editable during the lock.
-      if (msg.enabled && !await loadAdultList()) return { ok: false, error: adultListError };
+      if (msg.enabled && !await loadAdultList({ force: true })) return { ok: false, error: adultListError };
       state.adultSites.enabled = msg.enabled;
       if (typeof msg.safeSearch === 'boolean') state.adultSites.safeSearch = msg.safeSearch;
       await persist();
@@ -1351,15 +1578,16 @@ async function handleMessage(msg, sender) {
       return { ok: true, until };
     }
     case 'saveRules': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to change site rules.' };
       if (!Array.isArray(msg.rules)) return { ok: false, error: 'Invalid site rules.' };
       const cleaned = msg.rules
         .filter(r => r && typeof r.domain === 'string' && r.domain.trim().length > 0)
         .map(r => ({
           id: r.id || uuid(),
           domain: normalizeRuleDomain(r.domain),
-          closeAfterSec: Math.max(1, Math.round(r.closeAfterSec)),
+          closeAfterSec: Math.min(MAX_RULE_DURATION_SEC, Math.max(1, Math.round(r.closeAfterSec))),
           blockAfterClose: !!r.blockAfterClose,
-          blockDurationSec: Math.max(1, Math.round(r.blockDurationSec)),
+          blockDurationSec: Math.min(MAX_RULE_DURATION_SEC, Math.max(1, Math.round(r.blockDurationSec))),
           lockUnblock: !!r.lockUnblock,
           enabled: r.enabled !== false,
         }));
@@ -1397,7 +1625,8 @@ async function handleMessage(msg, sender) {
       }
       for (const rule of cleaned) rule.disableLockedUntil = existingById.get(rule.id)?.disableLockedUntil ?? null;
       await commitFocusElapsed();
-      state.focus = { tabId: null, domain: null, enteredAt: null };
+      state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
+      await mirrorSessionFocus();
       await clearCloseTimer();
       state.rules = cleaned;
       // Prune orphan accum/blocks
@@ -1409,6 +1638,7 @@ async function handleMessage(msg, sender) {
       return { ok: true };
     }
     case 'lockRule': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to lock a site rule.' };
       const rule = state.rules.find(item => item.id === msg.id);
       const until = lockDeadline(msg.durationSec);
       if (!rule || !rule.enabled || until == null) return { ok: false, error: 'Choose an enabled rule and a lock duration of at least one minute.' };
@@ -1418,6 +1648,7 @@ async function handleMessage(msg, sender) {
       return { ok: true, until };
     }
     case 'saveXProtection': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to change X protection.' };
       const current = state.xProtection;
       // model implies labeled: requesting the model tier turns labeled on too.
       // An omitted tier keeps its current value, so presentation-only saves
@@ -1505,6 +1736,7 @@ async function handleMessage(msg, sender) {
       return { ok: true };
     }
     case 'lockXReveal': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to lock the reveal allowance.' };
       const until = lockDeadline(msg.durationSec);
       if (until == null) return { ok: false, error: 'Choose at least one minute.' };
       if (isLockActive(state.xProtection.revealLockUntil) && until <= state.xProtection.revealLockUntil) return { ok: false, error: 'An allowance lock cannot be shortened.' };
@@ -1514,6 +1746,7 @@ async function handleMessage(msg, sender) {
       return { ok: true, until };
     }
     case 'lockXProtection': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to lock X protection.' };
       const target = msg.target === 'model' ? 'model' : 'labeled';
       const tier = state.xProtection[target];
       const until = lockDeadline(msg.durationSec);
@@ -1543,27 +1776,37 @@ async function handleMessage(msg, sender) {
         xData: Number.isInteger(sender?.tab?.id) ? xDataHealth.get(sender.tab.id) || null : null,
       };
     case 'unblock': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to end a cooldown early.' };
       const key = normalizeRuleDomain(msg.domain);
-      const rule = state.rules.find(item => normalizeRuleDomain(item.domain) === key);
-      if (rule?.lockUnblock && isLockActive(rule.disableLockedUntil)) {
-        return { ok: false, error: 'Early unblock for ' + key + ' is locked until ' + new Date(rule.disableLockedUntil).toLocaleString() + '.' };
+      const lockedRule = state.rules.find(item =>
+        (normalizeRuleDomain(item.domain) === key || hostMatches(key, item.domain)) &&
+        item.lockUnblock && isLockActive(item.disableLockedUntil)
+      );
+      if (lockedRule) {
+        return { ok: false, error: 'Early unblock for ' + key + ' is locked until ' + new Date(lockedRule.disableLockedUntil).toLocaleString() + '.' };
       }
       delete state.blocks[key];
       state.accumSec[key] = 0;
       if (state.focus.domain === key) {
         state.focus.enteredAt = Date.now();
+        state.focus.enteredMono = monotonic();
         await handleFocusChange();
       }
       await persist();
       return { ok: true };
     }
     case 'resetAccum': {
+      if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to reset a timer.' };
       const key = normalizeRuleDomain(msg.domain);
-      const lockedRule = state.rules.find(item => normalizeRuleDomain(item.domain) === key && isLockActive(item.disableLockedUntil));
+      const lockedRule = state.rules.find(item =>
+        (normalizeRuleDomain(item.domain) === key || hostMatches(key, item.domain)) &&
+        isLockActive(item.disableLockedUntil)
+      );
       if (lockedRule) return { ok: false, error: 'The timer for ' + key + ' is locked until ' + new Date(lockedRule.disableLockedUntil).toLocaleString() + ' and cannot be reset.' };
       state.accumSec[key] = 0;
       if (state.focus.domain === key) {
         state.focus.enteredAt = Date.now();
+        state.focus.enteredMono = monotonic();
         await handleFocusChange();
       }
       await persist();

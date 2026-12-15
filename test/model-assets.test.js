@@ -92,9 +92,13 @@ test('built classifier worker loads the bundled model and micro-batches inferenc
   for (let id = 1; id <= 4; id += 1) {
     sandbox.onmessage({ data: { type: 'classify', id, sensitivity: 'balanced', modelUrl, pixels: makePixels(id * 40), width: 224, height: 224 } });
   }
+  // Also exercise the non-standard-dimension fallback path (bilinear resize + tf.expandDims).
+  const smallPixels = new Uint8ClampedArray(32 * 24 * 4);
+  smallPixels.fill(128);
+  sandbox.onmessage({ data: { type: 'classify', id: 5, sensitivity: 'balanced', modelUrl, pixels: smallPixels.buffer, width: 32, height: 24 } });
   const deadline = Date.now() + 15000;
-  while (results.length < 4 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
-  assert.equal(results.length, 4, 'all 4 micro-batched requests must settle');
+  while (results.length < 5 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
+  assert.equal(results.length, 5, 'all 4 micro-batched requests plus resized fallback must settle');
   for (const res of results) {
     assert.equal(res.ok, true, res.error || 'worker classification failed');
     assert.equal(res.backend, 'wasm');

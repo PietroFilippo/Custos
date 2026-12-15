@@ -66,10 +66,31 @@
     return new SortedDomainTable(bytes, count);
   }
 
+  function unwrapUrl(url) {
+    let current = typeof url === 'string' ? url.trim() : '';
+    for (let depth = 0; depth < 4 && current; depth += 1) {
+      if (/^view-source:/i.test(current)) {
+        current = current.slice('view-source:'.length).trim();
+        continue;
+      }
+      if (/^about:reader\?/i.test(current)) {
+        try {
+          const inner = new URL(current).searchParams.get('url');
+          if (inner) {
+            current = inner.trim();
+            continue;
+          }
+        } catch {}
+      }
+      break;
+    }
+    return current;
+  }
+
   function match(url, domains) {
     let host;
     try {
-      const parsed = new URL(url);
+      const parsed = new URL(unwrapUrl(url));
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
       host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
     } catch { return null; }

@@ -1,15 +1,39 @@
 // Shared helpers, attached to global scope (loaded in background + popup + options + blocked).
 
 function uuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
     const r = (Math.random() * 16) | 0;
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
 }
 
+function unwrapBrowserUrl(url) {
+  let current = typeof url === 'string' ? url.trim() : '';
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    if (/^view-source:/i.test(current)) {
+      current = current.slice('view-source:'.length).trim();
+      continue;
+    }
+    if (/^about:reader\?/i.test(current)) {
+      try {
+        const inner = new URL(current).searchParams.get('url');
+        if (inner) {
+          current = inner.trim();
+          continue;
+        }
+      } catch {}
+    }
+    break;
+  }
+  return current;
+}
+
 function hostFromUrl(url) {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(unwrapBrowserUrl(url));
     // "x.com." is the same site as "x.com"; a trailing dot must not escape rules.
     return /^https?:$/.test(parsed.protocol) ? parsed.hostname.toLowerCase().replace(/\.+$/, '') : null;
   } catch {

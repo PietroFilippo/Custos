@@ -30,6 +30,8 @@ async function pickBackend() {
   tf.enableProdMode();
   try {
     if (typeof OffscreenCanvas === 'undefined') throw new Error('OffscreenCanvas unavailable');
+    // Cap WebGL texture cache at 64 MB so long scrolling sessions do not leak GPU memory.
+    tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 64 * 1024 * 1024);
     await useBackend('webgl');
     return;
   } catch {}
@@ -122,7 +124,7 @@ async function runBatch(model, batch, size) {
       rgb[d++] = INV_255[pixels[s + 2]];
     }
     const resized = tf.image.resizeBilinear(tf.tensor3d(rgb, [item.height, item.width, 3]), [size, size], true);
-    return model.predict(resized.expandDims(0));
+    return model.predict(tf.expandDims(resized, 0));
   });
   let probs;
   try {
