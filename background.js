@@ -1666,7 +1666,7 @@ browser.runtime.onInstalled?.addListener(async () => {
 const MANUAL_MENU_IDS = ['tabcloser-hide-text', 'tabcloser-hide-media'];
 browser.menus?.onShown?.addListener(async (info, tab) => {
   if (!info.menuIds?.some(id => MANUAL_MENU_IDS.includes(id)) || !Number.isInteger(tab?.id)) return;
-  const available = await browser.tabs.sendMessage(tab.id, { type: 'xContextMenuState' }, { frameId: info.frameId || 0 }).catch(() => null);
+  const available = await browser.tabs.sendMessage(tab.id, { type: 'xContextMenuState', targetElementId: info.targetElementId }, { frameId: info.frameId || 0 }).catch(() => null);
   if (!available) return;
   await Promise.all([
     browser.menus.update('tabcloser-hide-text', { visible: available.text !== false }),
@@ -1680,7 +1680,7 @@ browser.menus?.onHidden?.addListener(() => {
 browser.menus?.onClicked.addListener((info, tab) => {
   if (!['tabcloser-hide-text', 'tabcloser-hide-media'].includes(info.menuItemId) || !Number.isInteger(tab?.id)) return;
   browser.tabs.sendMessage(tab.id, {
-    type: 'xManualHideSelection', scope: info.menuItemId === 'tabcloser-hide-text' ? 'text' : 'media',
+    type: 'xManualHideSelection', scope: info.menuItemId === 'tabcloser-hide-text' ? 'text' : 'media', targetElementId: info.targetElementId,
   }, { frameId: info.frameId || 0 }).catch(() => {});
 });
 

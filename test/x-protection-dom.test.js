@@ -2575,6 +2575,37 @@ for (const [level, config] of [['on', { labeled: { enabled: true }, model: { ena
   });
 }
 
+// Over a video X shows a menu of its own. Shift gets the browser's, but then the
+// page is not told of the right-click: only the browser knows what was clicked.
+for (const [level, config] of [['on', { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } }], ['Off', { labeled: { enabled: false }, model: { enabled: false } }]]) {
+  test('X 2026 markup: a video can be hidden by Shift and right-click, with the level ' + level, async () => {
+    const still = 'https://pbs.twimg.com/amplify_video_thumb/832/img/still.jpg?format=jpg&name=medium';
+    const player = `<div class="relative"><div aria-label="Video" role="group"><div class="isolate"><video id="player" poster="${still}" src="blob:https://x.com/832"></video>
+      <div data-slot="xds-context-menu-trigger"><button id="layer" type="button" aria-label="Play"></button><div><img alt="Video thumbnail" src="${still}"></div></div></div></div></div>`;
+    const controls = { ok: true, posts: [], texts: [], media: [], revealDailySec: 0 };
+    const h = await startCoordinator(`<main>${post2026(832, player)}${post2026(833, '')}</main>`, {
+      url: 'https://x.com/home', interactions: true, config,
+      controlMessage: message => (message.type === 'xControlHide' ? { ...controls, media: [message.key] } : controls),
+    });
+    const { document } = h.window;
+    const clicked = [document.getElementById('layer'), document.querySelector('#post-832 [lang] span'), document.querySelector('#post-833 [lang] span')];
+    h.window.browser.menus = { getTargetElement: id => clicked[id] || null };
+    const offered = async targetElementId => JSON.parse(JSON.stringify((await h.sendContentMessage({ type: 'xContextMenuState', targetElementId })).filter(Boolean)[0]));
+    try {
+      await flush(h.window, 24);
+      // An ordinary right-click before, of which the page was told.
+      clicked[2].dispatchEvent(new h.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      assert.deepEqual(await offered(0), { media: true, text: true });
+      assert.deepEqual(await offered(1), { media: false, text: true }, 'no media hide on text');
+      await h.sendContentMessage({ type: 'xManualHideSelection', scope: 'media', targetElementId: 0 });
+      await flush(h.window, 12);
+      assert.equal(document.getElementById('player').closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaReason, 'manual');
+      assert.deepEqual(await offered(0), { media: false, text: true });
+      assert.deepEqual(await offered(9), { media: false, text: false }, 'what was clicked is gone: nothing else is taken for it');
+    } finally { h.dom.window.close(); }
+  });
+}
+
 test('X 2026 markup: a video added to a reply is not taken for media of the hidden post on the page', async () => {
   const still = 'https://pbs.twimg.com/amplify_video_thumb/831/img/still.jpg';
   const h = await startCoordinator(`<main>${post2026(831, `<div role="group"><video id="post-video" poster="${still}" src="blob:https://x.com/831"></video></div>`)}

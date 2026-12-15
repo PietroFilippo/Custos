@@ -970,8 +970,11 @@ test('parts of a video file: partial requests only, a stalled one is tried again
 
 test('right-click hide items hide when the page reports nothing left to hide, and come back after the menu closes', async () => {
   const h = await start({ tabReply: message => message.type === 'xContextMenuState' ? { media: false, text: true } : {} });
-  await h.events.menuShown({ menuIds: ['tabcloser-hide-text', 'tabcloser-hide-media'], frameId: 0 }, { id: 1 });
+  await h.events.menuShown({ menuIds: ['tabcloser-hide-text', 'tabcloser-hide-media'], frameId: 0, targetElementId: 12 }, { id: 1 });
   assert.deepEqual(h.menuUpdates, [{ id: 'tabcloser-hide-text', visible: true }, { id: 'tabcloser-hide-media', visible: false }]);
+  h.events.menuClicked({ menuItemId: 'tabcloser-hide-text', frameId: 0, targetElementId: 12 }, { id: 1 });
+  assert.deepEqual(h.tabMessages.map(({ message }) => [message.type, message.targetElementId]),
+    [['xContextMenuState', 12], ['xManualHideSelection', 12]], 'the page hears which element was clicked');
   assert.equal(h.menuRefreshes(), 1, 'the open menu is redrawn');
   h.menuUpdates.length = 0;
   await h.events.menuHidden();

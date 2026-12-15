@@ -489,11 +489,18 @@
   window.addEventListener('blur', stopReveal);
   window.addEventListener('pagehide', stopReveal);
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && panel) { event.preventDefault(); closePanel(); } }, true);
+  // What was right-clicked. With Shift held the browser shows its own menu, also
+  // where X would show another (over a video), and tells the page nothing.
+  function clickedElement({ targetElementId }) {
+    const told = Number.isInteger(targetElementId) && browser.menus;
+    const element = told ? browser.menus.getTargetElement(targetElementId) : contextTarget;
+    return element?.isConnected ? element : null;
+  }
   // Which manual hides make sense for what was right-clicked: none for media
   // that is already covered, or for post text that is already hidden or
   // replaced by a quote.
-  function contextMenuState() {
-    const target = contextTarget?.isConnected ? contextTarget : null;
+  function contextMenuState(message) {
+    const target = clickedElement(message);
     const root = target && mediaRootAt(target);
     const media = !!root && !!stableMediaVerificationKey(root) && root.dataset.tabcloserMediaState !== 'protected';
     const article = target?.closest('article, [role="article"]');
@@ -503,12 +510,12 @@
     return { media, text };
   }
   browser.runtime.onMessage.addListener(message => {
-    if (message?.type === 'xContextMenuState') return Promise.resolve(contextMenuState());
+    if (message?.type === 'xContextMenuState') return Promise.resolve(contextMenuState(message));
     if (message?.type === 'xControlsChanged') applySnapshot(message.snapshot);
     if (message?.type === 'xManualHideSelection') {
-      const target = contextTarget;
+      const target = clickedElement(message);
       contextTarget = null;
-      if (!target?.isConnected) { messagePanel('Right-click a post or its media first.'); return; }
+      if (!target) { messagePanel('Right-click a post or its media first.'); return; }
       const root = mediaRootAt(target);
       const key = message.scope === 'text' ? statusIdFor(target) : root && stableMediaVerificationKey(root);
       if (!key || (message.scope === 'text' && !target.closest('article, [role="article"]'))) {

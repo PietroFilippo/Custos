@@ -241,13 +241,18 @@ function mediaRootFor(node) {
   return root && !pageLevel(root) ? root : null;
 }
 
-// The media under the pointer. X lays its own link over a photo, and the pointer
-// meets that link.
+// The media under the pointer. That meets what X lays over it: the link to a
+// photo, beside the photo's cell, or a button over a player.
 function mediaRootAt(target) {
   const root = mediaRootFor(target);
-  const link = root ? null : target.closest(mediaLinkSelector);
-  const covered = link ? postMediaWithin(link.parentElement) : [];
-  return root || (new Set(covered.map(mediaKeyFor)).size === 1 ? mediaRootFor(covered[0]) : null);
+  if (root) return root;
+  for (let node = target.parentElement; node && !node.matches(mediaCellBoundarySelector); node = node.parentElement) {
+    const media = postMediaWithin(node);
+    if (!media.length) continue;
+    const cell = new Set(media.map(mediaKeyFor)).size === 1 ? mediaRootFor(media[0]) : null;
+    return cell?.contains(target) || target.closest(mediaLinkSelector) ? cell : null;
+  }
+  return null;
 }
 
 function findMediaRoot(node) {
