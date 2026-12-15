@@ -40,10 +40,10 @@ Changes:
 ### Validation of 0.5.1 (15 December 2026)
 
 - 305 automated tests pass (`npm test`). `npm run lint:extension` reports no errors, warnings, or notices, and `npm audit --omit=dev` no vulnerabilities. The package built from the unpacked source archive holds the same 408 files with the same contents.
-- `npm run live` on four pages, logged out: no failures. Its three warnings are the Media tab, which X shows only when signed in.
+- `npm run live` on four pages, logged out: no failures, and every picture and video checked. Its three warnings are the Media tab, which X shows only when signed in. On a profile there, a video whose check was still running when X started it went on 0.3 s later, and X kept control of it.
 - **The videos that escaped,** replayed in Zen through the built extension: the two last reported and one from the report before. Their thumbnails are X's own; the clips were made from the pictures in the report, which holds no video addresses. Balanced and Strict hide all three, as tiles and once opened, also when X's data arrives late. Lenient hides the two 3D-rendered ones and shows the 2D one.
 - **Real clips:** all 94 clips from official accounts that were tried get checked. A page of 24 takes 1.4–2.0 s, 2.2–2.6 s after a cold start, and 8, 19, and 70 s at 8, 3, and 1 Mbps. Balanced hides five of the 94, all taken to be harmless.
-- **Random pages:** 1,300 in jsdom and 70 in Zen, with late data, failed checks, labels, changed settings, reused and re-added elements, and pages that arrive in pieces. None showed media that should be hidden or left harmless media covered. A further 400 pages with players that have no thumbnail ran only into the limit named below.
+- **Random pages:** 2,610 in jsdom and 70 in Zen, with late data, failed checks, labels, changed settings, reused and re-added elements, pages that arrive in pieces, and players started one at a time as X does. None showed media that should be hidden, left harmless media covered, or let a covered video play. A further 400 pages with players that have no thumbnail ran only into the limit named below.
 - **“Not sensitive” marks on videos** work with X's real files, which had not been verified before. The background samples a clip in under a second; two borderline clips were accepted and shown without a reload once the wait was over (shortened for this test), and two confident ones were refused.
 
 Open:
