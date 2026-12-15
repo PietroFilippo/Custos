@@ -20,6 +20,31 @@ function flush(window, turns = 8) {
   });
 }
 
+// Waits of 2 and 8 s between the tries of a check, shortened.
+const hurry = window => {
+  const setTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (work, delay, ...rest) => setTimeout(work, delay >= 1000 ? 1 : delay, ...rest);
+};
+
+// The same waits, each ending when told to.
+const heldWaits = window => {
+  const waits = new Map();
+  const { setTimeout, clearTimeout } = window;
+  window.setTimeout = (work, delay, ...rest) => {
+    if (!(delay >= 1000)) return setTimeout.call(window, work, delay, ...rest);
+    const id = 'held ' + waits.size + ' ' + Math.random();
+    waits.set(id, work);
+    return id;
+  };
+  window.clearTimeout = id => { if (!waits.delete(id)) clearTimeout.call(window, id); };
+  return async () => {
+    const due = [...waits.values()];
+    waits.clear();
+    for (const work of due) work();
+    await flush(window, 24);
+  };
+};
+
 async function startCoordinator(html, {
   config,
   classify,
@@ -415,6 +440,7 @@ test('a failed detached video probe is removed and cannot leave media hidden for
     {
       url: 'https://x.com/example/status/' + tweetId,
       prepare(window) {
+        hurry(window);
         const appendChild = window.document.documentElement.appendChild.bind(window.document.documentElement);
         window.document.documentElement.appendChild = function appendWithProbeFailure(node) {
           const result = appendChild(node);
@@ -1163,7 +1189,7 @@ test('a direct-video safe verdict is not propagated as protected on remount', as
       prepare(window) {
         probeFixture(window, directSource);
       },
-      classify: () => ({ verdict: 'safe', reason: 'visual' }),
+      classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
     },
   );
 
@@ -1258,7 +1284,7 @@ function scoredFrameClassifier(scoresByTime, thumbnail = 0.01) {
   };
 }
 
-function directVideoHarness(tweetId, directSource, classify, sensitivity = 'balanced') {
+function directVideoHarness(tweetId, directSource, classify, sensitivity = 'balanced', prepare = () => {}) {
   return startCoordinator(
     '<article><a href="/example/status/' + tweetId + '/video/1">' +
       '<div id="scored-video-root" data-testid="videoComponent">' +
@@ -1270,6 +1296,7 @@ function directVideoHarness(tweetId, directSource, classify, sensitivity = 'bala
       config: { labeled: { enabled: true }, model: { enabled: true, sensitivity } },
       prepare(window) {
         probeFixture(window, directSource);
+        prepare(window);
       },
       classify,
     },
@@ -1330,13 +1357,18 @@ test('a sure thumbnail hides the video at once, without loading it, wherever the
 test('a flagged thumbnail stays protected when frame classification is incomplete', async () => {
   const tweetId = '2101422716305744244';
   const source = 'https://video.twimg.com/amplify_video/2101422464118956032/vid/low.mp4';
+  let wait;
   const h = await directVideoHarness(tweetId, source, message => message.kind === 'url'
     ? { verdict: 'protect', reason: 'visual', adultScore: 0.74 }
-    : { verdict: 'protect', reason: 'error' });
+    : { verdict: 'protect', reason: 'error' }, 'balanced', window => { wait = heldWaits(window); });
   try {
     await sendDirectVideoMetadata(h, tweetId, source);
     const root = h.window.document.getElementById('scored-video-root');
-    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.deepEqual([root.dataset.tabcloserMediaState, root.dataset.tabcloserMediaReason], ['protected', 'error'], 'its frames may still clear it');
+      await wait();
+    }
+    assert.deepEqual([root.dataset.tabcloserMediaState, root.dataset.tabcloserMediaReason], ['protected', 'visual']);
     const decision = h.window.TabCloserXCoordinator.decisionFor(root);
     assert.equal(decision.source, 'video thumbnail');
     assert.match(decision.fallback, /Incomplete frame classification/);
@@ -1347,12 +1379,17 @@ test('a video check that could not finish is tried again, never remembered as sa
   const tweetId = '2101422716305744246';
   const source = 'https://video.twimg.com/amplify_video/2101422464118956034/vid/low.mp4';
   let working = false;
+  let wait;
   const h = await directVideoHarness(tweetId, source, message => {
     if (message.kind === 'url') return { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
     return working ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 } : { verdict: 'protect', reason: 'timeout' };
-  });
+  }, 'balanced', window => { wait = heldWaits(window); });
   try {
     await sendDirectVideoMetadata(h, tweetId, source);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.equal(h.window.document.getElementById('scored-video-root').dataset.tabcloserMediaState, 'protected', 'covered while tries are left');
+      await wait();
+    }
     assert.equal(h.window.document.getElementById('scored-video-root').dataset.tabcloserMediaState, 'safe',
       'a classifier failure alone never hides a video');
     working = true;
@@ -3251,6 +3288,143 @@ test('a check that ran out of time goes to the back of the line once; the video 
   } finally { h.dom.window.close(); }
 });
 
+const failedVerdict = probeError => ({ verdict: 'safe', reason: 'probe-unavailable', probeError, samplesChecked: 0 });
+
+test('a video whose frames could not be read at once stays covered for two more tries', async () => {
+  const gone = failedVerdict('NetworkError when attempting to fetch resource.');
+  const reset = failedVerdict('graphics context lost');
+  for (const [label, answers, outcome] of [
+    ['the connection drops for a moment', [gone, fileVerdict('protect', 0.9)], 'protected'],
+    ['it drops twice', [gone, gone, fileVerdict('protect', 0.9)], 'protected'],
+    ['the graphics reset', [reset, fileVerdict('safe', 0.01)], 'safe'],
+    ['it fails for good', [gone, reset, gone], 'safe'],
+  ]) {
+    let wait;
+    let asked = 0;
+    const states = [];
+    const h = await startCoordinator('<main></main>', { url: 'https://x.com/home', prepare: window => { wait = heldWaits(window); },
+      classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.02 }),
+      classifyVideo: () => answers[asked++] });
+    try {
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { 561: 'https://video.twimg.com/amplify_video/561/vid/low.mp4' } } });
+      h.window.document.querySelector('main').innerHTML = '<article><a href="/someone/status/561"><time>1h</time></a>' +
+        '<div id="player" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/561/img/p.jpg" src="blob:https://x.com/561"></video></div></article>';
+      const player = h.window.document.getElementById('player');
+      new h.window.MutationObserver(() => states.push(player.dataset.tabcloserMediaState)).observe(player, { attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+      await flush(h.window, 24);
+      for (let attempt = 1; attempt < answers.length; attempt += 1) {
+        assert.deepEqual([player.dataset.tabcloserMediaState, asked], ['protected', attempt], label);
+        assert.ok(player.querySelector('.tabcloser-media-overlay-pending'), label + ': shown as still being checked');
+        await wait();
+      }
+      assert.deepEqual([player.dataset.tabcloserMediaState, asked], [outcome, answers.length], label);
+      assert.equal(states.indexOf('safe'), outcome === 'safe' ? states.length - 1 : -1, label + ': never shown before the last try');
+      await wait();
+      assert.equal(asked, answers.length, label + ': and no further try');
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a video shown because every check of it failed is checked once more when it plays', async () => {
+  for (const [label, last, outcome, poster] of [
+    ['the connection is back', fileVerdict('protect', 0.9), 'protected', true],
+    ['it was harmless', fileVerdict('safe', 0.01), 'safe', true],
+    ['the checks still fail', failedVerdict('NetworkError when attempting to fetch resource.'), 'safe', true],
+    ['they run out of time', failedVerdict('timed out'), 'safe', true],
+    ['its thumbnail could not be checked either', fileVerdict('protect', 0.9), 'protected', false],
+  ]) {
+    let wait;
+    let back = false;
+    let asked = 0;
+    const h = await startCoordinator('<main></main>', { url: 'https://x.com/home', prepare: window => { wait = heldWaits(window); withPlayback(window); },
+      classify: () => (back || poster ? { verdict: 'safe', reason: 'visual', adultScore: 0.02 } : { verdict: 'protect', reason: 'error' }),
+      classifyVideo: () => { asked += 1; return back ? last : failedVerdict('NetworkError when attempting to fetch resource.'); } });
+    try {
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { 571: 'https://video.twimg.com/amplify_video/571/vid/low.mp4' } } });
+      h.window.document.querySelector('main').innerHTML = '<article><a href="/someone/status/571"><time>1h</time></a>' +
+        '<div id="player" data-testid="videoComponent"><video poster="https://pbs.twimg.com/media/Chosen571.jpg" src="blob:https://x.com/571"></video></div></article>';
+      const player = h.window.document.getElementById('player');
+      const video = player.querySelector('video');
+      const state = () => player.dataset.tabcloserMediaState;
+      video.play();
+      await flush(h.window, 24);
+      await wait();
+      await wait();
+      assert.deepEqual([state(), video.paused], ['safe', false], label + ': shown after three failed checks, and X’s start of it counts');
+      const tries = asked;
+      back = true;
+      video.dispatchEvent(new h.window.Event('playing'));
+      assert.equal(state(), 'pending', label + ': covered as soon as it plays');
+      await flush(h.window, 24);
+      assert.deepEqual([state(), video.paused, asked], [outcome, outcome === 'protected', tries + 1], label);
+      video.dispatchEvent(new h.window.Event('playing'));
+      await flush(h.window, 24);
+      assert.deepEqual([state(), asked], [outcome, tries + 1], label + ': once only');
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a video’s file is still known after thousands of newer ones', async () => {
+  const address = id => 'https://video.twimg.com/amplify_video/' + id + '/vid/low.mp4';
+  const asked = [];
+  const h = await startCoordinator('<main></main>', { url: 'https://x.com/home',
+    classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.02 }),
+    classifyVideo: message => { asked.push(message.url); return fileVerdict('protect', 0.9); } });
+  try {
+    const tell = ids => h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: Object.fromEntries(ids.map(id => [id, address(id)])) } });
+    await tell(['581']);
+    await tell(Array.from({ length: 3000 }, (_, index) => String(590000 + index)));
+    h.window.document.querySelector('main').innerHTML = '<article><a href="/someone/status/581"><time>1h</time></a>' +
+      '<div id="player" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/581/img/p.jpg" src="blob:https://x.com/581"></video></div></article>';
+    await flush(h.window, 16);
+    assert.deepEqual([asked, h.window.document.getElementById('player').dataset.tabcloserMediaState], [[address('581')], 'protected']);
+  } finally { h.dom.window.close(); }
+});
+
+// An update of Custos stops its script in open X tabs and starts the new one in
+// the same page, which still has all that the former one put into it.
+test('what was hidden in an open tab stays hidden after an update of Custos, and nothing else is left over', async () => {
+  const post = (id, media) => '<article id="post-' + id + '"><a href="/someone/status/' + id + '"><time>1h</time></a><div data-testid="tweetText" id="text-' + id + '">Text</div>' + media + '</article>';
+  const photo = (id, name) => post(id, '<a href="/someone/status/' + id + '/photo/1"><div id="cell-' + id + '" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/' + name + '.jpg"></div></a>');
+  const page = '<main>' + photo('601', 'Labelled') + photo('602', 'Harmless') + photo('604', 'Manual') +
+    post('603', '<div id="cell-603" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/603/img/p.jpg" src="blob:https://x.com/603"></video></div>') + '</main>';
+  const manual = { ok: true, posts: [], texts: ['604'], media: ['604|https://pbs.twimg.com/media/Manual'], revealDailySec: 0 };
+  const harmless = () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.02 });
+  for (const model of [true, false]) {
+    const options = { url: 'https://x.com/home', interactions: true, prepare: withCommon, classify: harmless, controlMessage: () => manual,
+      config: { labeled: { enabled: true }, model: { enabled: model, sensitivity: 'balanced' }, sacredArt: true } };
+    const former = await startCoordinator('<main></main>', { ...options, classifyVideo: () => fileVerdict('protect', 0.9) });
+    const states = h => ['601', '602', '603', '604'].map(id => h.window.document.getElementById('cell-' + id).dataset.tabcloserMediaState);
+    const expected = model ? ['protected', 'safe', 'protected', 'protected'] : ['protected', undefined, undefined, 'protected'];
+    let html;
+    try {
+      await former.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['601'], videoSourcesByTweetId: { 603: 'https://video.twimg.com/amplify_video/603/vid/low.mp4' } } });
+      former.window.document.body.innerHTML = page;
+      await flush(former.window, 24);
+      assert.deepEqual(states(former), expected);
+      const { document } = former.window;
+      document.getElementById('cell-601').setAttribute('data-tabcloser-revealed', '');
+      document.documentElement.insertAdjacentHTML('beforeend', '<video class="tabcloser-video-probe"></video><section class="tabcloser-controls tabcloser-control-panel"></section><div class="tabcloser-lightbox"></div>');
+      assert.equal(document.querySelectorAll('.tabcloser-manual-text-notice').length, 1);
+      html = former.dom.serialize();
+    } finally { former.dom.window.close(); }
+    const h = await startCoordinator(html, options);
+    try {
+      await flush(h.window, 24);
+      const { document } = h.window;
+      assert.deepEqual(states(h), expected, 'nothing is uncovered, nothing more is covered');
+      assert.equal(document.getElementById('cell-601').dataset.tabcloserMediaReason, 'metadata');
+      assert.equal(document.querySelectorAll('.tabcloser-media-overlay').length, expected.filter(state => state === 'protected').length, 'one cover each');
+      assert.equal(document.querySelectorAll('.tabcloser-manual-text-notice').length, 1, 'one notice that works');
+      assert.equal(document.querySelectorAll('[data-tabcloser-revealed], .tabcloser-video-probe, .tabcloser-control-panel, .tabcloser-lightbox').length, 0);
+      // Another photo of the labelled post that X draws later.
+      document.querySelector('main').insertAdjacentHTML('beforeend', photo('601', 'Second').replaceAll('cell-601', 'cell-601b'));
+      await flush(h.window, 24);
+      assert.equal(document.getElementById('cell-601b').dataset.tabcloserMediaState, 'protected');
+    } finally { h.dom.window.close(); }
+  }
+});
+
 // A thumbnail its author chose is stored under /media/, like any photo, so its
 // address does not say that it belongs to a video.
 const customThumbnail = 'https://pbs.twimg.com/media/ChosenByAuthor.jpg';
@@ -3404,12 +3578,6 @@ test('a video taken for a photo and hidden gets its frames checked once X’s da
     assert.equal(root.dataset.tabcloserMediaState, 'safe', 'its frames overrule a thumbnail that was not sure');
   } finally { h.dom.window.close(); }
 });
-
-// Waits of 2 and 8 s between the tries of a check, shortened.
-const hurry = window => {
-  const setTimeout = window.setTimeout.bind(window);
-  window.setTimeout = (work, delay, ...rest) => setTimeout(work, delay >= 1000 ? 1 : delay, ...rest);
-};
 
 test('each picture given to an element gets its own two further tries', async () => {
   const tries = {};

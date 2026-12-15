@@ -653,7 +653,27 @@
     collapsed: root => root instanceof Element && root.hasAttribute('data-tabcloser-collapsed'),
   };
 
+  // After an update of Custos, X tabs that stayed open still have the marks of
+  // this script's former run, which nobody looks after any more. The accounts it
+  // had flagged are read back from them, and then they are made anew.
+  function takeOverPage() {
+    const former = document.getElementById(style.id);
+    const hidden = [...document.querySelectorAll('[data-tabcloser-hide]')];
+    const collapsed = [...document.querySelectorAll('[data-tabcloser-collapsed]')];
+    const handles = [...hidden.map(node => node.dataset.tabcloserAliasFor), ...collapsed.map(node => node.dataset.tabcloserCollapsed)];
+    const rules = former?.textContent || '';
+    // Where every picture is blurred, the rules name the accounts that are not.
+    if (!rules.includes(allAvatars[0]) && !rules.includes(allBanners[0])) {
+      for (const [, handle] of rules.matchAll(/(?:Container-|href="\/)(\w+)/g)) handles.push(handle);
+    }
+    for (const handle of handles) remember({ handle, flagged: true });
+    former?.remove();
+    document.querySelectorAll('.tabcloser-alias, .tabcloser-bio-notice').forEach(node => node.remove());
+    hidden.forEach(restoreName);
+    collapsed.forEach(uncollapse);
+  }
+
   browser.storage.local.get('xProtection')
-    .then(data => { config = normalize(data.xProtection?.profile); updateFlaggedHandles(); buildStyle(); refresh(); })
+    .then(data => { config = normalize(data.xProtection?.profile); takeOverPage(); updateFlaggedHandles(); buildStyle(); refresh(); })
     .catch(() => buildStyle());
 })();

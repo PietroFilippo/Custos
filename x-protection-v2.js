@@ -35,7 +35,9 @@ const videoDecisionsByTweetId = new Map();
 const verifiedSafeMedia = new Map();
 const warningPattern = /(?:sensitive content|content warning|warning\s*:\s*(?:nudity|adult content)|may contain sensitive|potentially sensitive)/i;
 const maxDirectVideoEntries = 500;
+// X names a post's labels and video files once, long before some are scrolled to.
 const maxSensitiveLabels = 5000;
+const maxVideoAddresses = 5000;
 // Media cells of X's earlier web client, found by their test IDs. Link-preview
 // images are media cells too (never the whole card, whose text and link must
 // stay untouched). The client X shipped in late 2026 has no test IDs; its
@@ -1250,7 +1252,7 @@ function rememberDirectVideoSource(tweetId, source) {
   if (!id || !approvedXMediaUrl(source)) return false;
   directVideoSourcesByTweetId.delete(id);
   directVideoSourcesByTweetId.set(id, source);
-  trimOldestMapEntries(directVideoSourcesByTweetId);
+  trimOldestMapEntries(directVideoSourcesByTweetId, maxVideoAddresses);
   wakeDirectVideoWaiters(id, source);
   return true;
 }
@@ -1583,6 +1585,7 @@ async function classifyVideoPoster(video, keyPrefix) {
 // not censor forever: retry with backoff. Deterministic verdicts never retry.
 const retryDelaysMs = [2000, 8000];
 const retryableReason = /^(?:error|timeout)$/;
+const ranOutOfTime = error => /timed out|timeout/i.test(error || '');
 
 function retriesLeft(root) {
   return (rootRecords.get(root)?.retries || 0) < retryDelaysMs.length;
@@ -1856,7 +1859,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       let result = await inVideoLine(checkFrames, isNearViewport(root.getBoundingClientRect()));
       // A slow connection is busiest while the page loads its own pictures:
       // one more try, after the other videos. This one stays covered meanwhile.
-      if (/timed out|timeout/i.test(result.probeError || '')) result = await inVideoLine(checkFrames);
+      if (ranOutOfTime(result.probeError) && !record.lastTry) result = await inVideoLine(checkFrames);
       ensureClassificationActive(isActive);
       record.framesTried = true;
       recordDecision({ ...result, thumbnailScore: thumbnail }, 'video frames');
@@ -1894,6 +1897,12 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         fullVideoVerified = true;
       } else {
         videoUnavailableReason = result.probeError || 'Video check incomplete';
+        // One that failed at once, with the connection gone for a moment or
+        // the graphics reset, gets the two further tries of any failed check.
+        if (result.reason !== 'visual' && !ranOutOfTime(result.probeError) && retriesLeft(root)) {
+          protectUnsafeResult(root, 'error');
+          return;
+        }
       }
     }
     if (thumbnailVerdict) {
@@ -1949,6 +1958,8 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       protectUnsafeResult(root, uncheckedReason || 'error');
       return;
     }
+    // Shown although its check failed every time: see the 'playing' listener.
+    record.unfinished = !record.lastTry && !releasedByMark && (unchecked || (!!directVideoSource && !fullVideoVerified));
     if (highest && !decisionRecorded) recordDecision(highest, isVideo ? 'video thumbnail' : 'image');
     // A release by mark is never cached as verified safe: removing the mark
     // must bring the cover back. Nor is one that nothing was checked for.
@@ -2096,7 +2107,7 @@ function discoverRoot(root) {
   }
   const token = ++operationId;
   // The retry budget carries across re-discoveries of the same media.
-  rootRecords.set(root, { fingerprint, status: 'pending', token, retries: previous?.retries || 0 });
+  rootRecords.set(root, { fingerprint, status: 'pending', token, retries: previous?.retries || 0, lastTry: previous?.lastTry });
   setRootState(root, 'pending', 'pending');
   if (metadataProtects(root)) protectGroup(root, 'metadata');
   else watchUntilNear(root);
@@ -2232,6 +2243,7 @@ function setProtection(config) {
     if (artChanged) refreshProtectedPresentation();
     return;
   }
+  const first = protectionKey === null;
   protectionKey = key;
   settings = nextSettings;
   mode = nextMode;
@@ -2257,9 +2269,35 @@ function setProtection(config) {
   videoDecisionsByTweetId.clear();
   groupTriggersByTweetId.clear();
   heldRoots.clear();
+  if (first) takeOverPage();
   clearAllStates();
   if (mode !== 'off') discoverWithin(document);
   globalThis.TabCloserXInteractions?.refresh();
+}
+
+// An update of Custos starts this script anew in X tabs that stay open. What
+// the former one left in the page is still there, but not what it knew, and X
+// does not send its labels again: they are read back from the covers, as is the
+// verdict on a video, whose file can no longer be found. Its other leftovers
+// would never be looked after, so they go.
+function takeOverPage() {
+  for (const root of document.querySelectorAll('[data-tabcloser-media-state="protected"]')) {
+    const tweetId = statusIdFor(root);
+    const reason = root.dataset.tabcloserMediaReason;
+    if (reason === 'metadata') {
+      if (tweetId) sensitiveTweetIds.add(tweetId);
+      for (const value of sourceValues(root)) {
+        const url = TabCloserXMetadata.normalizeMediaUrl(value);
+        if (url) sensitiveUrls.add(url);
+      }
+    } else if (reason === 'visual' && isVideoRoot(root)) rememberVisuallyProtectedTweet(tweetId);
+  }
+  document.querySelectorAll('.tabcloser-lightbox, .tabcloser-control-panel, .tabcloser-manual-text-notice, .tabcloser-video-probe')
+    .forEach(node => node.remove());
+  const revealed = ['revealed', 'overlay-revealed', 'text-revealed', 'quote-revealed', 'collapse-revealed'].map(name => 'data-tabcloser-' + name);
+  document.querySelectorAll(revealed.map(name => '[' + name + ']').join()).forEach(node => {
+    for (const name of revealed) node.removeAttribute(name);
+  });
 }
 
 // X's data can name a video after its cell got a verdict without it. Shown, or
@@ -2292,7 +2330,7 @@ function addSensitiveMetadata(metadata) {
     const poster = mediaAddress(rawPoster);
     directVideoSourcesByPoster.delete(poster);
     directVideoSourcesByPoster.set(poster, entry.url);
-    trimOldestMapEntries(directVideoSourcesByPoster);
+    trimOldestMapEntries(directVideoSourcesByPoster, maxVideoAddresses);
     if (entry.tweetId != null) directVideoTweetIds.add(String(entry.tweetId));
   }
   // Wake detail-page waiters once every poster of the batch is known.
@@ -2406,6 +2444,19 @@ document.addEventListener('play', event => {
   // stops media that X's label explicitly protected.
   const blocked = mode === 'full' ? rootState !== 'safe' : rootState === 'pending' || rootState === 'protected';
   if (blocked) blockMediaPlayback(event.target, rootState !== 'protected' || !verdictReason(root.dataset.tabcloserMediaReason));
+}, true);
+
+// A player is shown in the end even if every check of it failed, which mostly
+// means that the connection was gone. Once it plays, the connection is back: one
+// more try, covered meanwhile.
+document.addEventListener('playing', event => {
+  const root = event.target instanceof HTMLMediaElement ? mediaRootFor(event.target) : null;
+  const record = rootRecords.get(root);
+  if (mode !== 'full' || !record?.unfinished || root.dataset.tabcloserMediaState !== 'safe') return;
+  record.unfinished = false;
+  record.lastTry = true;
+  record.retries = retryDelaysMs.length;
+  recheckRoot(root);
 }, true);
 
 browser.runtime.onMessage.addListener(message => {

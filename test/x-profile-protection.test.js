@@ -32,7 +32,7 @@ const accounts = [
   { handle: 'marked', id: '999', flagged: false, marker: true, following: false, avatarKey: null, bannerKey: null },
 ];
 
-async function start(profile, { url = 'https://x.com/Spicy_One/status/100', html = fixture } = {}) {
+async function start(profile, { url = 'https://x.com/Spicy_One/status/100', html = fixture, known = accounts } = {}) {
   const dom = new JSDOM(html, { url, runScripts: 'outside-only' });
   const { window } = dom;
   const listeners = [];
@@ -59,7 +59,7 @@ async function start(profile, { url = 'https://x.com/Spicy_One/status/100', html
   const settle = () => new Promise(resolve => window.setTimeout(resolve, 150));
   await settle();
   const send = async message => { for (const listener of listeners) listener(message); await settle(); };
-  await send({ type: 'xSensitiveMediaMetadata', metadata: { accounts } });
+  await send({ type: 'xSensitiveMediaMetadata', metadata: { accounts: known } });
   return { window, document: window.document, messages, send, settle, close: () => window.close() };
 }
 
@@ -75,6 +75,34 @@ test('flagged scope blurs only flagged accounts, by container, picture path, and
     assert.match(css, /\/profile_banners\/777\//, 'a banner is matched by the account ID when no banner URL was seen');
     assert.doesNotMatch(css, /friend|me_account|profile_images\/42/);
   } finally { h.close(); }
+});
+
+test('accounts flagged in an open tab stay flagged after an update of Custos, and can be let go again', async () => {
+  const url = 'https://x.com/Spicy_One/status/100';
+  for (const [label, profile] of [['names and replies', flaggedProfile], ['pictures only', { images: 'flagged', avatars: true, banners: false, names: false, collapse: false }],
+    ['banners only', { images: 'flagged', avatars: false, banners: true, names: false, collapse: false }], ['every picture', { images: 'everyone', avatars: true, banners: true, names: false, collapse: false }]]) {
+    const former = await start(profile, { url });
+    const html = former.window.document.documentElement.outerHTML;
+    former.close();
+    const h = await start(profile, { url, html, known: [] });
+    try {
+      const css = () => h.document.getElementById('tabcloser-profile-style').textContent;
+      assert.equal(h.document.querySelectorAll('#tabcloser-profile-style').length, 1, label);
+      if (profile.images === 'flagged') {
+        assert.match(css(), /spicy_one/, label);
+        assert.doesNotMatch(css(), /friend/, label);
+      } else {
+        assert.doesNotMatch(css(), /friend|spicy_one/, label + ': who is followed has to be heard from X again');
+      }
+      if (profile.names) {
+        assert.equal(h.document.querySelectorAll('#reply .tabcloser-alias').length, 1, label);
+        assert.equal(h.document.querySelectorAll('#reply > .tabcloser-collapsed-reply').length, 1, label);
+      }
+      await h.send({ type: 'xProtectionChanged', xProtection: { profile: { images: 'off' } } });
+      assert.equal(css(), '', label + ': nothing stays blurred once it is off');
+      assert.equal(h.document.querySelectorAll('.tabcloser-alias, .tabcloser-collapsed-reply, [data-tabcloser-hide], [data-tabcloser-collapsed]').length, 0, label);
+    } finally { h.close(); }
+  }
 });
 
 test('everyone scope fails closed and exempts only followed, unflagged accounts and yourself', async () => {
