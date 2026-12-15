@@ -40,5 +40,16 @@
     return values;
   }
 
-  return { LruCache, addressOf, preferredMediaSources: stableMediaSources };
+  // X's own servers. The thumbnails of its live broadcasts and their replays
+  // come from the one it took over with Periscope.
+  function isXMediaUrl(value) {
+    try {
+      const { protocol, hostname } = new URL(value);
+      return protocol === 'https:' && (hostname.endsWith('.twimg.com') || hostname.endsWith('.video.pscp.tv'));
+    } catch {
+      return false;
+    }
+  }
+
+  return { LruCache, addressOf, isXMediaUrl, preferredMediaSources: stableMediaSources };
 });

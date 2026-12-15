@@ -22,6 +22,9 @@ test('verdict roots override the fail-closed hiding rule', () => {
   assert.ok(hideIndex >= 0);
   assert.ok(anchorIndex > hideIndex, 'the verdict re-anchor must follow the hide rule');
   assert.match(stylesheet, /:where\(html/, 'the hide rule must stay at zero specificity so nested verdict roots win');
+  for (const address of ['^="https://pbs.twimg.com/media/', '^="https://pbs.twimg.com/card_img/', '*=".video.pscp.tv/']) {
+    assert.ok(stylesheet.includes('img[src' + address + '"]'), 'hidden by its address until it has a cell: ' + address);
+  }
   assert.match(stylesheet, /:where\(:not\(\[data-tabcloser-media-state\]\)\) > \*/, 'hiding applies to direct children only');
 });
 
@@ -130,6 +133,8 @@ test('pending and protected media show blurred previews while staying unplayable
   // renders photos as background-image divs the img selector misses.
   assert.match(stylesheet, /\[data-tabcloser-media-state="pending"\] > :not\(\.tabcloser-media-overlay\) \{[^}]*blur\(/);
   assert.match(stylesheet, /\[data-tabcloser-media-state="protected"\] > :not\(\.tabcloser-media-overlay\) \{[^}]*blur\(/);
+  assert.match(stylesheet, /\[data-tabcloser-media-state="pending"\] :fullscreen,\s*\[data-tabcloser-media-state="protected"\] :fullscreen \{[^}]*blur\(/,
+    'full screen takes a player out of its blurred cell');
   assert.match(stylesheet, /\.tabcloser-media-overlay-pending \{[^}]*background-color: transparent !important/);
   assert.match(stylesheet, /\.tabcloser-media-overlay \{[^}]*rgba\(/, 'protected overlay must be translucent over the blur');
   assert.match(coordinator, /tabcloser-media-overlay-pending/);

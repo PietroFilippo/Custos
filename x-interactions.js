@@ -385,6 +385,19 @@
     if (own) found.add(own);
     return found;
   }
+  // Text and, with protection off, media that were hidden by hand are hidden
+  // before they are painted. Their notices can wait for the refresh, and with
+  // protection on the media is covered along with the rest.
+  const needsManualCover = root => manuallyHidden(root) && (root.dataset.tabcloserMediaReason !== 'manual' || !overlayFor(root));
+  function hideAtOnce(target) {
+    if (!target.isConnected) return;
+    if (posts.size || texts.size) {
+      for (const text of textsWithin(target)) if (textHidden(text)) text.setAttribute('data-tabcloser-hidden-text', '');
+    }
+    if ((posts.size || media.size) && document.documentElement.dataset.tabcloserXProtection === 'off') {
+      for (const root of candidateRootsWithin(target)) if (needsManualCover(root)) setRootState(root, 'protected', 'manual');
+    }
+  }
   function refresh() {
     fullScan = true;
     runRefresh();
@@ -433,7 +446,7 @@
       for (const root of roots) {
         if (!manuallyHidden(root)) continue;
         manualRoots.add(root);
-        if (root.dataset.tabcloserMediaReason !== 'manual' || !overlayFor(root)) setRootState(root, 'protected', 'manual');
+        if (needsManualCover(root)) setRootState(root, 'protected', 'manual');
       }
     }
     // The coordinator decorates covers as it draws them; a full pass is only
@@ -513,6 +526,7 @@
   new MutationObserver(mutations => {
     if (!posts.size && !texts.size && !media.size && !lease) return;
     let relevant = false;
+    const changed = new Set();
     for (const mutation of mutations) {
       if (extensionOwnedElement(mutation.target)) continue;
       relevant = true;
@@ -520,10 +534,14 @@
       // new posts. Text-only churn (counters, times) needs no scan.
       // A changed link can mean X reused this post's element for another
       // post: rescan the whole post, including its text.
-      if (mutation.type === 'attributes') pendingScan.add(mutation.target.closest?.('article, [role="article"]') || mutation.target);
-      else for (const node of mutation.addedNodes) if (node instanceof Element && !extensionOwnedElement(node)) pendingScan.add(node);
+      if (mutation.type === 'attributes') changed.add(mutation.target.closest?.('article, [role="article"]') || mutation.target);
+      else for (const node of mutation.addedNodes) if (node instanceof Element && !extensionOwnedElement(node)) changed.add(node);
     }
     if (!relevant) return;
+    for (const target of changed) {
+      hideAtOnce(target);
+      pendingScan.add(target);
+    }
     if (lease && (!panelRoot?.isConnected || statusIdFor(panelRoot) !== lease.postId || revealPage !== location.href)) stopReveal();
     if (refreshTimer == null && (pendingScan.size || lease)) refreshTimer = setTimeout(runRefresh, 50);
   }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'poster', 'href'] });

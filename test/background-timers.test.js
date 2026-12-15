@@ -1144,6 +1144,22 @@ test('trusted time resists backward clock shifts, poisoned Date headers, and rec
   assert.equal((await restarted.state()).accumSec['x.com'], 15, 'restored session focus must credit elapsed seconds');
 });
 
+test('a picture is downloaded for its check from X’s servers only, also after a redirect', async () => {
+  const fetched = [];
+  let answer = url => url;
+  const picture = url => ({ ok: true, url, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) });
+  const h = await start({ xProtection: { model: { enabled: true } }, classify: () => scored(0.01), fetchMedia: async url => { fetched.push(url); return picture(answer(url)); } });
+  const check = url => h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: 'key|' + url, url }, xSender);
+  const live = 'https://prod-fastly-p.video.pscp.tv/Transcoding/v1/live_thumbnail/key/latest.jpg?token=1';
+  assert.equal((await check(live)).verdict, 'safe');
+  assert.deepEqual(fetched, [live], 'with its whole address');
+  fetched.length = 0;
+  assert.deepEqual((({ verdict, reason }) => [verdict, reason])(await check('https://evil.example/a.jpg')), ['protect', 'error']);
+  assert.deepEqual(fetched, [], 'nothing is loaded from elsewhere');
+  answer = () => 'https://evil.example/a.jpg';
+  assert.equal((await check('https://pbs.twimg.com/media/moved?format=jpg&name=small')).reason, 'error', 'nor taken from there');
+});
+
 test('waking up prepares the classifier only for an X page in view', async () => {
   const model = { model: { enabled: true, sensitivity: 'balanced' } };
   const visibleXTab = { id: 1, url: 'https://x.com/home', active: true };

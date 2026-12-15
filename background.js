@@ -1009,17 +1009,6 @@ function isXPageUrl(value) {
   }
 }
 
-function isApprovedXMediaUrl(value) {
-  try {
-    const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    return url.protocol === 'https:' &&
-      (host === 'pbs.twimg.com' || host === 'video.twimg.com' || host === 'abs.twimg.com' || host.endsWith('.twimg.com'));
-  } catch {
-    return false;
-  }
-}
-
 function drainXClassifierQueue() {
   while (activeXInferences < maxConcurrentXInferences && xClassifierQueue.length) {
     const task = xClassifierQueue.shift();
@@ -1111,7 +1100,7 @@ function preferredXFetchUrl(value) {
 
 async function fetchXMediaBlob(fetchUrl, cache, signal) {
   const response = await fetch(fetchUrl, { cache, credentials: 'omit', redirect: 'follow', signal });
-  if (!response.ok || !isApprovedXMediaUrl(response.url)) throw new Error('media request rejected');
+  if (!response.ok || !TabCloserXMediaUtils.isXMediaUrl(response.url)) throw new Error('media request rejected');
   const type = response.headers.get('content-type') || '';
   const declaredSize = Number(response.headers.get('content-length') || 0);
   if (!type.toLowerCase().startsWith('image/')) throw new Error('unsupported media type');
@@ -1122,7 +1111,7 @@ async function fetchXMediaBlob(fetchUrl, cache, signal) {
 }
 
 async function imageDataFromXUrl(value) {
-  if (!isApprovedXMediaUrl(value)) throw new Error('unapproved media URL');
+  if (!TabCloserXMediaUtils.isXMediaUrl(value)) throw new Error('unapproved media URL');
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
   const fetchUrl = preferredXFetchUrl(value);
   const controller = new AbortController();
@@ -1319,7 +1308,7 @@ async function fetchXVideoPart(url, from, to, deadline) {
       });
       // Refused, or sent whole: X's own player may still get the file, so the
       // page has to try.
-      if (response.status !== 206 || !isApprovedXMediaUrl(response.url)) {
+      if (response.status !== 206 || !TabCloserXMediaUtils.isXMediaUrl(response.url)) {
         response.body?.cancel().catch(() => {});
         throw new TabCloserXVideoFrames.UnsupportedVideo('part of the video refused: ' + response.status);
       }

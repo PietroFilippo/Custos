@@ -2152,6 +2152,31 @@ test('a manual text hide follows a post into a reused element', async () => {
   } finally { h.dom.window.close(); }
 });
 
+// X builds a post anew when one comes back to the timeline, say.
+test('what was hidden by hand is hidden again at once when X puts its post in again', async () => {
+  const post = '<article id="post"><a href="/a/status/503"><time>1h</time></a><div id="words" lang="en" dir="auto">Some words</div>' +
+    '<a href="/a/status/503/photo/1"><div id="picture"><img src="https://pbs.twimg.com/media/Garden?format=jpg&name=small"></div></a></article>';
+  for (const on of [false, true]) {
+    const h = await startCoordinator('<main>' + post + '</main>', { interactions: true, url: 'https://x.com/home',
+      config: { labeled: { enabled: on }, model: { enabled: on } },
+      controlMessage: () => ({ ok: true, posts: [], texts: ['503'], media: ['503|https://pbs.twimg.com/media/Garden'], revealDailySec: 0 }) });
+    try {
+      const { document } = h.window;
+      const hidden = () => [document.getElementById('words').hasAttribute('data-tabcloser-hidden-text'),
+        document.querySelector('#picture img').closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaReason];
+      assert.deepEqual(hidden(), [true, 'manual']);
+      for (let time = 0; time < 3; time += 1) {
+        document.querySelector('main').innerHTML = post;
+        for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        assert.deepEqual(hidden(), [true, 'manual'], 'protection ' + on + ', before it is painted');
+      }
+      await new Promise(resolve => h.window.setTimeout(resolve, 120));
+      assert.equal(document.querySelectorAll('.tabcloser-manual-text-notice').length, 1);
+      assert.equal(document.querySelectorAll('.tabcloser-media-overlay').length, 1);
+    } finally { h.dom.window.close(); }
+  }
+});
+
 const twoPosts = `
   <article><a href="/a/status/501"><time>1h</time></a><a href="/a/status/501/photo/1"><div id="first" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/first.jpg"></div></a></article>
   <article><a href="/b/status/502"><time>1h</time></a><a href="/b/status/502/photo/1"><div id="second" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/second.jpg"></div></a></article>`;
@@ -2568,12 +2593,12 @@ test('X 2026 markup: a photo in a native dialog stays inside the dialog', async 
   } finally { h.dom.window.close(); }
 });
 
-test('X 2026 markup: the cover sits above X’s link layer, outside the inert media wrapper, and clicks reach Custos', async () => {
-  // As X renders a gallery photo: the media wrapper is inert and the photo
-  // link is a sibling drawn over it.
+// As X renders a gallery photo: the media wrapper is inert and the photo link is
+// a sibling drawn over it. The small one in a quoted post has a link inside too.
+for (const [kind, open, close] of [['a photo', '<div data-slot="xds-context-menu-trigger" class="h-full w-full">', '</div>'], ['a small quoted photo', '<a aria-label="Image" href="/nasa/status/809/photo/1">', '</a>']]) test('X 2026 markup: the cover of ' + kind + ' sits above X’s link layer, outside the inert media wrapper, and clicks reach Custos', async () => {
   const cell = `<div class="relative h-full w-full" id="cell">
-      <div inert="" class="h-full w-full" id="wrapper"><div data-slot="xds-context-menu-trigger" class="h-full w-full">
-        <img id="photo-809" alt="Image" class="h-full w-full object-cover" src="https://pbs.twimg.com/media/G809?format=jpg&name=large"></div></div>
+      <div inert="" class="h-full w-full" id="wrapper">${open}
+        <img id="photo-809" alt="Image" class="h-full w-full object-cover" src="https://pbs.twimg.com/media/G809?format=jpg&name=large">${close}</div>
       <a class="absolute inset-0 z-10" id="photo-link" href="/nasa/status/809/photo/1"><span class="sr-only">Open image</span></a>
     </div>`;
   const h = await startCoordinator(`<main>${post2026(809, `<div class="relative">${cell}</div>`)}</main>`, {
@@ -2842,6 +2867,106 @@ test('media that was alone in its post gets a cell again when X adds more', asyn
       await flush(h.window, 20);
       assert.deepEqual([bareState(h, first), bareState(h, second)], [expected(first), expected(second)], first + ', ' + second);
     } finally { h.dom.window.close(); }
+  }
+});
+
+// Counts the passes over the page that follow each other before it gets a turn,
+// and ends a row of them that never would.
+const countPasses = window => {
+  const queueMicrotask = window.queueMicrotask.bind(window);
+  let inARow = 0;
+  window.mostPasses = 0;
+  window.queueMicrotask = work => {
+    if (!inARow) window.setTimeout(() => { inARow = 0; }, 0);
+    inARow += 1;
+    window.mostPasses = Math.max(window.mostPasses, inARow);
+    if (inARow <= 2000) queueMicrotask(work);
+  };
+};
+
+test('a player without a poster yet, or with another one than its still, never holds up the page', async () => {
+  const player = poster => '<video src="blob:https://x.com/1"' + (poster ? ' poster="' + stillAddress(poster) + '"' : '') + '></video>';
+  const post = (still, video) => '<div role="article" data-href="/u/status/324"><article><div lang="en" dir="auto">Some words about the post</div>' +
+    '<div class="attached"><div role="group"><div class="player">' + video + '<div class="controls"><div><img src="' + stillAddress(still) + '"></div><span>0:27</span></div></div></div></div></article></div>';
+  const label = { type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['324'] } };
+  for (const { name, still, first = '', later, labelled = false, expected } of [
+    { name: 'labelled, the player comes later', still: '7', later: player(), labelled: true, expected: 'protected' },
+    { name: 'found adult, the player comes later', still: '9', later: player(), expected: 'protected' },
+    { name: 'labelled, two pictures', still: '7', first: player('8'), labelled: true, expected: 'protected' },
+    { name: 'harmless, the player comes later', still: '7', later: player(), expected: 'safe' },
+    { name: 'harmless, two pictures', still: '7', first: player('8'), expected: 'safe' },
+  ]) {
+    const h = await startCoordinator('<main></main>', { ...bareOptions, prepare: countPasses });
+    try {
+      const { document } = h.window;
+      if (labelled) await h.sendContentMessage(label);
+      document.querySelector('main').innerHTML = post(still, first);
+      await flush(h.window, 20);
+      if (later) document.querySelector('.player').insertAdjacentHTML('afterbegin', later);
+      await flush(h.window, 20);
+      assert.ok(h.window.mostPasses < 20, name + ': ' + h.window.mostPasses + ' passes in a row');
+      const states = element => {
+        const found = [];
+        for (let node = element; node; node = node.parentElement) if (node.dataset.tabcloserMediaState) found.push(node.dataset.tabcloserMediaState);
+        return found.find(state => state !== 'safe') || found[0] || 'no cell';
+      };
+      const video = document.querySelector('.player video');
+      assert.deepEqual([states(video), states(document.querySelector('.controls img'))], [expected, expected], name);
+      video.poster = stillAddress(still);
+      await flush(h.window, 20);
+      assert.deepEqual([states(video), states(document.querySelector('.controls img'))], [expected, expected], name + ', once it has its poster');
+      assert.ok(h.window.mostPasses < 20, name + ', once it has its poster');
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('passes over the page that each cause the next one leave it its turns', async () => {
+  const h = await startCoordinator('<main>' + barePost('325', 'GardenA') + '</main>', {
+    ...bareOptions,
+    prepare(window) {
+      countPasses(window);
+      // Stands for anything that changes the page whenever a cell is covered.
+      let changes = 0;
+      window.TabCloserXInteractions = {
+        refresh() {}, stopReveal() {}, manuallyHidden: () => false,
+        decorate(root) { root.querySelector('img').setAttribute('srcset', stillAddress('GardenA') + ' ' + (changes += 1) + 'w'); },
+      };
+    },
+  });
+  try {
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['325'] } });
+    await flush(h.window, 20);
+    assert.ok(h.window.mostPasses < 100, h.window.mostPasses + ' passes in a row');
+    assert.equal(bareState(h, 'GardenA'), 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+// Its thumbnail comes from the server of X's live broadcasts, and no file of it is named.
+test('a live broadcast is judged by its thumbnail, at once', async () => {
+  const address = 'https://prod-fastly-p.video.pscp.tv/Transcoding/v1/live_thumbnail/key/latest.jpg?token=1';
+  const still = '<div><img alt="Video thumbnail" src="' + address + '"></div>';
+  const player = '<video poster="' + address + '" src="blob:https://x.com/1"></video>';
+  for (const [name, media] of [['player', player], ['player and still', player + still], ['still', still]]) {
+    for (const adult of [false, true]) {
+      const asked = [];
+      const h = await startCoordinator('<main></main>', {
+        url: 'https://x.com/home',
+        classify: message => { asked.push(message.url); return { verdict: adult ? 'protect' : 'safe', reason: 'visual', adultScore: adult ? 0.95 : 0.01 }; },
+      });
+      try {
+        const { document } = h.window;
+        document.querySelector('main').innerHTML = '<div role="article" data-href="/u/status/326"><article><div lang="en" dir="auto">We are live</div>' +
+          '<div class="attached"><div role="group"><div class="player">' + media + '</div></div></div></article></div>';
+        for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        const cell = document.querySelector('[data-tabcloser-media-state]');
+        assert.equal(cell?.dataset.tabcloserMediaState, 'pending', name + ': covered before it is painted');
+        // Without the waits of 2 and 8 s that a failed check would cause.
+        await flush(h.window, 20);
+        assert.equal(cell.dataset.tabcloserMediaState, adult ? 'protected' : 'safe', name);
+        assert.equal(cell.dataset.tabcloserMediaReason, 'visual', name);
+        assert.deepEqual(asked, [address], name + ': one check, of the whole address');
+      } finally { h.dom.window.close(); }
+    }
   }
 });
 

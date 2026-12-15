@@ -35,8 +35,9 @@
 
 /* The same fail-closed rule by media file, for markup without known test IDs
    (X's late-2026 client): X's photos, video and GIF posters, link-card images,
-   and videos stay hidden until they sit inside a cell with a Custos verdict. */
-:where(html:not([data-tabcloser-x-protection="off"]):not([data-tabcloser-x-protection="labeled"])) :where(img[src^="https://pbs.twimg.com/media/"], img[src^="https://pbs.twimg.com/tweet_video_thumb/"], img[src^="https://pbs.twimg.com/ext_tw_video_thumb/"], img[src^="https://pbs.twimg.com/amplify_video_thumb/"], img[src^="https://pbs.twimg.com/card_img/"], video):where(:not([data-tabcloser-media-state] *, .tabcloser-media-overlay *)) {
+   thumbnails of live broadcasts, and videos stay hidden until they sit inside a
+   cell with a Custos verdict. */
+:where(html:not([data-tabcloser-x-protection="off"]):not([data-tabcloser-x-protection="labeled"])) :where(img[src^="https://pbs.twimg.com/media/"], img[src^="https://pbs.twimg.com/tweet_video_thumb/"], img[src^="https://pbs.twimg.com/ext_tw_video_thumb/"], img[src^="https://pbs.twimg.com/amplify_video_thumb/"], img[src^="https://pbs.twimg.com/card_img/"], img[src*=".video.pscp.tv/"], video):where(:not([data-tabcloser-media-state] *, .tabcloser-media-overlay *)) {
   visibility: hidden !important;
 }
 
@@ -65,6 +66,13 @@
   filter: blur(56px) saturate(0.6) brightness(0.55) !important;
   filter: blur(max(56px, calc(var(--tabcloser-media-side, 0px) * 0.12))) saturate(0.6) brightness(0.55) !important;
   transform: scale(1.2) !important;
+}
+
+/* Full screen lifts a player out of its cell, and out of the blur on that. One
+   that is covered while in full screen is blurred itself. */
+[data-tabcloser-media-state="pending"] :fullscreen,
+[data-tabcloser-media-state="protected"] :fullscreen {
+  filter: blur(max(56px, 12vmin)) saturate(0.6) brightness(0.55) !important;
 }
 
 [data-tabcloser-media-state="pending"],

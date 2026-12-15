@@ -46,10 +46,11 @@ const mediaSelector = '[data-testid="tweetPhoto"], [data-testid="videoComponent"
   '[data-testid="card.layoutLarge.media"], [data-testid="card.layoutSmall.media"]';
 const mediaElementSelector = 'img[src], video, source[src]';
 // Post media by file: photos, video and GIF posters, and link-card images on
-// X's image host, plus every <video>. X has changed its markup several times;
-// these paths have stayed the same.
+// X's image host, thumbnails of live broadcasts, plus every <video>. X has
+// changed its markup several times; these addresses have stayed the same.
 const postMediaPathPattern = /^\/(?:media|tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|card_img)\//;
-const postMediaCandidateSelector = 'img[src*="/media/"], img[src*="_video_thumb/"], img[src*="/card_img/"], video';
+const broadcastServers = '.video.pscp.tv';
+const postMediaCandidateSelector = 'img[src*="/media/"], img[src*="_video_thumb/"], img[src*="/card_img/"], img[src*="' + broadcastServers + '/"], video';
 // Thumbnails X cuts from a video have paths of their own. One its author chose
 // is stored under /media/, like any photo: see isVideoRoot.
 const videoThumbnailPattern = /\/(?:amplify|ext_tw|tweet)_video_thumb\//;
@@ -275,8 +276,7 @@ function mediaKeyFor(element) {
   const value = element.getAttribute('src') || '';
   try {
     const url = new URL(value, location.href);
-    if (!url.hostname.endsWith('twimg.com')) return null;
-    return TabCloserXMetadata.normalizeMediaUrl(url.href);
+    return TabCloserXMediaUtils.isXMediaUrl(url.href) ? TabCloserXMetadata.normalizeMediaUrl(url.href) : null;
   } catch {
     return null;
   }
@@ -287,7 +287,7 @@ function isPostMediaElement(element) {
   if (element?.tagName !== 'IMG' || decorativeImage(element)) return false;
   try {
     const url = new URL(element.getAttribute('src') || '', location.href);
-    return url.hostname === 'pbs.twimg.com' && postMediaPathPattern.test(url.pathname);
+    return url.hostname.endsWith(broadcastServers) || (url.hostname === 'pbs.twimg.com' && postMediaPathPattern.test(url.pathname));
   } catch {
     return false;
   }
@@ -357,12 +357,8 @@ function genericMediaRootFor(element) {
   // Keep a cell that already carries a verdict while it still holds only
   // this media, so a re-render never moves the verdict to another element.
   const marked = element.parentElement.closest('[data-tabcloser-media-state]');
-  if (marked && !marked.matches(mediaSelector) && exclusiveTo(marked, key)) return marked;
-  if (marked && !marked.matches(mediaSelector) && !marked.matches(statusLinkSelector)) {
-    // Its other media needs a cell again as well.
-    releaseRoot(marked);
-    queueDiscovery(marked);
-  }
+  const ours = marked && !marked.matches(mediaSelector);
+  if (ours && exclusiveTo(marked, key)) return marked;
   const start = element.parentElement;
   const chain = [start];
   const letterState = { letters: 0 };
@@ -381,7 +377,15 @@ function genericMediaRootFor(element) {
   // Measured once for the candidate, not at every step: a layout read per
   // ancestor would slow discovery on a long timeline.
   while (chain.length > 1 && coversViewport(chain[chain.length - 1])) chain.pop();
-  return chain[chain.length - 1];
+  const cell = chain[chain.length - 1];
+  // The marked one has come to hold more than this. It is given up, and its
+  // other media gets a cell again as well. Not if it is this one's cell still:
+  // a player's can hold another picture, and would be given up at every look.
+  if (ours && marked !== cell && !marked.matches(statusLinkSelector)) {
+    releaseRoot(marked);
+    queueDiscovery(marked);
+  }
+  return cell;
 }
 
 // A cell that turned out to hold more than one media file (X added a second
@@ -567,19 +571,19 @@ function overlayHostFor(root) {
   // than the media root; the overlay must cover (and the blocker must guard)
   // that whole cell, not just the root. Only a photo or video link counts: a
   // link to the post itself could wrap its text too.
-  if (root.matches?.(statusLinkSelector)) return root;
-  const link = root.closest?.(mediaLinkSelector);
-  if (link) return link;
+  const link = root.matches?.(statusLinkSelector) ? root : root.closest?.(mediaLinkSelector);
   // X's late-2026 client marks the media's own wrapper inert and lays the
   // photo link over it as a sibling. A cover inside the inert wrapper could
   // not be clicked (every click would open X's viewer instead), so it goes on
   // the cell holding both, above the link, as long as that cell holds no
-  // other media.
-  const parent = root.parentElement;
-  if (!parent || parent.matches(mediaCellBoundarySelector)) return root;
-  const linkLayer = [...parent.children].some(child => child !== root && child.matches(mediaLinkSelector));
-  if (!linkLayer && !root.hasAttribute?.('inert')) return root;
-  return postMediaWithin(parent).every(element => root.contains(element)) ? parent : root;
+  // other media. A small picture in a quoted post has a link inside as well.
+  const cell = link || root;
+  const wrapper = link ? link.closest('[inert]') : root;
+  const parent = wrapper?.parentElement;
+  if (!parent || parent.matches(mediaCellBoundarySelector)) return cell;
+  const linkLayer = [...parent.children].some(child => child !== wrapper && child.matches(mediaLinkSelector));
+  if (!linkLayer && (link || !root.hasAttribute?.('inert'))) return cell;
+  return postMediaWithin(parent).every(element => root.contains(element)) ? parent : cell;
 }
 
 function overlayFor(root) {
@@ -1165,17 +1169,6 @@ function candidateRootsWithin(container) {
   return [...roots];
 }
 
-function approvedXMediaUrl(value) {
-  try {
-    const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    return url.protocol === 'https:' &&
-      (host === 'pbs.twimg.com' || host === 'video.twimg.com' || host === 'abs.twimg.com' || host.endsWith('.twimg.com'));
-  } catch {
-    return false;
-  }
-}
-
 let sharedFrameCanvas = null;
 let sharedFrameContext = null;
 
@@ -1217,7 +1210,7 @@ function centerCropPixelsFromDrawable(drawable) {
 }
 
 async function classifyUrl(value, mediaKey) {
-  if (approvedXMediaUrl(value)) {
+  if (TabCloserXMediaUtils.isXMediaUrl(value)) {
     return browser.runtime.sendMessage({ type: 'classifyXMedia', kind: 'url', mediaKey, url: value });
   }
   throw new Error('external URL requires pixel classification');
@@ -1226,7 +1219,7 @@ async function classifyUrl(value, mediaKey) {
 async function classifyImage(image, keyPrefix) {
   const value = TabCloserXMediaUtils.addressOf(image);
   const normalized = TabCloserXMetadata.normalizeMediaUrl(value);
-  if (value && approvedXMediaUrl(value)) return classifyUrl(value, keyPrefix + '|image|' + normalized);
+  if (TabCloserXMediaUtils.isXMediaUrl(value)) return classifyUrl(value, keyPrefix + '|image|' + normalized);
   if (!image.complete) await waitForEvent(image, 'load', 'error', 10000);
   const imageData = pixelsFromDrawable(image);
   return browser.runtime.sendMessage({
@@ -1249,7 +1242,7 @@ function trimOldestMapEntries(map, limit = maxDirectVideoEntries) {
 
 function rememberDirectVideoSource(tweetId, source) {
   const id = tweetId == null ? null : String(tweetId);
-  if (!id || !approvedXMediaUrl(source)) return false;
+  if (!id || !TabCloserXMediaUtils.isXMediaUrl(source)) return false;
   directVideoSourcesByTweetId.delete(id);
   directVideoSourcesByTweetId.set(id, source);
   trimOldestMapEntries(directVideoSourcesByTweetId, maxVideoAddresses);
@@ -1791,7 +1784,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     // not looked at again: the background checked all of it for the mark.
     const stills = [
       ...images.map(image => ({ address: TabCloserXMediaUtils.addressOf(image), check: () => classifyImage(image, fingerprint) })),
-      ...videos.filter(video => approvedXMediaUrl(video.poster))
+      ...videos.filter(video => TabCloserXMediaUtils.isXMediaUrl(video.poster))
         .map(video => ({ address: video.poster, check: () => classifyVideoPoster(video, fingerprint) })),
     ];
     const seen = new Set();
@@ -2147,6 +2140,10 @@ function sweepObservedRoots() {
 
 const discoveryQueue = new Set();
 let discoveryScheduled = false;
+// Passes that followed each other before the page got a turn. A few are normal.
+// Should one ever keep causing the next, the page must not stand still for it.
+const maxPassesInARow = 20;
+let passesInARow = 0;
 
 function flushDiscoveryQueue() {
   if (!discoveryScheduled) return;
@@ -2175,12 +2172,14 @@ function flushDiscoveryQueue() {
 function queueDiscovery(container) {
   if (mode === 'off' || !container?.isConnected || extensionOwnedElement(container)) return;
   discoveryQueue.add(container);
-  if (!discoveryScheduled) {
-    discoveryScheduled = true;
-    // Coalesce mutation bursts into one microtask so discovery runs BEFORE the
-    // browser paints the frame (preventing recycled-cell flashes and 4ms clamps).
-    queueMicrotask(flushDiscoveryQueue);
-  }
+  if (discoveryScheduled) return;
+  discoveryScheduled = true;
+  if (!passesInARow) setTimeout(() => { passesInARow = 0; }, 0);
+  passesInARow += 1;
+  // Coalesce mutation bursts into one microtask so discovery runs BEFORE the
+  // browser paints the frame (preventing recycled-cell flashes and 4ms clamps).
+  if (passesInARow <= maxPassesInARow) queueMicrotask(flushDiscoveryQueue);
+  else setTimeout(flushDiscoveryQueue, 100);
 }
 
 function scanKnownRootsForMetadata() {
@@ -2326,7 +2325,7 @@ function addSensitiveMetadata(metadata) {
     }
   }
   for (const [rawPoster, entry] of Object.entries(metadata?.videoSourcesByPoster || {})) {
-    if (!approvedXMediaUrl(entry?.url) || !/^https:\/\//.test(rawPoster)) continue;
+    if (!TabCloserXMediaUtils.isXMediaUrl(entry?.url) || !/^https:\/\//.test(rawPoster)) continue;
     const poster = mediaAddress(rawPoster);
     directVideoSourcesByPoster.delete(poster);
     directVideoSourcesByPoster.set(poster, entry.url);
