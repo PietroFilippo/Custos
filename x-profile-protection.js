@@ -33,7 +33,9 @@
   let titleChanged = false;
   let savedTitle = null; // { path, title } before aliasing document.title
   let config = normalize(null);
+  let refreshQueued = false;
   let refreshTimer = null;
+  let lastRefreshAt = -Infinity;
   let styleTimer = null;
   let styledOwnHandle;
 
@@ -70,7 +72,13 @@
   }
 
   function avatarSelectors(account) {
-    const list = ['[data-testid="UserAvatar-Container-' + account.handle + '" i]'];
+    // Target elements directly by attribute (no descendant selectors) so CSS
+    // matching stays O(1) while scrolling; alt="@handle" covers late-2026
+    // avatars even before/without an avatarKey.
+    const list = [
+      '[data-testid="UserAvatar-Container-' + account.handle + '" i]',
+      'img[alt="@' + account.handle + '" i][src*="/profile_images/"]',
+    ];
     if (account.avatarKey) list.push('img[src*="' + account.avatarKey + '"]');
     return list;
   }
@@ -526,8 +534,28 @@
     titleChanged = false;
   }
 
-  function schedule() {
-    if (refreshTimer == null) refreshTimer = setTimeout(refresh, 100);
+  function flushRefresh() {
+    refreshQueued = false;
+    if (refreshTimer != null) { clearTimeout(refreshTimer); refreshTimer = null; }
+    lastRefreshAt = typeof performance === 'object' ? performance.now() : Date.now();
+    refresh();
+  }
+
+  // Leading-edge microtask flush hides newly mounted names/replies before the
+  // browser paints the frame (0 ms lag), while still coalescing rapid mutation
+  // bursts to at most once per 50 ms.
+  function schedule(immediate = false) {
+    const now = typeof performance === 'object' ? performance.now() : Date.now();
+    if (immediate || now - lastRefreshAt >= 50) {
+      if (!refreshQueued) {
+        refreshQueued = true;
+        queueMicrotask(flushRefresh);
+      }
+      return;
+    }
+    if (refreshTimer == null) {
+      refreshTimer = setTimeout(flushRefresh, Math.max(16, Math.ceil(50 - (now - lastRefreshAt))));
+    }
   }
 
   function remember(account) {
@@ -572,13 +600,28 @@
     if (typeof metadata?.viewerHandle === 'string' && handlePattern.test(metadata.viewerHandle) &&
         viewerHandle !== metadata.viewerHandle.toLowerCase()) {
       viewerHandle = metadata.viewerHandle.toLowerCase();
-      if (config.images !== 'off') scheduleStyleBuild();
+      if (config.images !== 'off') buildStyle();
     }
     if (Array.isArray(metadata?.accounts) && metadata.accounts.length) {
-      for (const account of metadata.accounts) remember(account);
-      scheduleStyleBuild();
-      // A newly flagged account may already be on screen: rescan once.
-      if (updateFlaggedHandles()) schedule();
+      let hadFlaggedChange = false;
+      for (const account of metadata.accounts) {
+        const before = accounts.get(typeof account?.handle === 'string' ? account.handle.toLowerCase() : '');
+        remember(account);
+        const after = accounts.get(typeof account?.handle === 'string' ? account.handle.toLowerCase() : '');
+        if (after && flagged(after) && (!before || !flagged(before) || before.avatarKey !== after.avatarKey || before.bannerKey !== after.bannerKey)) {
+          hadFlaggedChange = true;
+        }
+      }
+      const handlesChanged = updateFlaggedHandles();
+      // Blur newly flagged accounts immediately (0 ms) instead of debouncing;
+      // only coalesce bulk unflagged account updates.
+      if (hadFlaggedChange || handlesChanged) {
+        if (styleTimer != null) { clearTimeout(styleTimer); styleTimer = null; }
+        buildStyle();
+      } else if (config.images === 'everyone') {
+        scheduleStyleBuild();
+      }
+      if (handlesChanged) schedule(true);
     }
   }
   // Server-rendered page data comes back as a reply to the coordinator

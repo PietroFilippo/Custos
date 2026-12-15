@@ -2271,7 +2271,7 @@ function flushPageScripts() {
       .then(reply => { if (reply?.metadata) applyMetadataEverywhere(reply.metadata); })
       .catch(() => {});
   }
-  if (pageScripts.size) pageScriptTimer = setTimeout(flushPageScripts, 50);
+  if (pageScripts.size) pageScriptTimer = setTimeout(flushPageScripts, 16);
 }
 
 function setPagePayloadsWanted(config, nextMode) {

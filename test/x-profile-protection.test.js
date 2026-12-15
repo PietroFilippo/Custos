@@ -366,3 +366,22 @@ test('a blurred profile picture or banner never opens in X’s viewer; a clear o
     assert.deepEqual(seen, ['pointerdown', 'mousedown', 'click'], 'a clear picture opens as usual');
   } finally { h.close(); }
 });
+
+test('newly flagged accounts blur synchronously (even without avatarKey) and alias on the next microtask', async () => {
+  const h = await start(flaggedProfile, { url: 'https://x.com/home', html: '<main id="feed"></main>' });
+  try {
+    // Dispatch metadata for a new flagged account with avatarKey: null (late-2026 fallback)
+    const lateAccount = { handle: 'quick_flag', id: '4242', flagged: true, marker: false, following: false, avatarKey: null, bannerKey: null };
+    const feed = h.document.getElementById('feed');
+    feed.innerHTML = post2026WithAvatar(700, 'quick_flag', 'Explicit Name', 'hello');
+    // Send metadata without waiting 100ms: check CSS immediately and alias after a microtask flush!
+    const styleEl = h.document.getElementById('tabcloser-profile-style');
+    h.window.TabCloserXMetadataSinks.forEach(fn => fn({ accounts: [lateAccount] }));
+    assert.match(styleEl.textContent, /img\[alt="@quick_flag" i\]\[src\*="\/profile_images\/"\]/,
+      'newly flagged account must blur synchronously by alt="@handle" even without avatarKey');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.ok(h.document.querySelector('#post-700 .tabcloser-alias'),
+      'display name must alias on the microtask before paint instead of waiting 100ms');
+  } finally { h.close(); }
+});

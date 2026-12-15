@@ -739,7 +739,7 @@ function sendXMetadataDiagnostic(tabId, event, details = {}) {
 
 // Only operations that can carry tweet/media or account payloads are worth
 // parsing; misses simply fall back to the poster classifier.
-const xTweetOperationPattern = /Timeline|Tweet|Search|Bookmark|Media|Conversation|List|Detail|Likes|Explore|User|Follow|Retweeters|Favoriters|Community|Viewer|Post|Feed|Home|Notification|Thread|Profile/i;
+const xTweetOperationPattern = /Timeline|Tweet|Search|Bookmark|Media|Conversation|List|Detail|Likes|Explore|User|Follow|Retweeters|Favoriters|Community|Viewer|Post|Feed|Home|Notification|Thread|Profile|Quote|Repl|Hover|Card|Recommend|ForYou|Latest|Topic|Trend|Highlight|Spotlight/i;
 const maxCapturedXGraphqlBytes = 8 * 1024 * 1024;
 
 // How much X data each tab delivered and how many posts Custos recognized in
