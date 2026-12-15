@@ -103,7 +103,7 @@ npm run live            # run Custos in Zen or Firefox against the real x.com, l
 npm run live -- attach  # the same signed in, in your everyday Zen while you browse X
 ```
 
-`npm run build` bundles the classifier (`classifier-runtime.js`, `classifier-worker.js`) from `classifier-entry.js` and `classifier-worker-entry.js` with esbuild, copies the classifier's model from `model/` and the TensorFlow.js WebAssembly binaries from `node_modules`, writes `sacred-art-list.js` from `assets/sacred-art/CREDITS.json`, and re-encodes the paintings at JPEG quality 82. Every other file is copied unchanged. No build step downloads anything.
+`npm run build` bundles the classifier (`classifier-runtime.js`, `classifier-worker.js`) from `classifier-entry.js` and `classifier-worker-entry.js` with esbuild, copies the classifier's model from `model/` and the TensorFlow.js WebAssembly binaries from `node_modules`, writes `sacred-art-list.js` from `assets/sacred-art/CREDITS.json`, and re-encodes the paintings at JPEG quality 82. Every other file is copied with LF line endings and otherwise unchanged. No build step downloads anything.
 
 Maintainers refresh the adult-domain snapshot with `npm run update:adult-list` (or `-- <upstream-commit-sha>` for a pinned revision), then review the metadata, run the tests, and rebuild. The update script uses the development dependency `tldts`, which is not shipped. Release steps are in the [release checklist](RELEASE_CHECKLIST.md).
 

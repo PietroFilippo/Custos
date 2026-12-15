@@ -81,23 +81,25 @@ AMO search only matches a listing in the language it is written in, so the listi
 
 ### English
 
-> X changed its website in late 2026, and Custos stopped protecting it. This version works with the new X.
+> X changed its website in late 2026, and Custos stopped protecting it. This version works with the new X. After the update, reload X tabs that are open.
 >
 > - A new on-device classifier also recognizes drawn and 3D-rendered adult media, which the old one could not see, and hides far fewer harmless videos. In return, drawings that are suggestive but not explicit are hidden more often; Lenient hides fewer of them.
 > - Media is checked sooner after you open X, and checking videos downloads much less.
 > - Several ways a video could show without a full check are closed, and a harmless video goes on playing once its check is done.
-> - Locks and site blocks hold up better when the system clock is changed.
+> - Locks hold when the computer's clock is changed, also after a restart. Time the computer is asleep no longer counts against a site's limit.
+> - You can hide a photo or video on the new X by right-click; on a video, hold Shift.
 >
 > Your settings, locks, hides, and marks are kept. If you marked a video “Not sensitive” whose cover picture was chosen by its author, Custos may hide it again; you can mark it once more.
 
 ### Portuguese (pt-BR)
 
-> O X mudou seu site no fim de 2026, e o Custos deixou de protegê-lo. Esta versão funciona com o novo X.
+> O X mudou seu site no fim de 2026, e o Custos deixou de protegê-lo. Esta versão funciona com o novo X. Depois da atualização, recarregue as abas do X que estiverem abertas.
 >
 > - Um novo classificador no dispositivo também reconhece mídia adulta desenhada ou feita em 3D, que o antigo não via, e esconde bem menos vídeos inofensivos. Em troca, desenhos sugestivos mas não explícitos são escondidos com mais frequência; a sensibilidade Lenient esconde menos deles.
 > - A mídia é verificada mais cedo depois de abrir o X, e verificar vídeos baixa bem menos dados.
 > - Foram fechados vários casos em que um vídeo podia aparecer sem uma verificação completa, e um vídeo inofensivo continua tocando quando a verificação termina.
-> - As travas e os bloqueios de sites resistem melhor a mudanças no relógio do sistema.
+> - As travas se mantêm quando o relógio do computador é mudado, mesmo depois de reiniciar. O tempo em que o computador fica suspenso não conta mais no limite de um site.
+> - Você pode esconder uma foto ou um vídeo no novo X com o botão direito; em um vídeo, segure Shift.
 >
 > Suas configurações, travas, itens escondidos e marcações são mantidos. Se você marcou como “não sensível” um vídeo cuja capa foi escolhida pelo autor, o Custos pode escondê-lo de novo; basta marcá-lo outra vez.
 
