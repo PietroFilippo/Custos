@@ -13,6 +13,8 @@ const sensitiveTweetIds = new Set();
 // Remounted media (Media tab grid, re-rendered detail view) is protected from
 // this set without checking the video again. Safe verdicts are never stored.
 const visuallyProtectedTweetIds = new Set();
+// Posts whose “Not sensitive” marks changed, and when, as an operation ID.
+const marksChangedIn = new Map();
 const directVideoSourcesByTweetId = new Map();
 // Per-video sources keyed by the normalized poster the page also renders.
 const directVideoSourcesByPoster = new Map();
@@ -1655,10 +1657,9 @@ function spreadToSiblings(root, tweetId) {
 
 // When the media that hid its post is released (for example by a "Not
 // sensitive" mark), the media hidden only because of it is checked again.
-function dropGroupTrigger(root) {
-  const tweetId = statusIdFor(root);
+function dropGroupTrigger(tweetId, key) {
   const triggers = groupTriggersByTweetId.get(tweetId);
-  if (!triggers?.delete(groupKeyFor(root))) return;
+  if (!triggers?.delete(key)) return;
   if (!triggers.size) groupTriggersByTweetId.delete(tweetId);
   document.querySelectorAll('[data-tabcloser-media-reason="group"]').forEach(other => {
     if (statusIdFor(other) !== tweetId || groupProtects(other)) return;
@@ -1689,7 +1690,7 @@ function releaseSafe(root, reason, remember, fullVideoVerified = false) {
     return;
   }
   if (remember) rememberVerifiedSafeMedia(root, fullVideoVerified);
-  dropGroupTrigger(root);
+  dropGroupTrigger(statusIdFor(root), groupKeyFor(root));
   setRootState(root, 'safe', reason);
 }
 
@@ -1715,7 +1716,7 @@ function settleHeldRoots() {
     }
     record.status = 'safe';
     if (record.release?.remember) rememberVerifiedSafeMedia(root, record.release.fullVideoVerified === true);
-    dropGroupTrigger(root);
+    dropGroupTrigger(statusIdFor(root), groupKeyFor(root));
     setRootState(root, 'safe', record.release?.reason || 'visual');
   }
   if (!heldRoots.size && heldTimer != null) {
@@ -2018,22 +2019,32 @@ function isNearViewport(rect) {
   return rect.bottom >= -150 && rect.top <= (globalThis.innerHeight || 900) + 150;
 }
 
+// X shows a post's photos as a carousel that clips all but the first, so they
+// never intersect until swiped to, and each would show the pending blur first.
+// The post's other media is checked along with the one in view. One that comes
+// later, or has to be looked at again, finds that one gone ahead and follows.
 const intersectionObserver = new IntersectionObserver(entries => {
-  for (const entry of entries) {
-    if (!entry.isIntersecting || mode !== 'full') continue;
-    const priority = isNearViewport(entry.boundingClientRect);
-    // X shows a post's photos as a carousel that clips all but the first, so
-    // they never intersect until swiped to, and each would show the pending
-    // blur first. The post's other media is checked along with the one in view.
-    const waiting = layerSiblings(entry.target).filter(sibling => observedRoots.has(sibling));
-    for (const root of [entry.target, ...waiting]) {
+  if (mode !== 'full') return;
+  for (const { target, isIntersecting, boundingClientRect } of entries) {
+    const due = isIntersecting ? [target, ...layerSiblings(target).filter(sibling => observedRoots.has(sibling))]
+      : postWentAhead(target) ? [target] : [];
+    for (const root of due) {
       intersectionObserver.unobserve(root);
       observedRoots.delete(root);
       const record = rootRecords.get(root);
-      if (record?.status === 'pending') queueRootClassification(root, record, priority);
+      if (record?.status === 'pending') queueRootClassification(root, record, isNearViewport(boundingClientRect));
     }
   }
 }, { rootMargin: '900px 0px' });
+
+function postWentAhead(root) {
+  const article = root.closest('article');
+  if (!article) return false;
+  const layer = tweetLayerFor(root, article);
+  const tweetId = statusIdFor(root);
+  return [...article.querySelectorAll('[data-tabcloser-media-state]')].some(other => other !== root &&
+    rootRecords.has(other) && !observedRoots.has(other) && tweetLayerFor(other, article) === layer && statusIdFor(other) === tweetId);
+}
 
 function watchUntilNear(root) {
   intersectionObserver.observe(root);
@@ -2059,6 +2070,9 @@ function discoverRoot(root) {
   // What is known of the media this root held before is void, also for when
   // that media comes back to it.
   if (rootRecords.get(root)?.fingerprint !== fingerprint) rootRecords.delete(root);
+  // So is what was found before the marks in its post changed.
+  const known = rootRecords.get(root);
+  if (known && marksChangedIn.get(statusIdFor(root)) > (known.marksSeen ?? known.token)) known.status = 'stale';
   if (metadataProtects(root)) {
     protectGroup(root, 'metadata');
     return;
@@ -2573,19 +2587,27 @@ window.addEventListener('load', () => setTimeout(() => {
 
 // When a mark takes effect or is removed, its media is checked again. A video
 // mark also lifts the verdict that video gave its whole post, so every media
-// item of the post is checked again on its own.
-function recheckForMark(root) {
-  const tweetId = statusIdFor(root);
-  const video = isVideoRoot(root);
-  if (video && tweetId) {
-    visuallyProtectedTweetIds.delete(tweetId);
-    videoDecisionsByTweetId.delete(tweetId);
+// item of the post is checked again on its own. A post that is not on the page
+// now may come back to it, and then goes by the marks as well.
+function marksChanged(changes) { // media key → { active, video }
+  const now = ++operationId;
+  const videoPosts = new Set();
+  for (const [key, { active, video }] of changes) {
+    const tweetId = key.slice(0, key.indexOf('|'));
+    marksChangedIn.set(tweetId, now);
+    if (video) {
+      videoPosts.add(tweetId);
+      visuallyProtectedTweetIds.delete(tweetId);
+      videoDecisionsByTweetId.delete(tweetId);
+    }
+    if (active) dropGroupTrigger(tweetId, key);
   }
-  const roots = video && tweetId
-    ? [...document.querySelectorAll('[data-tabcloser-media-state]')].filter(other => statusIdFor(other) === tweetId)
-    : [root];
-  for (const other of roots) {
-    if (!globalThis.TabCloserXInteractions?.manuallyHidden(other)) recheckRoot(other);
+  for (const root of document.querySelectorAll('[data-tabcloser-media-state]')) {
+    const tweetId = statusIdFor(root);
+    if (marksChangedIn.get(tweetId) !== now || globalThis.TabCloserXInteractions?.manuallyHidden(root)) continue;
+    const record = rootRecords.get(root);
+    if (videoPosts.has(tweetId) || changes.has(stableMediaVerificationKey(root))) recheckRoot(root);
+    else if (record) record.marksSeen = now;
   }
 }
 
@@ -2593,7 +2615,7 @@ globalThis.TabCloserXCoordinator = {
   decisionFor: root => rootDecisions.get(root),
   invalidate(root) { const record = rootRecords.get(root); if (record) record.status = 'stale'; },
   isVideoRoot,
-  recheckForMark,
+  marksChanged,
 };
 
 browser.storage.local.get('xProtection')

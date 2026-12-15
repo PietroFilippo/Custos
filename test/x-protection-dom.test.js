@@ -37,10 +37,13 @@ const heldWaits = window => {
     return id;
   };
   window.clearTimeout = id => { if (!waits.delete(id)) clearTimeout.call(window, id); };
-  return async () => {
+  return async ({ oneByOne = false } = {}) => {
     const due = [...waits.values()];
     waits.clear();
-    for (const work of due) work();
+    for (const work of due) {
+      work();
+      if (oneByOne) await flush(window, 4);
+    }
     await flush(window, 24);
   };
 };
@@ -3001,6 +3004,132 @@ test('photos a carousel clips are checked also when X rebuilds their post before
       h.window.document.querySelector('main').innerHTML = post;
       await flush(h.window, 16);
       assert.deepEqual(states(), ['safe', 'safe', 'safe'], 'group ' + groupMedia);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+// A carousel that shows one medium and clips the others. As in a browser,
+// everything observed is reported once at first, on screen or not.
+const carouselShowing = name => window => {
+  window.IntersectionObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) {
+      const isIntersecting = [...target.querySelectorAll('img, video')].some(element =>
+        (element.getAttribute('poster') || element.getAttribute('src')) === stillAddress(name));
+      window.setTimeout(() => this.callback([{ isIntersecting, target, boundingClientRect: target.getBoundingClientRect() }]), 0);
+    }
+    unobserve() {}
+    disconnect() {}
+  };
+};
+const harmless = { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
+const harmlessClip = { verdict: 'safe', reason: 'visual', adultScore: 0.01, samplesChecked: 3, frames: [1, 2, 3].map(t => ({ t, full: 0.01, crop: null })) };
+const clipNamed = (tweetId, name) => ({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+  videoSourcesByPoster: { [stillAddress(name)]: { url: 'https://video.twimg.com/amplify_video/' + name + '/a.mp4', tweetId } } } });
+
+test('media a carousel clips is looked at again although the rest of its post has been checked', async () => {
+  for (const groupMedia of [false, true]) {
+    const config = { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, groupMedia, replaceText: true };
+    const states = (h, names) => names.map(name => bareState(h, name).split(',').every(state => state === 'safe') ? 'safe' : bareState(h, name));
+    { // Every check fails once, and the next tries come one after the other.
+      let failing = true, endWaits;
+      const names = ['GardenA', 'GardenB', 'GardenC'];
+      const h = await startCoordinator('<main>' + barePost('341', ...names) + '</main>', {
+        url: 'https://x.com/home', config, classify: () => (failing ? { verdict: 'protect', reason: 'error' } : harmless),
+        prepare(window) { carouselShowing('GardenA')(window); endWaits = heldWaits(window); },
+      });
+      try {
+        await flush(h.window, 16);
+        assert.deepEqual(states(h, names), ['protected', 'protected', 'protected']);
+        failing = false;
+        await endWaits({ oneByOne: true });
+        assert.deepEqual(states(h, names), ['safe', 'safe', 'safe'], 'after failed checks, group ' + groupMedia);
+      } finally { h.dom.window.close(); }
+    }
+    { // X tells only later that a clipped picture stands for a video, whose frames clear its thumbnail.
+      const h = await startCoordinator('<main>' + barePost('342', 'GardenA', '77') + '</main>', {
+        url: 'https://x.com/home', config, prepare(window) { carouselShowing('GardenA')(window); },
+        classify: message => (/77/.test(message.url || '') ? { ...borderlineVerdict } : harmless),
+        classifyVideo: () => harmlessClip,
+      });
+      try {
+        await flush(h.window, 16);
+        assert.match(bareState(h, '77'), /protected/, 'its thumbnail alone is suspicious');
+        await h.sendContentMessage(clipNamed('342', '77'));
+        await flush(h.window, 24);
+        assert.deepEqual(states(h, ['GardenA', '77']), ['safe', 'safe'], 'after late data, group ' + groupMedia);
+        assert.equal(h.window.document.querySelector('[data-tabcloser-hidden-text], [data-tabcloser-quoted="yes"]'), null, 'and the text is back');
+      } finally { h.dom.window.close(); }
+    }
+    { // X puts the player into the clipped slide while the first checks run.
+      let answer;
+      const answered = new Promise(resolve => { answer = resolve; });
+      const h = await startCoordinator('<main>' + barePost('343', 'GardenA', '78').replace(/<video[^>]*><\/video>/, '') + '</main>', {
+        url: 'https://x.com/home', config, prepare: carouselShowing('GardenA'),
+        classify: () => answered.then(() => harmless), classifyVideo: () => harmlessClip,
+      });
+      try {
+        await h.sendContentMessage(clipNamed('343', '78'));
+        h.window.document.querySelector('.player').insertAdjacentHTML('afterbegin', '<video poster="' + stillAddress('78') + '"></video>');
+        await flush(h.window, 4);
+        answer();
+        await flush(h.window, 24);
+        assert.deepEqual(states(h, ['GardenA', '78']), ['safe', 'safe'], 'after a late player, group ' + groupMedia);
+      } finally { h.dom.window.close(); }
+    }
+  }
+});
+
+test('media a carousel clips waits while nothing of its post has come near the screen', async () => {
+  const h = await startCoordinator('<main>' + barePost('344', 'GardenA', 'GardenB') + '</main>', { ...bareOptions, prepare: carouselShowing('elsewhere') });
+  try {
+    await flush(h.window, 16);
+    assert.deepEqual([bareState(h, 'GardenA'), bareState(h, 'GardenB')], ['pending', 'pending']);
+    assert.equal(h.classificationMessages.length, 0);
+  } finally { h.dom.window.close(); }
+});
+
+// “Not sensitive” marks take effect a day after they are made. The post is
+// then rarely on the page, but the page may be the same.
+test('a mark counts wherever its post is when it takes effect or is removed', async () => {
+  const controls = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 5, safeMarksLeft: 5 };
+  const mark = (post, name) => ({ key: post + '|' + mediaUtils.addressOf({ src: stillAddress(name) }), video: /^\d/.test(name), active: true, activeAt: 1 });
+  const cases = [
+    { label: 'two flagged photos of a post hidden as a whole, both marked', names: ['FlagA', 'FlagB', 'GardenC'], groupMedia: true, marked: ['FlagA', 'FlagB'], after: ['safe', 'safe', 'safe'] },
+    { label: 'one of the two marked', names: ['FlagA', 'FlagB', 'GardenC'], groupMedia: true, marked: ['FlagA'], after: ['protected', 'protected', 'protected'] },
+    { label: 'a video that hid its post, marked', names: ['79', 'GardenB'], marked: ['79'], after: ['safe', 'safe'] },
+    { label: 'one flagged photo', names: ['FlagA', 'GardenB'], marked: ['FlagA'], after: ['safe', 'safe'] },
+  ];
+  for (const { label, names, groupMedia = false, marked, after } of cases) for (const where of ['on the page', 'away, built anew', 'away, put back']) {
+    const post = barePost('351', ...names);
+    const h = await startCoordinator('<main>' + post + '</main>', {
+      url: 'https://x.com/home', interactions: true, prepare: withCommon, controlMessage: () => controls,
+      config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, groupMedia },
+      classify: message => (/Flag|79/.test(message.url || '') ? { ...borderlineVerdict, adultScore: 0.7 } : harmless),
+      classifyVideo: () => ({ ...harmlessClip, verdict: 'protect', adultScore: 0.8 }),
+    });
+    try {
+      const main = h.window.document.querySelector('main');
+      const states = () => names.map(name => (bareState(h, name).split(',').every(state => state === 'safe') ? 'safe' : 'protected'));
+      const send = async safeMarks => {
+        const element = main.firstElementChild;
+        if (where !== 'on the page') { element.remove(); await flush(h.window, 4); }
+        for (let count = 1; count <= Math.max(1, safeMarks.length); count += 1) { // one takes effect after the other
+          await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: safeMarks.slice(0, count) } });
+          await flush(h.window, 12);
+        }
+        if (where === 'away, built anew') main.innerHTML = post;
+        if (where === 'away, put back') main.append(element);
+        await flush(h.window, 24);
+      };
+      await h.sendContentMessage(clipNamed('351', '79'));
+      await flush(h.window, 24);
+      const before = states();
+      assert.ok(before.includes('protected'), label);
+      await send(marked.map(name => mark('351', name)));
+      assert.deepEqual(states(), after, label + ', ' + where);
+      await send([]);
+      assert.deepEqual(states(), before, label + ', ' + where + ', and removed again');
     } finally { h.dom.window.close(); }
   }
 });

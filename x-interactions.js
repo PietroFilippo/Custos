@@ -469,16 +469,13 @@
     refresh();
     refreshMarked(previousActive);
   }
-  // Re-check media whose mark just took effect or was removed. The cover
-  // stays up, as a pending check, until the new verdict arrives.
+  // Marks that just took effect or were removed. The cover stays up, as a
+  // pending check, until the new verdict arrives.
   function refreshMarked(previousActive) {
-    const changed = new Set([...safeActive.keys()].filter(key => !previousActive.has(key)));
-    for (const key of previousActive.keys()) if (!safeActive.has(key)) changed.add(key);
-    if (!changed.size) return;
-    document.querySelectorAll('[data-tabcloser-media-state]').forEach(root => {
-      if (!changed.has(stableMediaVerificationKey(root)) || manuallyHidden(root)) return;
-      TabCloserXCoordinator.recheckForMark(root);
-    });
+    const changes = new Map();
+    for (const [key, mark] of safeActive) if (!previousActive.has(key)) changes.set(key, { active: true, video: mark.video === true });
+    for (const [key, mark] of previousActive) if (!safeActive.has(key)) changes.set(key, { active: false, video: mark.video === true });
+    if (changes.size) TabCloserXCoordinator.marksChanged(changes);
   }
   document.addEventListener('contextmenu', event => {
     // Opening a context menu during a keyboard hold must end the reveal so the
