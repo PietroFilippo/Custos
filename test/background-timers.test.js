@@ -709,6 +709,69 @@ test('a clock moved forward before a restart does not refill the reveal allowanc
   assert.equal(next.safeMarksLeft, 2);
 });
 
+test('a clock set back does not offer the allowances of past days', async () => {
+  const real = Date.UTC(2026, 11, 15, 12);
+  const sender = { tab: { id: 1, url: 'https://x.com/home' } };
+  // Last used two weeks ago; the time is known from before a restart, or from websites.
+  for (const answered of [false, true]) {
+    const h = await start({ xProtection: { labeled: { enabled: true }, revealDailySec: 10, revealPerPostSec: 5 }, xUserControls: { ledger: { day: '2026-12-01', usedMs: 10000, posts: {}, marks: 0 } }, serverClock: { server: real, wall: real }, startNow: real });
+    if (answered) website(h, 'https://x.com/', real);
+    let shown = 0;
+    h.jumpClock(-11 * 86400);
+    for (let day = 0; day <= 11; day += 1) {
+      for (const postId of ['1', '2', '3']) {
+        const reveal = await h.send({ type: 'xControlRevealStart', postId }, sender);
+        if (!reveal.ok) continue;
+        shown += reveal.durationMs;
+        h.advance(reveal.durationMs / 1000);
+        await h.send({ type: 'xControlRevealEnd', token: reveal.token, postId }, sender);
+      }
+      h.jumpClock(86400);
+    }
+    assert.equal(shown, 10000, answered ? 'websites have given the time' : 'before any website has answered');
+  }
+});
+
+test('a mark made while the clock is ahead does not refill the reveal allowance', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const sender = { tab: { id: 1, url: 'https://x.com/home' } };
+  const mark = (h, id) => h.send({ type: 'xControlMarkSafe', key: '123|https://pbs.twimg.com/media/' + id, url: 'https://pbs.twimg.com/media/' + id + '?format=jpg&name=small' }, sender);
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true }, revealDailySec: 10, safeMarksPerDay: 2 },
+    xUserControls: { ledger: { day: '2026-12-15', usedMs: 10000, posts: {}, marks: 0 } }, serverClock: { server: last, wall: last }, startNow: last + 3 * DAY, classify: () => scored(0.6) });
+  const first = await mark(h, 'a');
+  assert.equal(first.ok, true);
+  assert.ok(first.activeAt >= last + 4 * DAY, 'it waits a day from the time the clock shows');
+  assert.equal((await h.send({ type: 'xControlRevealStart', postId: '456' }, sender)).ok, false, 'the day’s allowance stays used up');
+  assert.equal((await mark(h, 'b')).ok, true);
+  h.jumpClock(3 * 86400);
+  assert.match((await mark(h, 'c')).error, /left today/, 'nor do more marks come with a later date');
+});
+
+test('one website with a slow clock is put right by the next one', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const real = last + 5 * 3600000;
+  const off = async h => Math.round(((await h.state()).trustedNow - real) / 60000);
+  for (const slow of [10 * 60000, 4 * 3600000]) {
+    const h = await start({ serverClock: { server: last, wall: last }, startNow: real });
+    website(h, 'https://intranet.example/', real - slow);
+    assert.ok(await off(h) < -5, 'taken at its word: that can only make locks last longer');
+    website(h, 'https://news.example/', real);
+    assert.equal(await off(h), 0, 'the next one agrees with the computer’s clock');
+    // The same when this page has started anew in between.
+    const before = await start({ serverClock: { server: last, wall: last }, startNow: real });
+    website(before, 'https://intranet.example/', real - slow);
+    const after = await start({ serverClock: before.saved().serverClock, startNow: real });
+    website(after, 'https://news.example/', real);
+    assert.equal(await off(after), 0, 'after a restart');
+  }
+  // With the clock moved ahead it is the other way round: two websites agree, and the clock is out.
+  const ahead = await start({ ...lockedProfile(last + 7 * DAY), serverClock: { server: last, wall: last }, startNow: last + 30 * DAY });
+  website(ahead, 'https://news.example/', last + 60000);
+  website(ahead, 'https://mail.example/', last + 60000);
+  website(ahead, 'https://rogue.example/', last + 30 * DAY);
+  assert.deepEqual(await refusals(ahead), Object.keys(loosenings));
+});
+
 test('one website alone cannot move the clock back behind what is already known, or ahead', async () => {
   const last = Date.UTC(2026, 11, 15, 12);
   const until = last + 7 * DAY;

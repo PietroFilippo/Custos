@@ -78,9 +78,13 @@
   }
   function rollDay(state, now) {
     const day = dayAt(now);
-    // Moving the clock backwards cannot refill the allowance.
-    if (day > state.ledger.day && !(state.ledger.lease?.deadline > now)) {
+    if (state.ledger.lease?.deadline > now) return;
+    if (day > state.ledger.day) {
       state.ledger = { day, usedMs: 0, posts: {}, marks: 0, lease: null };
+    } else if (Date.parse(state.ledger.day) - Date.parse(day) > 2 * 24 * 60 * 60 * 1000) {
+      // Further ahead than any time zone can take it: that day came from a wrong
+      // date. Nothing would refill before it comes. Going back refills nothing.
+      state.ledger.day = day;
     }
   }
   function remaining(state, limitSec, postId, now, postLimitMs = POST_LIMIT_MS) {
@@ -122,12 +126,13 @@
   }
   // Removing a mark never refunds the day's count, so marking and unmarking
   // cannot be used to restart anything.
-  function markSafe(state, { key, video, perDay, now }) {
+  // `today` decides whose day's count it takes from; `now`, when it takes effect.
+  function markSafe(state, { key, video, perDay, now, today = now }) {
     if (!validMedia(key)) return { ok: false, error: 'This image has no stable identity.' };
     if (safeMarksPerDay(perDay) <= 0) return { ok: false, error: '“Not sensitive” marks are off. Set a daily number in Custos settings.' };
     const marked = state.safe[key];
     if (marked && (marked.video || !video)) return { ok: false, error: 'This image is already marked.' };
-    if (marksLeft(state, perDay, now) <= 0) return { ok: false, error: 'No “Not sensitive” marks left today.' };
+    if (marksLeft(state, perDay, today) <= 0) return { ok: false, error: 'No “Not sensitive” marks left today.' };
     if (!marked && Object.keys(state.safe).length >= MAX_SAFE_MARKS) return { ok: false, error: 'The list of marks is full. Remove some in Custos settings.' };
     const mark = { at: now, activeAt: now + SAFE_MARK_DELAY_MS, video: framesChecked(key, video) };
     state.safe[key] = mark;

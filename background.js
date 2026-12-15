@@ -115,7 +115,7 @@ async function loadState() {
   // fresh response arrives.
   const savedClock = data.serverClock;
   if (!serverClock && Number.isFinite(savedClock?.server) && Number.isFinite(savedClock?.wall)) {
-    serverClock = { server: savedClock.server, wall: savedClock.wall, mono: null };
+    serverClock = { server: savedClock.server, wall: savedClock.wall, mono: null, doubt: savedClock.doubt > 0 ? savedClock.doubt : 0 };
   }
   xUserControls = TabCloserXUserControls.normalize(data.xUserControls);
   state.rules = sanitizeStoredRules(data.rules);
@@ -219,7 +219,7 @@ async function persist() {
     adultSites: state.adultSites,
   };
   if (serverClock) {
-    payload.serverClock = { server: serverClock.server, wall: serverClock.wall };
+    payload.serverClock = { server: serverClock.server, wall: serverClock.wall, doubt: serverClock.doubt };
   }
   await browser.storage.local.set(payload);
 }
@@ -231,7 +231,9 @@ async function persist() {
 const MIN_REAL_SERVER_EPOCH = Date.UTC(2025, 0, 1);
 const SLOW_CLOCK_MS = 24 * 60 * 60 * 1000;
 // `mono` is null from a start of this page until a website has given the time.
-let serverClock = null; // { server, wall, mono }
+// `doubt` is set while one website alone (`host`) says that the system clock is
+// ahead: by how much.
+let serverClock = null; // { server, wall, mono, doubt, host }
 let pendingClockJump = null; // { server, host, mono }
 const monotonic = () => (typeof performance === 'object' ? performance.now() : null);
 
@@ -255,14 +257,21 @@ function trustedNow() {
   return Math.min(Math.max(now, Math.min(estimate, now + SLOW_CLOCK_MS)), estimate + 60000);
 }
 
-// What locks, daily allowances and "Not sensitive" marks go by. After a start
-// of this page only the system clock tells how long it was away, and that may
-// have been moved. Until a website gives the time again, they stay as they were
-// at the last time known. Cooldowns go by trustedNow(): they are short, and the
-// blocked site itself gives the time.
+// What locks and "Not sensitive" marks go by. After a start of this page only
+// the system clock tells how long it was away, and that may have been moved.
+// Until a website gives the time again, they stay as they were at the last time
+// known. Cooldowns go by trustedNow(): they are short, and the blocked site
+// itself gives the time.
 function lockNow() {
   const now = trustedNow();
   return serverClock && serverClock.mono == null ? Math.min(now, serverClock.server) : now;
+}
+
+// The day that the daily allowances count for. The system clock has no say in
+// it: set back, it would offer those of past days, and set ahead, tomorrow's.
+function dayNow() {
+  if (!serverClock) return Date.now();
+  return serverClock.mono == null ? serverClock.server : serverClockEstimate();
 }
 
 // Anchor newly created deadlines (locks, cooldowns, marks, reveal holds) at or
@@ -275,13 +284,13 @@ function trustedDeadlineNow() {
   return Math.max(trustedNow(), serverClock.mono == null ? serverClock.server : serverClockEstimate());
 }
 
-let savedServerClock = { mono: -Infinity, ahead: 0 }; // when it was saved, and how far ahead the system clock was
+let savedServerClock = { mono: -Infinity, ahead: 0, doubt: 0 }; // when it was saved, and how far ahead the system clock was
 function recordServerTime(details) {
   if (details.fromCache) return;
   const header = name => details.responseHeaders?.find(item => item.name.toLowerCase() === name)?.value;
   const monoNow = monotonic();
   const wallNow = Date.now();
-  if (serverClock?.mono != null && monoNow != null) {
+  if (serverClock?.mono != null && monoNow != null && !serverClock.doubt) {
     const monoElapsed = monoNow - serverClock.mono;
     const wallElapsed = wallNow - serverClock.wall;
     const wakeOrJump = Math.abs(wallElapsed - monoElapsed) > 60000;
@@ -297,10 +306,21 @@ function recordServerTime(details) {
   try { host = new URL(details.url).hostname.toLowerCase(); } catch {}
   const expected = serverClockEstimate() ?? wallNow;
   const unconfirmed = serverClock != null && serverClock.mono == null;
-  // After a start one host is enough for a time between the last one known and
-  // the system clock's: taking it can only make locks last longer.
-  const between = unconfirmed && server < expected && server >= serverClock.server - 120000;
-  if (Math.abs(server - expected) > 120000 && !between) {
+  const near = time => Math.abs(server - time) <= 120000;
+  let doubt = 0;
+  if (near(expected)) {
+    // A second host that says the same settles it.
+    if (serverClock?.doubt && (serverClock.host ?? host) === host) doubt = expected + serverClock.doubt - server;
+    pendingClockJump = null;
+  } else if (serverClock?.doubt && near(expected + serverClock.doubt)) {
+    // The system clock was right, and the host that said otherwise was slow.
+    pendingClockJump = null;
+  } else if (unconfirmed && server < expected && server >= serverClock.server - 120000) {
+    // After a start one host is enough for a time between the last one known and
+    // the system clock's: taking it can only make locks last longer.
+    doubt = expected + serverClock.doubt - server;
+    pendingClockJump = null;
+  } else {
     // Require a second distinct host to corroborate large forward or backward
     // jumps (protects against a single rogue server while recovering after OS sleep).
     if (pendingClockJump && host && pendingClockJump.host && host !== pendingClockJump.host) {
@@ -317,17 +337,15 @@ function recordServerTime(details) {
       pendingClockJump = { server, host, mono: monoNow };
       return;
     }
-  } else {
-    pendingClockJump = null;
   }
 
   const heldAt = unconfirmed ? lockNow() : null;
-  serverClock = { server, wall: wallNow, mono: monoNow };
+  serverClock = { server, wall: wallNow, mono: monoNow, doubt, host };
   if (heldAt != null) releaseDueMarks(heldAt);
   const ahead = wallNow - server;
-  if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000) {
-    savedServerClock = { mono: monoNow ?? 0, ahead };
-    browser.storage.local.set({ serverClock: { server, wall: wallNow } }).catch(() => {});
+  if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000 || !doubt !== !savedServerClock.doubt) {
+    savedServerClock = { mono: monoNow ?? 0, ahead, doubt };
+    browser.storage.local.set({ serverClock: { server, wall: wallNow, doubt } }).catch(() => {});
   }
 }
 browser.webRequest.onHeadersReceived?.addListener(recordServerTime,
@@ -1418,16 +1436,15 @@ function xAllowanceLocked() {
 }
 
 function xControlSnapshot(postId) {
-  const now = lockNow();
-  const remaining = TabCloserXUserControls.remaining(xUserControls, state.xProtection.revealDailySec, postId, now,
+  const remaining = TabCloserXUserControls.remaining(xUserControls, state.xProtection.revealDailySec, postId, dayNow(),
     state.xProtection.revealPerPostSec * 1000);
   return {
     posts: Object.keys(xUserControls.posts), texts: Object.keys(xUserControls.texts), media: Object.keys(xUserControls.media),
     revealDailySec: state.xProtection.revealDailySec, revealPerPostSec: state.xProtection.revealPerPostSec,
     locked: xControlsLocked(), ...remaining,
-    safeMarks: TabCloserXUserControls.safeMarkList(xUserControls, now),
+    safeMarks: TabCloserXUserControls.safeMarkList(xUserControls, lockNow()),
     safeMarksPerDay: state.xProtection.safeMarksPerDay,
-    safeMarksLeft: TabCloserXUserControls.marksLeft(xUserControls, state.xProtection.safeMarksPerDay, now),
+    safeMarksLeft: TabCloserXUserControls.marksLeft(xUserControls, state.xProtection.safeMarksPerDay, dayNow()),
     allowanceLocked: xAllowanceLocked(),
     allowanceLockUntil: Math.max(0, ...[state.xProtection.labeled.lockUntil, state.xProtection.model.lockUntil, state.xProtection.revealLockUntil]
       .filter(isLockActive)) || null,
@@ -1608,7 +1625,7 @@ async function handleXControlMessage(msg, sender, verified = null) {
     // never from the message.
     if (!fromX || verified?.ok !== true) return { ok: false, error: 'Mark media on X.' };
     const result = TabCloserXUserControls.markSafe(xUserControls, {
-      key: msg.key, video: verified.video === true, perDay: state.xProtection.safeMarksPerDay, now: trustedDeadlineNow(),
+      key: msg.key, video: verified.video === true, perDay: state.xProtection.safeMarksPerDay, now: trustedDeadlineNow(), today: dayNow(),
     });
     if (!result.ok) return { ...xControlSnapshot(), ...result };
     await browser.storage.local.set({ xUserControls });
@@ -1637,7 +1654,7 @@ async function handleXControlMessage(msg, sender, verified = null) {
     }
     const result = TabCloserXUserControls.begin(xUserControls, {
       postId: msg.postId, tabId: sender.tab.id, limitSec: state.xProtection.revealDailySec,
-      postLimitMs: state.xProtection.revealPerPostSec * 1000, now: lockNow(), token: uuid(),
+      postLimitMs: state.xProtection.revealPerPostSec * 1000, now: dayNow(), token: uuid(),
     });
     if (result.ok) {
       await browser.storage.local.set({ xUserControls });

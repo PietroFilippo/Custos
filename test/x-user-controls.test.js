@@ -59,6 +59,17 @@ test('local midnight replenishes once and moving the date backwards does not', (
   assert.equal(controls.remaining(state, 30, '123', today).postMs, 0);
 });
 
+test('a day far ahead, from a wrong date, is put right without a refill', () => {
+  const ledger = day => ({ ledger: { day, usedMs: 30000, posts: { 123: 3000 }, marks: 1 } });
+  const state = controls.normalize(ledger('2031-01-01'));
+  assert.equal(controls.remaining(state, 30, '123', today).dailyMs, 0);
+  assert.equal(controls.marksLeft(state, 2, today), 1);
+  assert.equal(controls.remaining(state, 30, '123', today + 86400000).dailyMs, 30000, 'the next day refills it');
+  // A time zone shifts the date by two days at most. Changing it back and forth refills nothing.
+  const travelled = controls.normalize(ledger('2026-09-24'));
+  for (const now of [today, today + 86400000, today, today + 86400000]) assert.equal(controls.remaining(travelled, 30, '123', now).dailyMs, 0);
+});
+
 test('a hold across midnight cannot clear its reservation until it ends', () => {
   const state = controls.normalize();
   const midnight = new Date(2026, 8, 23).getTime();
