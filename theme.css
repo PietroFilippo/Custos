@@ -137,7 +137,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.95em; }
   border: 1px solid var(--control-border); border-radius: var(--radius-s);
   padding: 6px 8px; min-width: 0;
 }
-.input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-ring); }
+.input:focus { border-color: var(--accent); outline: 2px solid transparent; box-shadow: 0 0 0 2px var(--accent-ring); }
 .input:disabled { opacity: 0.5; }
 .input-num { width: 64px; font-family: ui-monospace, Consolas, monospace; text-align: right; }
 .input[type="datetime-local"] { color-scheme: dark; }

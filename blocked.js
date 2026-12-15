@@ -1,7 +1,9 @@
 const params = new URLSearchParams(location.search);
 const domain = params.get('domain') || '';
-const until = parseInt(params.get('until') || '0', 10);
+const parsedUntil = Number.parseInt(params.get('until') || '', 10);
+let until = Number.isFinite(parsedUntil) ? parsedUntil : 0;
 const adult = params.get('reason') === 'adult';
+const unavailable = params.get('unavailable') === '1';
 
 const $ = id => document.getElementById(id);
 $('domain').textContent = domain;
@@ -27,28 +29,59 @@ function show(id, text, className) {
   if (className != null) node.className = className;
 }
 
-async function state() {
-  return browser.runtime.sendMessage({ type: 'getState' }).catch(() => null);
+let clockOffsetMs = 0;
+const trustedNowMs = () => Date.now() + clockOffsetMs;
+
+async function fetchState() {
+  const s = await browser.runtime.sendMessage({ type: 'getState', includeControls: false }).catch(() => null);
+  if (s && Number.isFinite(s.trustedNow)) clockOffsetMs = s.trustedNow - Date.now();
+  return s;
 }
 
 async function renderAdultBlock() {
-  const config = (await state())?.adultSites || {};
+  const s = await fetchState();
+  const config = s?.adultSites || {};
+  const now = trustedNowMs();
+  const recovered = unavailable && config.enabled && !config.error;
   $('countdown').hidden = true;
   $('badge').textContent = 'Adult-site protection';
-  $('title').textContent = !config.enabled ? 'Protection is off' : config.error ? 'Navigation is paused' : 'This site is blocked';
-  show('statement', config.error || (config.enabled
-    ? 'This domain is on the bundled list of known adult websites.'
-    : 'Adult-site protection is off. You can navigate back manually.'), 'statement' + (config.error ? ' warn' : ''));
-  $('why').textContent = config.enabled
+  $('card').classList.toggle('expired', !config.enabled || recovered);
+  $('title').textContent = !config.enabled
+    ? 'Protection is off'
+    : config.error
+      ? 'Navigation is paused'
+      : recovered
+        ? 'Navigation has resumed'
+        : 'This site is blocked';
+  show('statement', config.error || (recovered
+    ? 'The adult-site domain list is available again. You can navigate back manually.'
+    : config.enabled
+      ? 'This domain is on the bundled list of known adult websites.'
+      : 'Adult-site protection is off. You can navigate back manually.'),
+  'statement' + (config.error ? ' warn' : !config.enabled || recovered ? ' ok' : ''));
+  $('why').textContent = config.enabled && !recovered
     ? 'Matching happens on this device. If this is a mistake, the protection can be switched off in settings once it is no longer locked.'
     : '';
-  show('lockNote', config.enabled && config.lockUntil > Date.now() ? 'Protection is locked until ' + formatLockDate(config.lockUntil) : '');
+  show('lockNote', config.enabled && config.lockUntil > now ? 'Protection is locked until ' + formatLockDate(config.lockUntil) : '');
 }
 
 let rule = null;
+let stateSynced = false;
+
+async function syncTimerState() {
+  const s = await fetchState();
+  if (!s) return;
+  stateSynced = true;
+  const key = normalizeRuleDomain(domain);
+  rule = key ? ruleForHost(s.rules || [], key) : null;
+  const liveBlock = key ? activeBlockForHost(s.blocks || {}, key, trustedNowMs()) : null;
+  until = liveBlock ? liveBlock.block.until : 0;
+  renderTimer();
+}
 
 function renderTimer() {
-  const remaining = Math.max(0, (until - Date.now()) / 1000);
+  const now = trustedNowMs();
+  const remaining = Number.isFinite(until) ? Math.max(0, (until - now) / 1000) : 0;
   if (remaining <= 0) {
     $('card').classList.add('expired');
     $('title').textContent = 'Your break is over';
@@ -58,33 +91,39 @@ function renderTimer() {
     show('lockNote', '');
     return false;
   }
+  $('card').classList.remove('expired');
+  $('countdown').hidden = false;
+  $('title').textContent = 'This site is blocked for now';
+  show('statement', '');
   $('time').textContent = formatDuration(remaining);
   if (rule?.blockDurationSec) {
     const total = rule.blockDurationSec * 1000;
     $('progressBar').hidden = false;
-    $('progress').style.width = Math.min(100, Math.max(0, (1 - (until - Date.now()) / total) * 100)) + '%';
+    $('progress').style.width = Math.min(100, Math.max(0, (1 - (until - now) / total) * 100)) + '%';
   }
   $('why').textContent = rule
     ? 'Your tabs for this site closed after ' + durationWords(rule.closeAfterSec) + ' of active time. The ' +
       durationWords(rule.blockDurationSec, true) + ' block is part of the timer you set.'
     : 'The site timer for this domain is cooling down.';
-  show('lockNote', rule?.lockUnblock && rule.disableLockedUntil > Date.now()
+  show('lockNote', rule?.lockUnblock && rule.disableLockedUntil > now
     ? 'Early unblock is locked until ' + formatLockDate(rule.disableLockedUntil) : '');
   return true;
 }
 
 if (adult) {
   renderAdultBlock();
-  setInterval(renderAdultBlock, 1000);
+  setInterval(() => { if (document.visibilityState !== 'hidden') renderAdultBlock(); }, 1000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') renderAdultBlock(); });
 } else {
-  state().then(s => {
-    const key = normalizeRuleDomain(domain);
-    rule = s?.rules?.find(item => normalizeRuleDomain(item.domain) === key) || null;
-    renderTimer();
-  });
-  if (renderTimer()) {
+  syncTimerState();
+  if (renderTimer() || !stateSynced) {
+    let ticks = 0;
     const id = setInterval(() => {
-      if (!renderTimer()) clearInterval(id);
+      if (document.visibilityState === 'hidden') return;
+      ticks += 1;
+      if (ticks % 4 === 0) syncTimerState();
+      else if (!renderTimer() && stateSynced) clearInterval(id);
     }, 500);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') syncTimerState(); });
   }
 }

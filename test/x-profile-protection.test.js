@@ -139,7 +139,8 @@ test('replies from flagged accounts collapse behind the metered reveal; the foca
     await h.settle();
     const panel = h.document.querySelector('.tabcloser-control-panel');
     assert.match(panel.textContent, /Flagged account/);
-    assert.match(panel.textContent, /X marks @spicy_one/);
+    assert.match(panel.textContent, /X marks [A-Z][a-z]+ ✝/, 'with name replacement on, explanation uses the alias');
+    assert.equal(panel.textContent.includes('@spicy_one'), false, 'with name replacement on, explanation never leaks the real handle');
     assert.match(panel.textContent, /never saved/);
     const hold = [...h.document.querySelectorAll('button')].find(button => button.textContent === 'Hold to reveal');
     hold.dispatchEvent(new h.window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
@@ -161,6 +162,8 @@ test('replies collapse only on conversation pages, and a flagged profile tab tit
     h.document.title = 'Spicy name (@Spicy_One) / X';
     await h.settle();
     assert.match(h.document.title, /^[A-Z][a-z]+ ✝ \/ X$/, 'the tab title drops the name and the handle');
+    await h.send({ type: 'xProtectionChanged', xProtection: { profile: { ...flaggedProfile, names: false } } });
+    assert.equal(h.document.title, 'Spicy name (@Spicy_One) / X', 'turning name hiding off restores the original tab title');
   } finally { h.close(); }
 });
 
@@ -217,11 +220,16 @@ test('aliases follow accounts when X reuses an element for another author', asyn
   } finally { h.close(); }
 });
 
-test('without name replacement, a collapsed reply names the account by its handle', async () => {
+test('without name replacement, a collapsed reply names the account by its handle and updates when toggled', async () => {
   const h = await start({ ...flaggedProfile, names: false });
   try {
     const notice = h.document.querySelector('#reply .tabcloser-collapsed-reply');
     assert.match(notice.textContent, /Reply from a hidden account @spicy_one/);
+    notice.querySelector('button').click();
+    await h.settle();
+    assert.match(h.document.querySelector('.tabcloser-control-panel').textContent, /X marks @spicy_one/);
+    await h.send({ type: 'xProtectionChanged', xProtection: { profile: { ...flaggedProfile, names: true } } });
+    assert.doesNotMatch(notice.textContent, /@spicy_one/, 'turning names on immediately refreshes the collapsed notice');
   } finally { h.close(); }
 });
 

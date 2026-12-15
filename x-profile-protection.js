@@ -31,8 +31,10 @@
   let fullScan = true;
   let scannedPath = '';
   let titleChanged = false;
+  let savedTitle = null; // { path, title } before aliasing document.title
   let config = normalize(null);
   let refreshTimer = null;
+  let styleTimer = null;
   let styledOwnHandle;
 
   function normalize(raw) {
@@ -109,6 +111,15 @@
     if (!style.isConnected) (document.head || document.documentElement).appendChild(style);
   }
 
+  function scheduleStyleBuild() {
+    if (styleTimer == null) {
+      styleTimer = setTimeout(() => {
+        styleTimer = null;
+        buildStyle();
+      }, 50);
+    }
+  }
+
   function updateFlaggedHandles() {
     const next = new Set([...accounts.values()].filter(flagged).map(account => account.handle));
     const changed = next.size !== flaggedHandles.size || [...next].some(handle => !flaggedHandles.has(handle));
@@ -130,8 +141,19 @@
   }
 
   function outermost(nodes) {
-    const connected = [...nodes].filter(node => node.isConnected);
-    return connected.filter(node => !connected.some(other => other !== node && other.contains(node)));
+    const connected = new Set();
+    for (const node of nodes) if (node.isConnected) connected.add(node);
+    const out = [];
+    for (const node of connected) {
+      let ancestor = node.parentElement;
+      let nested = false;
+      while (ancestor) {
+        if (connected.has(ancestor)) { nested = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (!nested) out.push(node);
+    }
+    return out;
   }
 
   function handleWithin(container) {
@@ -256,6 +278,9 @@
         if (!collapseApplies(node, handle) || !ownerMatches(node, handle)) {
           uncollapse(node);
           marked.delete(node);
+        } else {
+          const text = [...node.children].find(child => child.classList.contains('tabcloser-collapsed-reply'))?.querySelector('.tabcloser-collapsed-text');
+          if (text) renderCollapsedText(text, handle);
         }
       }
     }
@@ -310,8 +335,7 @@
   // flagged profile pages pay for this, so it may look at the whole page.
   function applyProfilePage() {
     const pageHandle = profileHandle();
-    const hoverCards = document.querySelectorAll('[data-testid="HoverCard"]');
-    if (!nameApplies(pageHandle) && !hoverCards.length) return;
+    if (!nameApplies(pageHandle) && !document.querySelector('[data-testid="HoverCard"]')) return;
     if (nameApplies(pageHandle)) {
       const names = new Set([...marked].filter(node => node.dataset.tabcloserHide === 'name' &&
         node.dataset.tabcloserAliasFor === pageHandle && !node.matches('a')).map(textOf).filter(Boolean));
@@ -344,11 +368,29 @@
     }
   }
 
-  // Profile tabs are titled "Name (@handle) / X"; both parts are replaced.
+  // Profile tabs are titled "Name (@handle) / X"; both parts are replaced, and
+  // the original title is restored if name hiding is turned off on the same page.
   function applyTitle() {
     const match = document.title.match(/^(\(\d+\+?\) )?(.+) \(@([A-Za-z0-9_]{1,15})\) \/ X$/);
-    if (!match || !config.names || !flaggedHandle(match[3])) return;
-    document.title = (match[1] || '') + aliasFor(match[3]) + ' / X';
+    if (match) {
+      if (!config.names || !flaggedHandle(match[3])) {
+        if (savedTitle?.path === location.pathname) savedTitle = null;
+        return;
+      }
+      savedTitle = { path: location.pathname, title: document.title, handle: match[3].toLowerCase() };
+      document.title = (match[1] || '') + aliasFor(match[3]) + ' / X';
+      return;
+    }
+    if (savedTitle && savedTitle.path === location.pathname) {
+      if (!config.names || !flaggedHandle(savedTitle.handle)) {
+        const original = savedTitle.title;
+        savedTitle = null;
+        document.title = original;
+      } else {
+        const origMatch = savedTitle.title.match(/^(\(\d+\+?\) )?(.+) \(@([A-Za-z0-9_]{1,15})\) \/ X$/);
+        if (origMatch) document.title = (origMatch[1] || '') + aliasFor(origMatch[3]) + ' / X';
+      }
+    }
   }
 
   // Late-2026 client profile header: the bio is the dir=auto block of the
@@ -404,12 +446,28 @@
   for (const type of ['click', 'auxclick', 'dblclick']) window.addEventListener(type, keepPictureShut, true);
 
   function isolate(element) {
-    for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup']) {
+    for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
       element.addEventListener(type, event => {
         // The notice lives inside X's clickable post: never open the reply.
         if (['click', 'auxclick', 'dblclick'].includes(type)) event.preventDefault();
         event.stopPropagation();
       });
+    }
+  }
+
+  function renderCollapsedText(text, handle) {
+    if (config.names) {
+      // Name replacement hides the real @handle everywhere, this line included.
+      const label = config.alias === 'plain' ? 'Reply from a hidden account' : 'Reply from ' + aliasFor(handle);
+      if (text.textContent !== label || text.children.length) text.textContent = label;
+    } else {
+      const expected = 'Reply from a hidden account @' + handle;
+      if (text.textContent === expected && text.querySelector('.tabcloser-collapsed-handle')) return;
+      text.textContent = 'Reply from a hidden account ';
+      const at = document.createElement('span');
+      at.className = 'tabcloser-collapsed-handle';
+      at.textContent = '@' + handle;
+      text.appendChild(at);
     }
   }
 
@@ -420,16 +478,7 @@
     notice.setAttribute('aria-label', 'Reply from a hidden account');
     const text = document.createElement('span');
     text.className = 'tabcloser-collapsed-text';
-    if (config.names) {
-      // Name replacement hides the real @handle everywhere, this line included.
-      text.textContent = config.alias === 'plain' ? 'Reply from a hidden account' : 'Reply from ' + aliasFor(handle);
-    } else {
-      text.textContent = 'Reply from a hidden account ';
-      const at = document.createElement('span');
-      at.className = 'tabcloser-collapsed-handle';
-      at.textContent = '@' + handle;
-      text.appendChild(at);
-    }
+    renderCollapsedText(text, handle);
     // No one-click reveal: "Show…" explains and offers the metered hold.
     const show = document.createElement('button');
     show.type = 'button';
@@ -501,9 +550,10 @@
   function explain(root) {
     if (!(root instanceof Element) || !root.hasAttribute('data-tabcloser-collapsed')) return null;
     const handle = root.getAttribute('data-tabcloser-collapsed');
+    const who = config.names ? (config.alias === 'plain' ? 'this account' : aliasFor(handle)) : '@' + handle;
     const reason = accountFor(handle)?.flagged
-      ? 'X marks @' + handle + ' as an account that posts sensitive media.'
-      : 'The name or bio of @' + handle + ' contains an explicit marker such as 18+, NSFW, or an OnlyFans link.';
+      ? 'X marks ' + who + ' as an account that posts sensitive media.'
+      : 'The name or bio of ' + who + ' contains an explicit marker such as 18+, NSFW, or an OnlyFans link.';
     return { kind: 'Flagged account', text: reason + ' Your settings collapse replies from flagged accounts. The flag lasts only for this page session and is never saved.' };
   }
 
@@ -512,6 +562,7 @@
       config = normalize(message.xProtection?.profile);
       updateFlaggedHandles();
       fullScan = true;
+      if (styleTimer != null) { clearTimeout(styleTimer); styleTimer = null; }
       buildStyle();
       refresh();
     }
@@ -521,11 +572,11 @@
     if (typeof metadata?.viewerHandle === 'string' && handlePattern.test(metadata.viewerHandle) &&
         viewerHandle !== metadata.viewerHandle.toLowerCase()) {
       viewerHandle = metadata.viewerHandle.toLowerCase();
-      if (config.images !== 'off') buildStyle();
+      if (config.images !== 'off') scheduleStyleBuild();
     }
     if (Array.isArray(metadata?.accounts) && metadata.accounts.length) {
       for (const account of metadata.accounts) remember(account);
-      buildStyle();
+      scheduleStyleBuild();
       // A newly flagged account may already be on screen: rescan once.
       if (updateFlaggedHandles()) schedule();
     }

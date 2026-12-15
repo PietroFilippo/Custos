@@ -11,16 +11,21 @@ async function start(t, rules, blocks = {}) {
   t.after(() => dom.window.close());
   const w = dom.window;
   const callbacks = new Map();
+  let intervalFn = null;
   let timerId = 0;
-  w.setInterval = () => 0;
+  w.setInterval = fn => { intervalFn = fn; return 1; };
   w.setTimeout = callback => { const id = ++timerId; callbacks.set(id, callback); return id; };
   w.clearTimeout = id => callbacks.delete(id);
-  w.browser = { runtime: { getManifest: () => ({ version: '0.5.0' }), sendMessage: async msg => msg.type === 'getState'
-    ? { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {} }
+  w.browser = { runtime: { getManifest: () => ({ version: '0.5.1' }), sendMessage: async msg => msg.type === 'getState'
+    ? { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {}, trustedNow: Date.now() }
     : { ok: false, error: 'x.com already has a rule. Edit that rule instead.' } } };
   for (const file of ['common.js', 'options.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
   await new Promise(resolve => setImmediate(resolve));
-  return { w, async save() { for (const [id, fn] of [...callbacks]) { callbacks.delete(id); await fn(); } } };
+  return {
+    w,
+    async tick() { if (intervalFn) await intervalFn(); },
+    async save() { for (const [id, fn] of [...callbacks]) { callbacks.delete(id); await fn(); } },
+  };
 }
 
 test('duplicate-domain validation keeps the draft available to correct', async t => {
@@ -59,4 +64,23 @@ test('allowance save feedback appears by its controls and clears instead of stic
   assert.match(h.w.document.querySelector('#xRevealStatus').textContent, /Daily allowance used up/);
   await h.save();
   assert.equal(h.w.document.querySelector('#xRevealFeedback').textContent, '');
+});
+
+test('1 s refresh preserves rule action buttons and focus in place, and lock popovers reflect live edits', async t => {
+  const h = await start(t, [rule('x.com')]);
+  const resetBefore = h.w.document.querySelector('.rule [data-action="reset"]');
+  assert.ok(resetBefore);
+  resetBefore.focus();
+  await h.tick();
+  const resetAfter = h.w.document.querySelector('.rule [data-action="reset"]');
+  assert.equal(resetAfter, resetBefore, '1 s refresh must not recreate unchanged action buttons');
+  assert.equal(h.w.document.activeElement, resetBefore, 'keyboard focus must stay on Reset timer across ticks');
+
+  const revealInput = h.w.document.querySelector('#xRevealDailySec');
+  revealInput.value = '12';
+  revealInput.dispatchEvent(new h.w.Event('input', { bubbles: true }));
+  const lockTrigger = h.w.document.querySelector('#xRevealLock .btn-lock');
+  lockTrigger.click();
+  const scope = h.w.document.querySelector('#xRevealLock .lock-popover .scope');
+  assert.equal(scope.textContent, '12 seconds per day', 'lock popover scope must read the current draft value');
 });

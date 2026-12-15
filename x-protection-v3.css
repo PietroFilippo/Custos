@@ -242,7 +242,8 @@
   margin: 4px 0 !important;
 }
 .tabcloser-quote-author {
-  color: #8b98a5 !important;
+  color: inherit !important;
+  opacity: 0.72 !important;
   font-size: 13px !important;
   font-style: normal !important;
   margin-top: 4px !important;
@@ -337,15 +338,16 @@ html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-engag
 a[href$="/photo"] { --tabcloser-avatar-blur: 16px; }
 [aria-modal="true"], [role="dialog"], dialog { --tabcloser-avatar-blur: 40px; --tabcloser-avatar-dim: 0.7; }
 [data-tabcloser-hide] { display: none !important; }
-.tabcloser-bio-notice { color: var(--tabcloser-muted) !important; font-size: 14px !important; font-style: italic !important; margin: 8px 0 !important; }
+.tabcloser-bio-notice { color: inherit !important; opacity: 0.76 !important; font-size: 14px !important; font-style: italic !important; margin: 8px 0 !important; }
 .tabcloser-alias { white-space: nowrap !important; }
-article[data-tabcloser-collapsed]:not([data-tabcloser-collapse-revealed]) > :not(.tabcloser-collapsed-reply),
-article[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
+:is(article, [role="article"])[data-tabcloser-collapsed]:not([data-tabcloser-collapse-revealed]) > :not(.tabcloser-collapsed-reply),
+:is(article, [role="article"])[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
   display: none !important;
 }
 .tabcloser-collapsed-reply {
   align-items: center !important;
-  color: #b7bcc3 !important;
+  color: inherit !important;
+  opacity: 0.86 !important;
   display: flex !important;
   flex-wrap: wrap !important;
   font-size: 14px !important;
@@ -360,7 +362,7 @@ article[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
   height: 13px !important;
   width: 13px !important;
 }
-.tabcloser-collapsed-handle { color: #71767b !important; }
+.tabcloser-collapsed-handle { color: inherit !important; opacity: 0.75 !important; }
 
 /* Verdicts remain protected. CSS clips the reveal at its deadline even if a
    busy page delays the JS cleanup; returning to the tab never resumes it. */
@@ -389,5 +391,5 @@ article[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
   .tabcloser-media-overlay .tabcloser-overlay-label { font-size: 0 !important; gap: 0 !important; padding: 5px !important; }
   .tabcloser-media-overlay .tabcloser-media-actions { top: 4px !important; right: 4px !important; }
   .tabcloser-media-overlay .tabcloser-media-actions button { font-size: 0 !important; line-height: 1 !important; margin: 0 !important; padding: 5px 8px !important; }
-  .tabcloser-media-overlay .tabcloser-media-actions button::before { content: "?" !important; font: 700 12px/1 system-ui, sans-serif !important; }
+  .tabcloser-media-overlay .tabcloser-media-actions button::before { content: "?" / "" !important; font: 700 12px/1 system-ui, sans-serif !important; }
 }

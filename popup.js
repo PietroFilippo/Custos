@@ -157,7 +157,7 @@ function renderProtection(s, enabled, now) {
 
 function renderState(s, page) {
   const host = page.host;
-  const now = Date.now();
+  const now = Number.isFinite(s.trustedNow) ? s.trustedNow : Date.now();
   // Old installations may already contain duplicate domains. Show the same
   // enabled rule that enforcement uses until the user resolves them in settings.
   const enabled = [...new Map(s.rules.filter(r => r.enabled).map(r => {
@@ -181,8 +181,10 @@ function renderState(s, page) {
       el('p', { class: 'row-note' }, s.adultSites.lockUntil > now ? 'Protection is locked until ' + formatLockDate(s.adultSites.lockUntil) + '.' : 'Manage it in settings.'),
     ]));
   } else if (currentBlock) {
-    const blockingRule = s.rules.find(r => normalizeRuleDomain(r.domain) === currentBlock.key);
-    const unblockLocked = blockingRule?.lockUnblock && blockingRule.disableLockedUntil > now;
+    const unblockLocked = s.rules.some(r =>
+      (normalizeRuleDomain(r.domain) === currentBlock.key || hostMatches(currentBlock.key, r.domain)) &&
+      r.lockUnblock && r.disableLockedUntil > now
+    );
     $current.appendChild(renderBlock(currentKey, currentBlock.block, now, currentBlock.key, {
       compact: false, note: unblockLocked ? 'Early unblock is locked for this rule.' : null,
     }));
@@ -225,7 +227,7 @@ async function render() {
   const version = ++renderVersion;
   try {
     const [s, page] = await Promise.all([
-      browser.runtime.sendMessage({ type: 'getState' }), currentPage(),
+      browser.runtime.sendMessage({ type: 'getState', includeControls: false }), currentPage(),
     ]);
     if (version !== renderVersion) return;
     renderState(s, page);
@@ -247,4 +249,5 @@ browser.extension?.isAllowedIncognitoAccess?.()
   .catch(() => {});
 
 render();
-setInterval(render, 1000);
+setInterval(() => { if (document.visibilityState !== 'hidden') render(); }, 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') render(); });

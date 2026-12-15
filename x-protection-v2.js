@@ -654,14 +654,22 @@ function paintingCredit(url) {
 // Clicking censored media opens our own viewer with the painting, never X's
 // photo modal (which would show the real media).
 let lightbox = null;
+let lightboxOpener = null;
 
 function closeLightbox() {
-  lightbox?.remove();
+  if (!lightbox) return;
+  lightbox.remove();
   lightbox = null;
+  const opener = lightboxOpener;
+  lightboxOpener = null;
+  if (opener?.isConnected && typeof opener.focus === 'function') {
+    opener.focus({ preventScroll: true });
+  }
 }
 
 function openLightbox(url) {
   closeLightbox();
+  lightboxOpener = document.activeElement instanceof Element ? document.activeElement : null;
   lightbox = document.createElement('div');
   lightbox.className = 'tabcloser-lightbox';
   lightbox.setAttribute('role', 'dialog');
@@ -683,6 +691,7 @@ function openLightbox(url) {
     image.alt = credit.title + (credit.artist ? ', ' + credit.artist : '');
     const caption = document.createElement('figcaption');
     caption.className = 'tabcloser-lightbox-caption';
+    caption.addEventListener('click', event => event.stopPropagation());
     const title = document.createElement('strong');
     title.textContent = credit.title;
     caption.append(title, ' — ' + [credit.artist, credit.date].filter(Boolean).join(', ') + (credit.museum ? ' · ' : ''));
@@ -692,7 +701,6 @@ function openLightbox(url) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.textContent = credit.museum;
-      link.addEventListener('click', event => event.stopPropagation());
       caption.appendChild(link);
     }
     figure.appendChild(caption);
@@ -893,7 +901,6 @@ function setRootState(root, state, reason) {
     (!shieldOnly && !artUrl ? ' tabcloser-media-overlay-blur' : '');
   overlay.style.backgroundImage = '';
   overlay.setAttribute('role', 'group');
-  overlay.setAttribute('aria-live', 'polite');
   const hiddenLabel = reason === 'manual' ? 'Hidden by you' : mature ? 'Sensitive media hidden' : 'Could not check media';
   overlay.setAttribute('aria-label', shieldOnly ? 'Media is being checked by Custos' : hiddenLabel + ' by Custos');
   overlay.textContent = '';

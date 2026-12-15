@@ -91,7 +91,11 @@
     panel?.remove(); panel = null; panelRoot = null; holdButton = null; allowanceText = null; meter = null;
     // Return keyboard focus to the control that opened the panel without
     // scrolling the page back to it: the reader may have moved on.
-    (manualTexts.get(previousRoot) || overlayFor(previousRoot || document.documentElement))?.querySelector('button')?.focus({ preventScroll: true });
+    const collapsedButton = previousRoot?.querySelector?.(':scope > .tabcloser-collapsed-reply button');
+    const opener = manualTexts.get(previousRoot)?.querySelector('button') ||
+      collapsedButton ||
+      overlayFor(previousRoot || document.documentElement)?.querySelector('button');
+    opener?.focus({ preventScroll: true });
   }
   function panelSection(...children) {
     const section = document.createElement('div');
@@ -139,6 +143,10 @@
     const target = panel;
     const result = await send({ type: 'xControlGet', postId: statusIdFor(root) }).catch(() => null);
     if (target !== panel || !result?.ok || lease || holding) return;
+    // Keep daily mark quota fresh across local midnight while the tab stays open.
+    if (typeof result.safeMarksLeft === 'number') snapshot.safeMarksLeft = result.safeMarksLeft;
+    if (typeof result.safeMarksPerDay === 'number') snapshot.safeMarksPerDay = result.safeMarksPerDay;
+    if (Array.isArray(result.safeMarks)) snapshot.safeMarks = result.safeMarks;
     renderAllowance(result, root);
   }
   function openPanel(root) {
@@ -155,7 +163,6 @@
     meter.style.width = '0%';
     track.appendChild(meter);
     allowanceText = paragraph('Checking allowance…', 'tabcloser-allowance');
-    allowanceText.setAttribute('role', 'status');
     holdButton = button('Hold to reveal');
     holdButton.className = 'tabcloser-hold';
     holdButton.disabled = true;
@@ -284,6 +291,7 @@
       return;
     }
     if (!holding || generation !== requestGeneration || !root.isConnected || page !== location.href || document.visibilityState !== 'visible' || !document.hasFocus()) {
+      holding = false;
       send({ type: 'xControlRevealEnd', token: result.token, postId: result.postId }).catch(() => {});
       return;
     }
@@ -294,11 +302,14 @@
     closeLightbox();
     if (revealDuration <= 0) { stopReveal(); return; }
     paintReveal();
+    const postCapMs = result.postLimitMs || perPostSec(snapshot) * 1000;
     revealTimer = setInterval(() => {
-      if (!panelRoot?.isConnected || statusIdFor(panelRoot) !== lease?.postId || revealPage !== location.href || document.visibilityState !== 'visible' || !document.hasFocus() || remainingReveal() <= 0) {
+      const rem = remainingReveal();
+      if (!panelRoot?.isConnected || statusIdFor(panelRoot) !== lease?.postId || revealPage !== location.href || document.visibilityState !== 'visible' || !document.hasFocus() || rem <= 0) {
         stopReveal(); return;
       }
-      if (allowanceText) allowanceText.textContent = 'Visible for ' + seconds(remainingReveal()) + 's more';
+      if (allowanceText) allowanceText.textContent = 'Visible for ' + seconds(rem) + 's more';
+      if (meter) meter.style.width = Math.min(100, (rem / postCapMs) * 100) + '%';
     }, 40);
   }
   function remainingReveal() {
@@ -319,7 +330,7 @@
       for (const player of mediaPlayersWithin(root)) blockMediaPlayback(player);
     });
     // A collapsed reply from a flagged account unfolds for the same lease.
-    document.querySelectorAll('article[data-tabcloser-collapsed]').forEach(article => {
+    document.querySelectorAll('article[data-tabcloser-collapsed], [role="article"][data-tabcloser-collapsed]').forEach(article => {
       if (statusIdFor(article) === lease.postId) mark(article, 'data-tabcloser-collapse-revealed');
     });
     document.querySelectorAll('[data-tabcloser-hidden-text], .tabcloser-quote, .tabcloser-manual-text-notice').forEach(node => {
@@ -344,8 +355,19 @@
   let fullScan = true;
   function scanTargets() {
     if (fullScan) return [document];
-    const connected = [...pendingScan].filter(node => node.isConnected);
-    return connected.filter(node => !connected.some(other => other !== node && other.contains(node)));
+    const connected = new Set();
+    for (const node of pendingScan) if (node.isConnected) connected.add(node);
+    const out = [];
+    for (const node of connected) {
+      let ancestor = node.parentElement;
+      let nested = false;
+      while (ancestor) {
+        if (connected.has(ancestor)) { nested = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (!nested) out.push(node);
+    }
+    return out;
   }
   function textsWithin(target) {
     const found = new Set(target.querySelectorAll ? [...target.querySelectorAll(postTextSelector)].filter(isPostText) : []);
@@ -437,7 +459,10 @@
     });
   }
   document.addEventListener('contextmenu', event => {
-    contextTarget = event.target instanceof Element ? event.target : null;
+    // Opening a context menu during a keyboard hold must end the reveal so the
+    // revealed image cannot be saved or opened in a new tab.
+    if (lease || holding) stopReveal();
+    contextTarget = event.target instanceof Element ? event.target : event.target?.parentElement || null;
   }, true);
   document.addEventListener('pointerup', stopReveal, true);
   document.addEventListener('pointercancel', stopReveal, true);
@@ -452,7 +477,7 @@
     const target = contextTarget?.isConnected ? contextTarget : null;
     const root = target && mediaRootFor(target);
     const media = !!root && !!stableMediaVerificationKey(root) && root.dataset.tabcloserMediaState !== 'protected';
-    const article = target?.closest('article');
+    const article = target?.closest('article, [role="article"]');
     const statusId = target && statusIdFor(target);
     const texts = article && statusId ? [...article.querySelectorAll(postTextSelector)].filter(text => isPostText(text) && statusIdFor(text) === statusId) : [];
     const text = texts.some(item => !textHidden(item) && item.dataset.tabcloserQuoted !== 'yes' && !item.hasAttribute('data-tabcloser-hidden-text'));
@@ -467,7 +492,7 @@
       if (!target?.isConnected) { messagePanel('Right-click a post or its media first.'); return; }
       const root = mediaRootFor(target);
       const key = message.scope === 'text' ? statusIdFor(target) : root && stableMediaVerificationKey(root);
-      if (!key || (message.scope === 'text' && !target.closest('article'))) {
+      if (!key || (message.scope === 'text' && !target.closest('article, [role="article"]'))) {
         messagePanel('Choose a post, image, or video with a stable X link. Avatars and profile banners are not supported by manual hiding yet.'); return;
       }
       send({ type: 'xControlHide', scope: message.scope, key }).then(result => {
@@ -486,7 +511,7 @@
       // new posts. Text-only churn (counters, times) needs no scan.
       // A changed link can mean X reused this post's element for another
       // post: rescan the whole post, including its text.
-      if (mutation.type === 'attributes') pendingScan.add(mutation.target.closest?.('article') || mutation.target);
+      if (mutation.type === 'attributes') pendingScan.add(mutation.target.closest?.('article, [role="article"]') || mutation.target);
       else for (const node of mutation.addedNodes) if (node instanceof Element && !extensionOwnedElement(node)) pendingScan.add(node);
     }
     if (!relevant) return;

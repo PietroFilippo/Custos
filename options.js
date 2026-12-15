@@ -33,11 +33,14 @@ const levelLabels = { off: 'Off', labels: 'X labels only', classifier: 'Labels +
 const lockPresets = [['1 hour', 3600], ['1 day', 86400], ['1 week', 604800], ['30 days', 2592000]];
 
 let snapshot = { rules: [], accumSec: {}, blocks: {}, focus: {}, xProtection: {} };
+let clockOffsetMs = 0;
 let workingRules = null;
 let saveT = null;
 let manualListKey = '';
 let safeListKey = '';
 let revealDraft = false;
+
+const nowMs = () => Date.now() + clockOffsetMs;
 
 function el(tag, attrs, children) {
   const e = document.createElement(tag);
@@ -65,6 +68,7 @@ function clear(node) {
 // Rebuilds a region only when what it shows changes, so a 1 s refresh never
 // steals keyboard focus or closes an open lock popover.
 function renderOnce(container, key, build) {
+  if (openPopover && container.contains(openPopover.pop)) return;
   if (container.dataset.renderKey === key) return;
   container.dataset.renderKey = key;
   container.replaceChildren(...[].concat(build() || []).filter(Boolean));
@@ -101,14 +105,14 @@ function armConfirm(button, confirmLabel, onConfirm) {
 }
 
 function isLocked(until) {
-  return Number.isFinite(until) && until > Date.now();
+  return Number.isFinite(until) && until > nowMs();
 }
 
 function durationSecUntilDate(dateInput) {
   if (!dateInput.value) return null;
   const target = new Date(dateInput.value).getTime();
   if (!Number.isFinite(target)) return null;
-  return Math.round((target - Date.now()) / 1000);
+  return Math.round((target - nowMs()) / 1000);
 }
 
 function minutesText(sec) {
@@ -134,7 +138,10 @@ document.addEventListener('click', event => {
 // onLock(durationSec) resolves to an error message, or nothing on success.
 function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
   let choice = 86400;
+  const resolveText = value => (typeof value === 'function' ? value() : value);
   const trigger = el('button', { type: 'button', class: 'btn btn-lock btn-sm lock-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, label);
+  const scopeNode = scope != null ? el('p', { class: 'scope' }, resolveText(scope)) : null;
+  const helpNode = el('p', { class: 'help' }, resolveText(help));
   const dateInput = el('input', { class: 'input', type: 'datetime-local', 'aria-label': 'Lock until' });
   const dateField = el('label', { class: 'date-field', hidden: true }, ['Until', dateInput]);
   const error = el('p', { class: 'lock-error', role: 'alert' });
@@ -154,8 +161,8 @@ function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
   });
   const pop = el('div', { class: 'lock-popover', role: 'dialog', 'aria-label': title, hidden: true }, [
     el('p', { class: 'lock-popover-title' }, title),
-    scope ? el('p', { class: 'scope' }, scope) : null,
-    el('p', { class: 'help' }, help),
+    scopeNode,
+    helpNode,
     el('div', { class: 'presets', role: 'group', 'aria-label': 'Lock duration' }, presets),
     dateField,
     error,
@@ -165,6 +172,9 @@ function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
     const opening = pop.hidden;
     closePopover();
     if (!opening) return;
+    if (scopeNode) scopeNode.textContent = resolveText(scope) || '';
+    helpNode.textContent = resolveText(help) || '';
+    error.textContent = '';
     pop.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     openPopover = { pop, trigger };
@@ -181,8 +191,14 @@ function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
       return;
     }
     confirm.disabled = true;
-    const message = await onLock(durationSec);
-    confirm.disabled = false;
+    let message;
+    try {
+      message = await onLock(durationSec);
+    } catch (err) {
+      message = err?.message || 'Unable to lock.';
+    } finally {
+      confirm.disabled = false;
+    }
     if (message) error.textContent = message;
     else closePopover();
   });
@@ -192,14 +208,14 @@ function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
 function lockBanner(until, help, title = 'Locked until ' + formatLockDate(until)) {
   return el('div', { class: 'lock-banner' }, el('div', null, [
     el('strong', null, title),
-    ' · ' + formatTimeLeft(until - Date.now()) + ' left',
+    el('span', { class: 'lock-left' }, ' · ' + formatTimeLeft(until - nowMs()) + ' left'),
     el('span', { class: 'help' }, help),
   ]));
 }
 
 // A lock banner's "time left" changes each minute; only then is it redrawn.
 function lockKey(until) {
-  return isLocked(until) ? 'locked:' + until + ':' + Math.ceil((until - Date.now()) / 60000) : 'open';
+  return isLocked(until) ? 'locked:' + until + ':' + Math.ceil((until - nowMs()) / 60000) : 'open';
 }
 
 // === Snapshot ===
@@ -218,6 +234,7 @@ function defaultRule() {
 
 async function refreshSnapshot() {
   snapshot = await browser.runtime.sendMessage({ type: 'getState' });
+  if (Number.isFinite(snapshot?.trustedNow)) clockOffsetMs = snapshot.trustedNow - Date.now();
 }
 
 async function initialLoad() {
@@ -239,14 +256,15 @@ function render() {
 }
 
 function setStatus(card, rule) {
+  const now = nowMs();
   const key = normalizeRuleDomain(rule.domain);
   const accum = snapshot.accumSec?.[key] ?? 0;
-  const applicableBlock = key ? activeBlockForHost(snapshot.blocks || {}, key) : null;
+  const applicableBlock = key ? activeBlockForHost(snapshot.blocks || {}, key, now) : null;
   const block = applicableBlock?.block;
   const blockActive = applicableBlock?.key === key;
   const counting = !!key && snapshot.focus?.domain === key && snapshot.focus.enteredAt != null;
   const locked = isLocked(rule.disableLockedUntil);
-  const remainingBlock = block ? (block.until - Date.now()) / 1000 : 0;
+  const remainingBlock = block ? (block.until - now) / 1000 : 0;
 
   card.classList.toggle('is-counting', counting && !applicableBlock);
   card.classList.toggle('is-blocked', !!applicableBlock);
@@ -257,25 +275,57 @@ function setStatus(card, rule) {
   pill.textContent = applicableBlock ? 'Blocked · ' + formatTimeLeftShort(remainingBlock * 1000)
     : !rule.enabled ? 'Off' : counting ? 'Counting' : 'Paused';
 
+  // Keep locked rule banners' remaining time current without rebuilding the card.
+  const lockLeft = card.querySelector('.lock-banner .lock-left');
+  if (lockLeft && locked) lockLeft.textContent = ' · ' + formatTimeLeft(rule.disableLockedUntil - now) + ' left';
+
+  // Update usage bar and text in place so 1 s ticks never destroy DOM nodes.
   const usage = card.querySelector('.rule-usage');
+  let barFill = usage.querySelector('.bar-fill');
+  let primaryLine = usage.querySelector('.primary-status');
+  let parentLine = usage.querySelector('.parent-status');
+  if (!barFill) {
+    barFill = el('div', { class: 'bar-fill' });
+    primaryLine = el('p', { class: 'status-line primary-status' });
+    parentLine = el('p', { class: 'status-line warn parent-status', hidden: true });
+    usage.replaceChildren(el('div', { class: 'bar' }, barFill), primaryLine, parentLine);
+  }
   const pct = blockActive ? 100 : Math.min(100, (accum / rule.closeAfterSec) * 100);
   const fill = blockActive ? 'danger' : pct > 90 ? 'danger' : pct > 60 ? 'warn' : '';
-  const lines = [el('div', { class: 'bar' }, el('div', { class: 'bar-fill' + (fill ? ' ' + fill : ''), style: `width:${pct}%` }))];
+  barFill.className = 'bar-fill' + (fill ? ' ' + fill : '');
+  barFill.style.width = `${pct}%`;
+
   if (blockActive) {
-    lines.push(el('p', { class: 'status-line warn' }, ['Blocked for ', el('strong', null, formatDuration(remainingBlock)), ' more. The timer resets when the block ends.']));
+    primaryLine.className = 'status-line primary-status warn';
+    const text = 'Blocked for ' + formatDuration(remainingBlock) + ' more. The timer resets when the block ends.';
+    if (primaryLine.dataset.key !== text) {
+      primaryLine.dataset.key = text;
+      primaryLine.replaceChildren('Blocked for ', el('strong', null, formatDuration(remainingBlock)), ' more. The timer resets when the block ends.');
+    }
   } else {
-    lines.push(el('p', { class: 'status-line' }, [
-      el('strong', null, formatDuration(accum)), ' of ' + formatDuration(rule.closeAfterSec) + ' used · ',
-      counting ? 'closes in ' + formatDuration(rule.closeAfterSec - accum) : 'resumes when a tab is focused',
-    ]));
+    primaryLine.className = 'status-line primary-status';
+    const tail = counting ? 'closes in ' + formatDuration(rule.closeAfterSec - accum) : 'resumes when a tab is focused';
+    const text = formatDuration(accum) + '|' + formatDuration(rule.closeAfterSec) + '|' + tail;
+    if (primaryLine.dataset.key !== text) {
+      primaryLine.dataset.key = text;
+      primaryLine.replaceChildren(el('strong', null, formatDuration(accum)), ' of ' + formatDuration(rule.closeAfterSec) + ' used · ' + tail);
+    }
   }
   if (applicableBlock && !blockActive) {
-    lines.push(el('p', { class: 'status-line warn' },
-      `Blocked by ${applicableBlock.key} for ${formatDuration(remainingBlock)}. Manage that site's rule to unblock.`));
+    parentLine.hidden = false;
+    parentLine.textContent = `Blocked by ${applicableBlock.key} for ${formatDuration(remainingBlock)}. Manage that site's rule to unblock.`;
+  } else {
+    parentLine.hidden = true;
+    parentLine.textContent = '';
   }
-  usage.replaceChildren(...lines);
 
+  // Only rebuild action buttons when availability actually changes so 1 s ticks
+  // never steal keyboard focus, drop in-flight clicks, or cancel armed confirms.
   const buttons = card.querySelector('.rule-buttons');
+  const unblockLocked = blockActive && rule.lockUnblock && locked;
+  const buttonKey = `${locked ? 'L' : 'U'}|${blockActive ? (unblockLocked ? 'BL' : 'BU') : 'N'}`;
+  if (buttons.dataset.btnKey === buttonKey || buttons.querySelector('[data-armed="yes"]')) return;
+  buttons.dataset.btnKey = buttonKey;
   const children = [];
   // A locked timer keeps counting: resetting it would undo the lock.
   if (!locked) {
@@ -289,7 +339,7 @@ function setStatus(card, rule) {
     children.push(reset);
   }
   if (blockActive) {
-    if (rule.lockUnblock && isLocked(rule.disableLockedUntil)) {
+    if (unblockLocked) {
       children.push(el('span', { class: 'status-line warn lock-icon' }, 'Early unblock is locked'));
     } else {
       const unblock = el('button', { type: 'button', class: 'btn btn-amber btn-sm', 'data-action': 'unblock' }, 'Unblock now');
@@ -302,8 +352,7 @@ function setStatus(card, rule) {
       children.push(unblock);
     }
   }
-  // Keep an armed "Confirm unblock" button through the 1 s refresh.
-  if (!buttons.querySelector('[data-armed="yes"]')) buttons.replaceChildren(...children);
+  buttons.replaceChildren(...children);
 }
 
 function ruleScope(rule) {
@@ -323,7 +372,8 @@ function renderRule(rule) {
   domainInput.value = rule.domain;
   const enabledCheckbox = el('input', { type: 'checkbox', disabled: locked });
   enabledCheckbox.checked = rule.enabled;
-  const delBtn = el('button', { class: 'btn btn-icon btn-danger del', type: 'button', 'aria-label': 'Delete site', disabled: locked }, '×');
+  const delLabel = domain => 'Delete rule for ' + (normalizeRuleDomain(domain) || 'this site');
+  const delBtn = el('button', { class: 'btn btn-icon btn-danger del', type: 'button', 'aria-label': delLabel(rule.domain), disabled: locked }, '×');
   card.appendChild(el('div', { class: 'rule-head' }, [
     domainInput,
     el('span', { class: 'pill', hidden: true }),
@@ -360,8 +410,8 @@ function renderRule(rule) {
   if (!locked) {
     actions.appendChild(lockControl({
       title: 'Lock this rule',
-      scope: ruleScope(rule),
-      help: 'Until the lock ends, the rule can’t be changed, turned off, or deleted' +
+      scope: () => ruleScope(rule),
+      help: () => 'Until the lock ends, the rule can only get stricter and can’t be turned off or deleted' +
         (rule.lockUnblock ? ', and its block can’t be ended early' : '') + '. A lock can’t be shortened.',
       async onLock(durationSec) {
         const saved = await save();
@@ -375,7 +425,11 @@ function renderRule(rule) {
   card.appendChild(el('div', { class: 'rule-foot' }, [el('div', { class: 'rule-usage status' }), actions]));
   setStatus(card, rule);
 
-  domainInput.addEventListener('input', event => { rule.domain = event.target.value; scheduleSave(); });
+  domainInput.addEventListener('input', event => {
+    rule.domain = event.target.value;
+    delBtn.setAttribute('aria-label', delLabel(rule.domain));
+    scheduleSave();
+  });
   closeAfterInput.addEventListener('input', event => {
     const value = parseFloat(event.target.value);
     if (!isNaN(value) && value > 0) {
@@ -493,7 +547,7 @@ function sectionLocks() {
 }
 
 function renderGlance() {
-  const now = Date.now();
+  const now = nowMs();
   const rules = (snapshot.rules || []).filter(rule => rule.enabled);
   const domains = [...new Set(rules.map(rule => normalizeRuleDomain(rule.domain)))];
   const blocked = domains.filter(domain => activeBlockForHost(snapshot.blocks || {}, domain, now)).length;
@@ -561,8 +615,11 @@ function renderAdultSites() {
   pill.textContent = config.enabled ? config.error ? 'Attention' : 'On' : 'Off';
   pill.className = 'pill ' + (config.enabled ? config.error ? 'pill-attention' : 'pill-on' : '');
   const status = document.getElementById('adultListStatus');
+  const updated = config.listUpdatedAt && Number.isFinite(Date.parse(config.listUpdatedAt))
+    ? ' · list bundled ' + new Date(config.listUpdatedAt).toLocaleDateString()
+    : '';
   status.textContent = config.error || (config.enabled
-    ? Number(config.listCount || 0).toLocaleString() + ' domains · list bundled ' + new Date(config.listUpdatedAt).toLocaleDateString()
+    ? Number(config.listCount || 0).toLocaleString() + ' domains' + updated
     : 'Off. Turn on to use the bundled list.');
   status.className = 'status-line' + (config.error ? ' warn' : '');
   renderOnce(document.getElementById('adultLock'), lockKey(config.lockUntil) + ':' + !!config.enabled, () => {
@@ -710,7 +767,6 @@ function renderReveals(config, locks) {
   $xRevealStatus.className = 'status-line reveal-status' + (config.revealDailySec > 0 && dailyMs > 0 ? ' ok' : '');
   renderOnce(document.getElementById('xRevealLock'), lockKey(config.revealLockUntil) + ':' + xLocked + ':' + (config.revealDailySec || 0), () => {
     if (revealLocked) return lockBanner(config.revealLockUntil, 'The allowance can only go down until then.', 'Allowance locked until ' + formatLockDate(config.revealLockUntil));
-    const seconds = config.revealDailySec || 0;
     return [
       el('p', { class: 'help' }, xLocked
         ? 'X protection is locked, so the allowance can only go down. Lock it separately to keep that after X protection unlocks.'
@@ -718,7 +774,11 @@ function renderReveals(config, locks) {
       lockControl({
         label: 'Lock allowance…',
         title: 'Lock the reveal allowance',
-        scope: seconds > 0 ? seconds + ' seconds per day' : 'Reveals off (0 seconds)',
+        scope: () => {
+          const parsed = Number($xReveal.value);
+          const draft = $xReveal.value.trim() && Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : (config.revealDailySec || 0);
+          return draft > 0 ? draft + ' seconds per day' : 'Reveals off (0 seconds)';
+        },
         help: 'Until the lock ends, the allowance, the time per post, and “Not sensitive” marks can only go down. Locking 0 keeps reveals off. A lock can’t be shortened.',
         async onLock(durationSec) {
           if (!await saveRevealAllowance()) return document.getElementById('xRevealFeedback').textContent;
@@ -734,6 +794,12 @@ function renderReveals(config, locks) {
 }
 
 $xReveal.addEventListener('input', () => { revealDraft = true; });
+$xReveal.addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    saveRevealAllowance();
+  }
+});
 async function saveRevealAllowance() {
   if (!$xReveal.value.trim() || !$xReveal.checkValidity()) {
     feedback('xRevealFeedback', 'Choose a whole number from 0 to ' + $xReveal.max + '.', true);
@@ -778,12 +844,12 @@ function renderSafeMarks(config, locks, controls) {
   safeListKey = key;
   const pending = marks.filter(mark => !mark.active).length;
   document.getElementById('xSafeSummary').textContent = marks.length
-    ? marks.length + ' image' + (marks.length === 1 ? '' : 's') + ' marked' + (pending ? ' · ' + pending + ' waiting' : '')
-    : 'No images marked';
-  $xSafeMarks.replaceChildren(...(marks.length ? [] : [el('li', { class: 'empty' }, 'No images marked not sensitive.')]));
+    ? marks.length + ' item' + (marks.length === 1 ? '' : 's') + ' marked' + (pending ? ' · ' + pending + ' waiting' : '')
+    : 'No items marked';
+  $xSafeMarks.replaceChildren(...(marks.length ? [] : [el('li', { class: 'empty' }, 'No items marked not sensitive.')]));
   for (const mark of marks) {
     const postId = mark.key.split('|')[0];
-    const remove = el('button', { type: 'button', class: 'btn btn-sm' }, 'Remove');
+    const remove = el('button', { type: 'button', class: 'btn btn-sm', 'aria-label': 'Remove mark for post ' + postId }, 'Remove');
     const row = el('li', null, [
       el('span', null, [
         el('span', { class: 'kind' }, mark.active ? 'Showing' : 'Shows ' + formatLockDate(mark.activeAt)),
@@ -870,7 +936,7 @@ function renderManualHides(controls) {
   $xManualHides.replaceChildren(...(entries.length ? [] : [el('li', { class: 'empty' }, 'No manual hides yet.')]));
   for (const entry of entries) {
     const postId = entry.key.split('|')[0];
-    const remove = el('button', { type: 'button', class: 'btn btn-sm', disabled: controls.locked }, 'Remove');
+    const remove = el('button', { type: 'button', class: 'btn btn-sm', disabled: controls.locked, 'aria-label': 'Remove hide for post ' + postId }, 'Remove');
     const row = el('li', null, [
       el('span', null, [
         el('span', { class: 'kind' }, entry.scope === 'post' ? 'Text and media' : entry.scope === 'text' ? 'Text' : 'Media'),
@@ -908,8 +974,8 @@ browser.extension?.isAllowedIncognitoAccess?.()
   .then(allowed => { document.getElementById('privateWarning').hidden = allowed !== false; })
   .catch(() => {});
 
-setInterval(async () => {
-  if (!workingRules) return;
+async function pollSettings() {
+  if (!workingRules || document.visibilityState === 'hidden') return;
   await refreshSnapshot();
   const cards = [...$rules.querySelectorAll('.rule')];
   const lockChanged = cards.some((card, index) => workingRules[index] &&
@@ -924,6 +990,9 @@ setInterval(async () => {
     });
   }
   renderSettings();
-}, 1000);
+}
+
+setInterval(pollSettings, 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') pollSettings(); });
 
 initialLoad();

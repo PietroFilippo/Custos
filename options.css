@@ -189,5 +189,6 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--accent); }
   .panel { padding: 16px; }
   .about-grid { grid-template-columns: 1fr; }
   .group .row .help, .option-row .help, .alias-choices { padding-left: 0; }
+  .lock-popover { right: auto; left: 0; }
   .tabcloser-toast { max-width: calc(100vw - 28px); width: max-content; }
 }
