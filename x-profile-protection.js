@@ -164,10 +164,12 @@
     return out;
   }
 
+  // A link that holds only a picture does not tell whose name this is: it can
+  // be the badge of an account the author is affiliated with.
   function handleWithin(container) {
     for (const link of container.querySelectorAll('a[href^="/"]')) {
       const match = (link.getAttribute('href') || '').match(/^\/([A-Za-z0-9_]{1,15})$/);
-      if (match) return match[1].toLowerCase();
+      if (match && link.textContent.trim()) return match[1].toLowerCase();
     }
     for (const span of container.querySelectorAll('span')) {
       const match = span.textContent.trim().match(/^@([A-Za-z0-9_]{1,15})$/);
@@ -195,6 +197,26 @@
   function profileHandle() {
     const segment = location.pathname.split('/')[1] || '';
     return handlePattern.test(segment) ? segment.toLowerCase() : null;
+  }
+
+  // The part of a profile's header that holds its name and @handle.
+  function profileNameBlock() {
+    const name = document.querySelector('main h1, [data-testid="UserName"]');
+    const known = name?.closest(nameContainerSelector);
+    if (known) return known;
+    let block = name?.parentElement;
+    for (let depth = 0; block && depth < 5; depth += 1, block = block.parentElement) {
+      if (block.matches('article, [role="article"], main, body') || block.querySelector(postTextSelector)) return null;
+      if ([...block.querySelectorAll('[dir="ltr"]')].some(node => /^@[A-Za-z0-9_]{1,15}$/.test(handleText(node)))) return block;
+    }
+    return null;
+  }
+
+  // Whose profile is on the page. X can change the address before it fills the
+  // header with the next account's name and bio: the @handle there tells.
+  function shownProfile() {
+    const header = profileNameBlock();
+    return (header && handleWithin(header)) || profileHandle();
   }
 
   // Hides an element and puts the alias in its place, in X's own font (the
@@ -245,9 +267,10 @@
   function ownerMatches(node, handle) {
     if (node.matches('a')) return (node.getAttribute('href') || '').toLowerCase() === '/' + handle;
     if (node.matches('article')) return authorHandle(node) === handle;
-    const container = node.closest(nameContainerSelector);
-    if (!container || node.dataset.tabcloserHide === 'bio') return true;
-    const current = handleWithin(container);
+    // A bio, and a name outside any name block (the top bar's), belong to the
+    // profile on the page, or to the hover card they are in.
+    const container = node.closest(node.dataset.tabcloserHide === 'bio' ? '[data-testid="HoverCard"]' : nameContainerSelector);
+    const current = container ? handleWithin(container) : shownProfile();
     return !current || current === handle;
   }
 
@@ -345,6 +368,10 @@
     const pageHandle = profileHandle();
     if (!nameApplies(pageHandle) && !document.querySelector('[data-testid="HoverCard"]')) return;
     if (nameApplies(pageHandle)) {
+      // X may have filled the former profile's header with this one's. That
+      // changes no more than texts, which are not watched.
+      const header = profileNameBlock();
+      if (header) applyNamesWithin(header);
       const names = new Set([...marked].filter(node => node.dataset.tabcloserHide === 'name' &&
         node.dataset.tabcloserAliasFor === pageHandle && !node.matches('a')).map(textOf).filter(Boolean));
       for (const heading of document.querySelectorAll('h2[role="heading"]')) {

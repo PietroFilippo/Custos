@@ -330,6 +330,74 @@ test('X 2026 markup: a flagged profile page hides its name, bio, and website wit
   } finally { h.close(); }
 });
 
+// The same page, as captured with the badge of an affiliated account beside the name.
+const profilePage2026 = (handle, name, bio) => `
+  <main>
+    <div><div><div><span><div dir="auto" id="top-name">${name}</div></span></div><div>720 posts</div></div></div>
+    <div id="header">
+      <div><div><span><h1 dir="auto" id="profile-name">${name}</h1><div><span aria-label="Verified account" role="button"></span>
+        <a aria-label="X" href="/X" id="badge"><img src="https://pbs.twimg.com/profile_images/195/x_normal.jpg" alt="X"></a></div></span>
+        <span><span dir="ltr" id="profile-handle">@${handle}</span></span></div></div>
+      <div dir="auto" id="profile-bio"><span>${bio}</span></div>
+      <div><a href="/${handle}/following"><div><span>1</span> <span>Following</span></div></a></div>
+    </div>
+    <div id="posts"></div>
+  </main>`;
+
+test('X 2026 markup: the badge beside a flagged account’s name does not keep the name readable', async () => {
+  const h = await start(flaggedProfile, { url: 'https://x.com/Spicy_One', html: profilePage2026('Spicy_One', 'Spicy name', 'explicit bio') });
+  try {
+    assert.equal(h.document.getElementById('profile-name').dataset.tabcloserHide, 'name');
+    assert.ok(h.document.getElementById('profile-handle').closest('[data-tabcloser-hide="handle"]'));
+    assert.equal(h.document.getElementById('top-name').dataset.tabcloserHide, 'name');
+    assert.equal(h.document.getElementById('badge').hasAttribute('data-tabcloser-hide'), false);
+  } finally { h.close(); }
+});
+
+test('X 2026 markup: a profile header X fills with the next account’s hides only what is that account’s', async () => {
+  const known = [...accounts, { handle: 'spicy_two', id: '779', flagged: true, marker: false, following: false, avatarKey: null, bannerKey: null }];
+  const h = await start(flaggedProfile, { url: 'https://x.com/Spicy_One', html: profilePage2026('Spicy_One', 'Spicy name', 'explicit bio'), known });
+  try {
+    const hidden = () => ['top-name', 'profile-name', 'profile-bio'].map(id => h.document.getElementById(id).dataset.tabcloserHide || 'shown');
+    const visit = async (from, to, name, bio) => {
+      // X changes the address first, then the texts and links in place, and then adds posts.
+      h.window.history.pushState({}, '', '/' + to);
+      h.document.getElementById('posts').append(h.document.createElement('div'));
+      await h.settle();
+      const meanwhile = hidden();
+      for (const id of ['top-name', 'profile-name']) h.document.getElementById(id).firstChild.nodeValue = name;
+      h.document.getElementById('profile-handle').firstChild.nodeValue = '@' + to;
+      h.document.querySelector('#profile-bio span').firstChild.nodeValue = bio;
+      for (const link of h.document.querySelectorAll('#header a[href^="/' + from + '"]')) link.setAttribute('href', link.getAttribute('href').replace(from, to));
+      await h.settle();
+      return meanwhile;
+    };
+    assert.deepEqual(hidden(), ['name', 'name', 'bio']);
+    assert.deepEqual(await visit('Spicy_One', 'friend', 'Friend', 'I like gardens'), ['name', 'name', 'bio'], 'the flagged account’s stay hidden until they are gone');
+    assert.deepEqual(hidden(), ['shown', 'shown', 'shown'], 'a harmless account is shown');
+    assert.equal(h.document.querySelector('.tabcloser-alias, .tabcloser-bio-notice'), null);
+    await visit('friend', 'Spicy_Two', 'Another name', 'another bio');
+    assert.deepEqual(hidden(), ['name', 'name', 'bio'], 'the next flagged one is hidden again');
+    assert.equal(h.document.querySelectorAll('.tabcloser-bio-notice').length, 1);
+    await visit('Spicy_Two', 'Spicy_One', 'Spicy name', 'explicit bio');
+    assert.deepEqual(hidden(), ['name', 'name', 'bio'], 'from one flagged account to another');
+    const aliases = [...h.document.querySelectorAll('.tabcloser-alias')];
+    assert.equal(aliases.length, 2);
+    assert.ok(aliases.every(alias => alias.nextElementSibling.dataset.tabcloserAliasFor === 'spicy_one'));
+  } finally { h.close(); }
+  const other = await start(flaggedProfile, { url: 'https://x.com/friend', html: profilePage2026('friend', 'Friend', 'I like gardens'), known });
+  try {
+    const { document } = other;
+    other.window.history.pushState({}, '', '/Spicy_Two');
+    await other.settle();
+    for (const id of ['top-name', 'profile-name']) document.getElementById(id).firstChild.nodeValue = 'Another name';
+    document.getElementById('profile-handle').firstChild.nodeValue = '@Spicy_Two';
+    document.querySelector('#header a[href$="/following"]').setAttribute('href', '/Spicy_Two/following');
+    await other.settle();
+    assert.deepEqual(['top-name', 'profile-name', 'profile-bio'].map(id => document.getElementById(id).dataset.tabcloserHide), ['name', 'name', 'bio'], 'from a harmless account');
+  } finally { other.close(); }
+});
+
 test('X 2026 markup: replies by a flagged account collapse; the focal post and other replies stay', async () => {
   const html = `<main>${post2026(500, 'friend', 'Friend', 'focal post')}${post2026(501, 'Spicy_One', 'Spicy name', 'reply text')}${post2026(502, 'friend', 'Friend', 'friendly reply')}</main>`;
   const h = await start(flaggedProfile, { url: 'https://x.com/friend/status/500', html });
