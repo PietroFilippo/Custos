@@ -10,7 +10,7 @@ Custos uses this image classifier to hide adult media on X that carries no label
 
 ## Where it comes from
 
-The model is [`OwenElliott/image-safety-classifier-xs`](https://huggingface.co/OwenElliott/image-safety-classifier-xs), revision `2b33625727f94d117e9896bec2521d8fa030caa2` (MIT License): a SwiftFormer-XS with 3.5 million parameters. It is itself a fine-tune of [`timm/swiftformer_xs.dist_in1k`](https://huggingface.co/timm/swiftformer_xs.dist_in1k), revision `ac0196f198e58c82183a67f5f5c0952421b3e6ac` (Apache License 2.0).
+The model is [`OwenElliott/image-safety-classifier-xs`](https://huggingface.co/OwenElliott/image-safety-classifier-xs), revision `2b33625727f94d117e9896bec2521d8fa030caa2` (MIT License): a SwiftFormer-XS with 3.0 million parameters. It is itself a fine-tune of [`timm/swiftformer_xs.dist_in1k`](https://huggingface.co/timm/swiftformer_xs.dist_in1k), revision `ac0196f198e58c82183a67f5f5c0952421b3e6ac` (Apache License 2.0).
 
 It looks at a 224 × 224 picture and returns three probabilities: `NSFL` (gore), `NSFW`, and `SFW`. Custos acts on `NSFW` alone; `x-verdict.js` holds the cutoffs.
 
@@ -50,7 +50,7 @@ Measured in Zen through the extension's own code, hidden at **Balanced**:
 |---|---|---|
 | Adult pictures from X (148, of which 136 were used above) | 94 | 145 |
 | Photos posted by 49 official accounts (233) | 3 | 1 |
-| Videos posted by them (96) | 22 | 4 |
+| Videos posted by them (94; 96 for the NSFWJS model) | 22 | 5 |
 
 Each picture judged by a layer fitted without it (five folds), hidden at Balanced:
 
@@ -61,5 +61,7 @@ Each picture judged by a layer fitted without it (five folds), hidden at Balance
 | Photos, screenshots, and the like (5,512) | 9.6% | 1.0% |
 | Ordinary drawings (3,636) | 0.2% | 0.9% |
 | Suggestive drawings (2,022) | 0.4% | 6.4% |
+
+This second table was computed outside the browser, where pictures are scaled in another way. That is why the NSFWJS model finds more of the adult pictures here than in the first table.
 
 The gain on drawings has a price: suggestive but not explicit ones are hidden more often than before. The adult test set is small, so treat its percentages as rough. The model will still miss some media and hide some that is harmless.

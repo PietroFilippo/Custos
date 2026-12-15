@@ -5,7 +5,7 @@ Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in st
 ## Basics
 
 - **Name:** Custos – Porn Blocker & NSFW Filter (the listing name; the add-on itself is still called Custos in Firefox). A plain name rarely comes up in search, so the subtitle carries the words people search for. AMO allows up to 50 characters. After uploading a new version, check the listing name is unchanged; if an upload ever resets it to the manifest's name, set it again in the Developer Hub.
-- **Slug:** `custos`. Submitted on 6 October 2026 through the API (`web-ext sign --channel listed --amo-metadata`), version 0.5.0 from tag `v0.5.0`. The privacy policy and the first screenshot were added through the AMO API; the API allows roughly one screenshot upload per hour, so add the others in the Developer Hub (Edit Product Page → Media).
+- **Slug:** `custos`. Submitted on 6 October 2026 through the API (`web-ext sign --channel listed --amo-metadata`), version 0.5.0 from tag `v0.5.0`. With 0.5.1, also update the description, the privacy policy, and screenshots 1, 4, 5, and 6. The privacy policy and the first screenshot were added through the AMO API; the API allows roughly one screenshot upload per hour, so add the others in the Developer Hub (Edit Product Page → Media).
 - **Categories:** Privacy & Security; Social & Communication
 - **Tags:** content blocker, privacy, social media, twitter (AMO accepts only tags from its fixed list)
 - **Compatibility:** Firefox (desktop) only. Leave **Firefox for Android** unchecked: Custos relies on the context menu and window-focus APIs, which Android lacks. The `gecko_android` key in the manifest exists only to keep `web-ext lint` quiet about `data_collection_permissions`.
@@ -23,7 +23,7 @@ Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in st
 
 > Custos (Latin for “guardian”) helps you keep custody of the eyes while you browse.
 >
-> **Site timers.** Give a site a daily-use limit that counts only while its tab is focused. At the limit its tabs close, and it can stay blocked for a while. The block page has no unblock button.
+> **Site timers.** Give a site a time limit that counts only while its tab is focused. At the limit its tabs close, and it can stay blocked for a while. The block page has no unblock button.
 >
 > **Adult websites.** Block about 937,000 known pornography domains from a list bundled with the add-on, and keep Google, Bing, DuckDuckGo, and Brave Search on SafeSearch. Matching happens on your device.
 >
@@ -31,7 +31,7 @@ Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in st
 >
 > **Profile protection.** Blur the profile pictures and banners of accounts X marks as sensitive (or of everyone you don't follow), replace their names with an alias, and fold their replies.
 >
-> **Locks.** Lock any protection for an hour, a day, a week, 30 days, or until a date. While locked, the protection itself can only get stricter, and how hidden content is shown stays your choice. Changing the system clock does not end a lock early.
+> **Locks.** Lock site timers, adult-site blocking, X protection, and the reveal allowance for an hour, a day, a week, 30 days, or until a date. While locked, the protection itself can only get stricter, and how hidden content is shown stays your choice. Changing the system clock does not end a lock early.
 >
 > **Friction instead of loopholes.** A brief hold-to-reveal with a small daily allowance, and “Not sensitive” marks for classifier mistakes that only take effect a day later.
 >
@@ -51,7 +51,7 @@ AMO search only matches a listing in the language it is written in, so the listi
 
 ### Summary
 
-> Bloqueie sites pornográficos, limite o tempo em sites que distraem e esconda mídia NSFW no X (Twitter) com detecção no próprio dispositivo. Travas impedem afrouxar as configurações num momento de fraqueza. Nada sai do seu navegador.
+> Bloqueie sites pornográficos, limite o tempo em sites que distraem e esconda mídia NSFW no X (Twitter) com detecção no próprio dispositivo. Travas impedem afrouxar as configurações num momento de fraqueza. Nada do que você navega sai do navegador.
 
 ### Description
 
@@ -65,17 +65,41 @@ AMO search only matches a listing in the language it is written in, so the listi
 >
 > **Proteção de perfis.** Desfoque as fotos de perfil e as capas de contas que o X marca como sensíveis (ou de todos que você não segue), troque os nomes delas por um apelido e recolha as respostas delas.
 >
-> **Travas.** Trave qualquer proteção por uma hora, um dia, uma semana, 30 dias ou até uma data. Enquanto travada, a proteção só pode ficar mais rígida, e a forma como o conteúdo escondido aparece continua sendo escolha sua. Mudar o relógio do sistema não encerra uma trava antes da hora.
+> **Travas.** Trave os limites de tempo, o bloqueio de sites adultos, a proteção no X e a cota de revelação por uma hora, um dia, uma semana, 30 dias ou até uma data. Enquanto travada, a proteção só pode ficar mais rígida, e a forma como o conteúdo escondido aparece continua sendo escolha sua. Mudar o relógio do sistema não encerra uma trava antes da hora.
 >
 > **Atrito em vez de brechas.** Uma revelação rápida segurando um botão, com uma pequena cota diária, e marcações de “não sensível” para erros do classificador, que só valem um dia depois.
 >
-> **Privado por design.** Sem conta, sem análises, sem servidor. A mídia é verificada no seu dispositivo e descartada; as configurações ficam no seu navegador.
+> **Privado por design.** Sem conta, sem telemetria, sem servidor. A mídia é verificada no seu dispositivo e descartada; as configurações ficam no seu navegador.
 >
 > **Atenção:** a detecção automática não é perfeita. Ela pode esconder mídia inofensiva e deixar passar mídia sensível, e a lista de domínios pode bloquear um site inofensivo ou não conhecer um site novo. O Custos reduz a exposição; não garante que nada passe.
 >
 > A interface da extensão está em inglês.
 >
 > Código aberto (MIT): https://github.com/PietroFilippo/Custos
+
+## Release notes for 0.5.1
+
+### English
+
+> X changed its website in late 2026, and Custos stopped protecting it. This version works with the new X.
+>
+> - A new on-device classifier also recognizes drawn and 3D-rendered adult media, which the old one could not see, and hides far fewer harmless videos. In return, drawings that are suggestive but not explicit are hidden more often; Lenient hides fewer of them.
+> - Media is checked sooner after you open X, and checking videos downloads much less.
+> - Several ways a video could show without a full check are closed, and a harmless video goes on playing once its check is done.
+> - Locks and site blocks hold up better when the system clock is changed.
+>
+> Your settings, locks, hides, and marks are kept. If you marked a video “Not sensitive” whose cover picture was chosen by its author, Custos may hide it again; you can mark it once more.
+
+### Portuguese (pt-BR)
+
+> O X mudou seu site no fim de 2026, e o Custos deixou de protegê-lo. Esta versão funciona com o novo X.
+>
+> - Um novo classificador no dispositivo também reconhece mídia adulta desenhada ou feita em 3D, que o antigo não via, e esconde bem menos vídeos inofensivos. Em troca, desenhos sugestivos mas não explícitos são escondidos com mais frequência; a sensibilidade Lenient esconde menos deles.
+> - A mídia é verificada mais cedo depois de abrir o X, e verificar vídeos baixa bem menos dados.
+> - Foram fechados vários casos em que um vídeo podia aparecer sem uma verificação completa, e um vídeo inofensivo continua tocando quando a verificação termina.
+> - As travas e os bloqueios de sites resistem melhor a mudanças no relógio do sistema.
+>
+> Suas configurações, travas, itens escondidos e marcações são mantidos. Se você marcou como “não sensível” um vídeo cuja capa foi escolhida pelo autor, o Custos pode escondê-lo de novo; basta marcá-lo outra vez.
 
 ## Screenshots to upload
 
@@ -91,9 +115,9 @@ The files are in [docs/screenshots/](screenshots/), 1280×800, in upload order. 
 
 ## Notes for reviewers
 
-> **Source code.** The upload contains code bundled by esbuild (`classifier-runtime.js`, `classifier-worker.js`: `@tensorflow/tfjs-core`, `@tensorflow/tfjs-converter`, and the WebGL/WASM/CPU backends from TensorFlow.js 4.22.0, loading the image classifier in `model/`). The model is data, not code: a SwiftFormer-XS from <https://huggingface.co/OwenElliott/image-safety-classifier-xs> (MIT), converted to a TensorFlow.js graph by `scripts/convert-model.mjs`; `model/README.md` has the details. The attached source archive is the tagged repository. To reproduce the package: Node.js 22, npm 10, then `npm ci` and `npm run package`; the result is `artifacts/custos-<version>.zip` (the extension files are in `dist/`). Every other file is copied with LF line endings and otherwise unchanged. No build step downloads anything.
+> **Source code.** The upload contains code bundled by esbuild (`classifier-runtime.js`, `classifier-worker.js`: `@tensorflow/tfjs-core`, `@tensorflow/tfjs-converter`, and the WebGL/WASM/CPU backends from TensorFlow.js 4.22.0, loading the image classifier in `model/`). The model is data, not code: a SwiftFormer-XS from <https://huggingface.co/OwenElliott/image-safety-classifier-xs> (MIT), converted to a TensorFlow.js graph by `scripts/convert-model.mjs`; `model/README.md` has the details. The attached source archive is the tagged repository. To reproduce the package: Node.js 22, npm 10, then `npm ci` and `npm run package`; the result is `artifacts/custos-<version>.zip` (the extension files are in `dist/`). The paintings in `assets/sacred-art/` are re-encoded at JPEG quality 82 (one that would not get smaller stays as it is), `sacred-art-list.js` is generated from `assets/sacred-art/CREDITS.json`, and the files in `wasm/` come unchanged from the npm package `@tensorflow/tfjs-backend-wasm`. Every other file is copied with LF line endings and otherwise unchanged. No build step downloads anything.
 >
-> **Permissions.** Host access to all sites: site timers and adult-domain blocking apply to any site the user adds or the bundled list contains. `webRequestBlocking`: block adult domains, enforce active site-timer cooldowns (including subframes), and redirect search pages to SafeSearch before they load. `webRequestFilterResponse`: read X's GraphQL responses (on `x.com`, `api.x.com`, `twitter.com`, and `api.twitter.com`) for X's own sensitive-media labels and account flags; responses are passed through unchanged. Server-rendered X page payloads are parsed locally in the background page using the same extractor. `scripting`: start the content scripts in X tabs that were open before the add-on started. `menus`: “Custos: hide…” items on X. `alarms`: cooldowns, time saving, and delayed marks.
+> **Permissions.** Host access to all sites: site timers and adult-domain blocking apply to any site the user adds or the bundled list contains. `webRequestBlocking`: block adult domains, enforce active site-timer cooldowns (including subframes), and redirect search pages to SafeSearch before they load. `webRequestFilterResponse`: read X's GraphQL responses (on `x.com`, `api.x.com`, `twitter.com`, and `api.twitter.com`) for X's own sensitive-media labels and account flags; responses are passed through unchanged. Server-rendered X page payloads are parsed locally in the background page using the same extractor. `scripting`: start the content scripts in X tabs that were open before the add-on started. `menus`: “Custos: hide…” items on X. `alarms`: closing a site's tabs at its limit, saving counted time, and delayed marks.
 >
 > **CSP.** `wasm-unsafe-eval` is required by the bundled TensorFlow.js WebAssembly backend (`wasm/`), the fallback when WebGL is unavailable. No remote code is loaded; the model, WebAssembly binaries, and domain list are packaged.
 >

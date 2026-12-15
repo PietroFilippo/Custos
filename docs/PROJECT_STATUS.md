@@ -44,6 +44,8 @@ Changes:
 - **The videos that escaped,** replayed in Zen through the built extension: the two last reported and one from the report before. Their thumbnails are X's own; the clips were made from the pictures in the report, which holds no video addresses. Balanced and Strict hide all three, as tiles and once opened, also when X's data arrives late. Lenient hides the two 3D-rendered ones and shows the 2D one.
 - **Real clips:** all 94 clips from official accounts that were tried get checked. A page of 24 takes 1.4–2.0 s, 2.2–2.6 s after a cold start, and 8, 19, and 70 s at 8, 3, and 1 Mbps. Balanced hides five of the 94, all taken to be harmless.
 - **Random pages:** 2,610 in jsdom and 70 in Zen, with late data, failed checks, labels, changed settings, reused and re-added elements, pages that arrive in pieces, and players started one at a time as X does. None showed media that should be hidden, left harmless media covered, or let a covered video play. A further 400 pages with players that have no thumbnail ran only into the limit named below.
+- **Firefox itself,** with official builds: 140 (the oldest one supported), the 153 ESR, and 162. The escaped videos give the same verdicts as in Zen, and a video whose check was still running when X started it goes on. In 140 the live check has no failures either, and the settings page, the popup, and the block page look and work as they should.
+- **Update from 0.5.0,** in Firefox 140 and 162, with an X tab open: the released version got site rules, locks, settings, manual hides, and marks, closed and blocked a site itself, and was then replaced by this build. Nothing stored changed, every lock still refuses what it should, the blocked site and the adult sites stay blocked, and the open tab is covered again without a reload. The update asks for no new permission.
 - **“Not sensitive” marks on videos** work with X's real files, which had not been verified before. The background samples a clip in under a second; two borderline clips were accepted and shown without a reload once the wait was over (shortened for this test), and two confident ones were refused.
 
 Open:
@@ -56,6 +58,8 @@ Known limits:
 - With X labels only, an element that X reuses for another post keeps its cover.
 - A player is shown after three failed checks, so that a check that keeps failing never hides a video for good. A player without a thumbnail, in a post with several videos, cannot be told apart from the others and ends there too; none was seen on X.
 - Lenient misses more: it hides 134 of the 148 adult pictures, and shows the 2D video above.
+- When Firefox replaces Custos with a new version, it first takes away the old one's styles. Hidden media in an open X tab then shows for about 0.15 s, until the new version covers it.
+- A mark made in 0.5.0 on a video with a thumbnail its author chose holds for that picture only, because 0.5.0 never looked at the video's frames. The video is hidden again if its frames call for it, and can be marked again.
 
 ## Previous milestone: 0.5.0
 

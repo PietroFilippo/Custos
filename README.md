@@ -12,7 +12,7 @@
 - **Adult websites.** Optional blocking of about 937,000 known pornography domains from a list bundled with the extension, plus optional SafeSearch on Google, Bing, DuckDuckGo, and Brave Search.
 - **X protection.** Hides sensitive images, GIFs, videos, and link-preview images on x.com, using X's own labels and, optionally, a local adult-content classifier. Hidden media is blurred, or covered with a public-domain sacred painting.
 - **Profile protection on X.** Optionally blurs profile pictures and banners, replaces the names of accounts X flags as sensitive with an alias, and folds their replies.
-- **Locks.** Any protection can be locked for an hour, a day, a week, 30 days, or until a date. While locked, the protection itself can only get stricter; choices about how hidden content is shown stay editable.
+- **Locks.** Site timers, adult-site blocking, X protection, and the reveal allowance can be locked for an hour, a day, a week, 30 days, or until a date. While locked, the protection itself can only get stricter; SafeSearch, profile protection, and choices about how hidden content is shown stay editable.
 - **Friction, not loopholes.** Brief hold-to-reveal with a small daily allowance, and “Not sensitive” marks for classifier mistakes that only take effect a day later.
 
 ## Install
@@ -34,7 +34,7 @@ Click the toolbar icon for a status summary, and **Open settings** to change any
 - Time counts only while the site's tab is focused; switching tabs or windows pauses it. At the limit, every tab of that site closes.
 - Cooldowns cover subdomains too: a subdomain cannot escape a blocked parent domain, and the latest expiry wins.
 - Reset a timer or unblock a site early from settings. **Unblock now** asks for a second click. Deleting a site offers Undo for a few seconds.
-- **Lock…** protects an enabled rule. While it is locked the rule can only get stricter: a lower limit, a longer block, or locking early unblock. Its domain, enable switch, deletion, and timer reset are unavailable. Turn on **Lock also prevents “Unblock now”** before locking to remove early unblocking as well.
+- **Lock…** protects an enabled rule. While it is locked the rule can only get stricter: a lower limit, a longer block, or locking early unblock. Its domain, enable switch, deletion, and timer reset are unavailable. In a new rule **A lock also prevents “Unblock now”** is on, so its block cannot be ended early during a lock either; turn it off before locking to keep early unblocking.
 - Addresses with a trailing dot (`x.com.`) load as the plain host, so they cannot escape timers, cooldowns, or X protection.
 
 ### Adult websites and SafeSearch
