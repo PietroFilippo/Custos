@@ -17,7 +17,7 @@
   // scrolling. clip-path keeps the blur from spilling past the edges.
   const allAvatars = ['[data-testid^="UserAvatar-Container-"]', 'img[src*="/profile_images/"]'];
   const allBanners = ['a[href$="/header_photo"]', 'img[src*="/profile_banners/"]'];
-  const avatarBlur = 'filter: blur(var(--tabcloser-avatar-blur, 6px)) saturate(0.6) !important; clip-path: inset(0 round 9999px) !important;';
+  const avatarBlur = 'filter: blur(var(--tabcloser-avatar-blur, 6px)) saturate(0.6) brightness(var(--tabcloser-avatar-dim, 1)) !important; clip-path: inset(0 round 9999px) !important;';
   const bannerBlur = 'filter: blur(36px) saturate(0.6) brightness(0.7) !important; clip-path: inset(0) !important;';
   const accounts = new Map();
   const style = document.createElement('style');
@@ -148,6 +148,9 @@
 
   // Emoji in names are images, so their alt text counts as text.
   const textOf = element => (element.textContent + [...element.querySelectorAll('img[alt]')].map(image => image.alt).join('')).trim();
+  // A @handle has no emoji, and a profile picture's alt text is the @handle:
+  // handles are matched on plain text, so a picture is never taken for one.
+  const handleText = element => element.textContent.trim();
 
   // The display name is the first text block that is not the @handle.
   function nameElement(container) {
@@ -265,7 +268,7 @@
     const blocks = new Set();
     for (const node of within(target, '[dir="ltr"]')) {
       if (node.closest(nameContainerSelector) || extensionOwnedElement(node)) continue;
-      const match = textOf(node).match(/^@([A-Za-z0-9_]{1,15})$/);
+      const match = handleText(node).match(/^@([A-Za-z0-9_]{1,15})$/);
       if (!match || !nameApplies(match[1].toLowerCase())) continue;
       let current = node.parentElement;
       for (let depth = 0; current && depth < 5; depth += 1, current = current.parentElement) {
@@ -289,7 +292,7 @@
       if (name && name.dataset.tabcloserHide !== 'name') showAlias(name, handle);
       // Handles of adult accounts are often explicit too, so they go as well.
       for (const node of container.querySelectorAll('div[dir], span')) {
-        if (!node.closest('[data-tabcloser-hide="handle"], .tabcloser-alias') && textOf(node).toLowerCase() === '@' + handle) {
+        if (!node.closest('[data-tabcloser-hide="handle"], .tabcloser-alias') && handleText(node).toLowerCase() === '@' + handle) {
           hideFor(node, 'handle', handle);
         }
       }
@@ -298,7 +301,7 @@
     for (const link of within(target, 'a[href^="/"]')) {
       if (link.dataset.tabcloserHide === 'name' || link.closest(nameContainerSelector + ', .tabcloser-controls')) continue;
       const handle = (link.getAttribute('href') || '').match(/^\/([A-Za-z0-9_]{1,15})$/)?.[1].toLowerCase();
-      if (nameApplies(handle) && textOf(link).toLowerCase() === '@' + handle) showAlias(link, handle);
+      if (nameApplies(handle) && handleText(link).toLowerCase() === '@' + handle) showAlias(link, handle);
     }
   }
 
@@ -379,6 +382,26 @@
     }
     return null;
   }
+
+  // A blurred picture or banner never opens in X's viewer, where it would be
+  // shown large. X acts when the pointer goes down, so presses stop as well.
+  function blurredPictureLink(target) {
+    const link = target instanceof Element ? target.closest('a[href]') : null;
+    if (!link || !/^\/[A-Za-z0-9_]{1,15}\/(?:header_)?photo$/i.test(link.getAttribute('href') || '')) return null;
+    return [link, ...link.querySelectorAll('img, [data-testid^="UserAvatar-Container-"]')]
+      .some(element => getComputedStyle(element).filter.includes('blur(')) ? link : null;
+  }
+
+  function keepPictureShut(event) {
+    if (config.images === 'off' || !blurredPictureLink(event.target)) return;
+    if (['click', 'auxclick', 'dblclick'].includes(event.type)) event.preventDefault();
+    event.stopImmediatePropagation();
+    event.stopPropagation();
+  }
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
+    window.addEventListener(type, keepPictureShut, { capture: true, passive: true });
+  }
+  for (const type of ['click', 'auxclick', 'dblclick']) window.addEventListener(type, keepPictureShut, true);
 
   function isolate(element) {
     for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup']) {

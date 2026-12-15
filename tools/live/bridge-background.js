@@ -138,7 +138,10 @@
   async function label(message, port) {
     // Pretend X labeled these posts sensitive, to see where covers land.
     const tweetIds = (Array.isArray(message.tweetIds) ? message.tweetIds : []).filter(id => /^\d{1,30}$/.test(id)).slice(0, 500);
-    const metadata = { urls: [], tweetIds, accounts: [], videoSourcesByTweetId: {}, videoSourcesByPoster: {} };
+    // And, if asked, that X flagged these accounts, for profile protection.
+    const accounts = (Array.isArray(message.handles) ? message.handles : []).filter(handle => /^[A-Za-z0-9_]{1,15}$/.test(handle))
+      .slice(0, 50).map(handle => ({ handle, flagged: true }));
+    const metadata = { urls: [], tweetIds, accounts, videoSourcesByTweetId: {}, videoSourcesByPoster: {} };
     const tabId = port?.sender?.tab?.id;
     const tabs = Number.isInteger(tabId) ? [{ id: tabId }] : await browser.tabs.query({ url: xTabUrlPatterns });
     await Promise.all(tabs.map(tab => browser.tabs.sendMessage(tab.id, { type: 'xSensitiveMediaMetadata', metadata }).catch(() => {})));

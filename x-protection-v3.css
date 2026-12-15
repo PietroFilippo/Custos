@@ -331,9 +331,11 @@ html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-engag
 }
 
 /* Profile protection. Picture and banner blur rules are generated per account
-   by x-profile-protection.js; larger pictures get a stronger radius. */
+   by x-profile-protection.js; larger pictures get a stronger radius. A blurred
+   picture does not open in X's viewer; one shown in any dialog anyway is
+   blurred and dimmed as strongly as a banner. */
 a[href$="/photo"] { --tabcloser-avatar-blur: 16px; }
-[aria-modal="true"] { --tabcloser-avatar-blur: 40px; }
+[aria-modal="true"], [role="dialog"], dialog { --tabcloser-avatar-blur: 40px; --tabcloser-avatar-dim: 0.7; }
 [data-tabcloser-hide] { display: none !important; }
 .tabcloser-bio-notice { color: var(--tabcloser-muted) !important; font-size: 14px !important; font-style: italic !important; margin: 8px 0 !important; }
 .tabcloser-alias { white-space: nowrap !important; }

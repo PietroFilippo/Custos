@@ -305,3 +305,56 @@ test('X 2026 markup: replies by a flagged account collapse; the focal post and o
     assert.equal(h.document.querySelector('#post-500 [data-tabcloser-collapsed], #post-502 [data-tabcloser-collapsed]'), null);
   } finally { h.close(); }
 });
+
+// As captured in December 2026: the avatar is a link to the profile beside the
+// author line, and its picture's alt text is the @handle.
+const post2026WithAvatar = (id, handle, name, text) => `
+  <div role="article" data-href="/${handle}/status/${id}" id="post-${id}">
+    <article role="none">
+      <div class="-ms-12 -mb-5 flex min-w-0 items-start gap-2">
+        <div class="relative z-10 shrink-0"><a tabindex="-1" href="/${handle}" id="avatar-${id}"><div class="x-avatar">
+          <img alt="@${handle}" src="https://pbs.twimg.com/profile_images/9001/a_normal.jpg"></div></a></div>
+        <div class="flex items-center gap-1 min-w-0" id="_R_${id}_-author">
+          <span class="flex"><a href="/${handle}"><div dir="auto" id="name-${id}">${name}</div></a><div><span aria-label="Verified account" role="button"></span></div></span>
+          <span class="flex"><a tabindex="-1" href="/${handle}"><span dir="ltr" id="handle-${id}">@${handle}</span></a></span>
+        </div>
+      </div>
+      <div dir="auto" lang="en"><span id="_R_${id}_-text">${text}</span></div>
+    </article>
+  </div>`;
+
+test('X 2026 markup: a flagged author gets one alias in the name, and the profile picture stays', async () => {
+  const h = await start(flaggedProfile, { url: 'https://x.com/home', html: `<main>${post2026WithAvatar(600, 'Spicy_One', 'Spicy name', 'a post')}</main>` });
+  try {
+    const avatar = h.document.getElementById('avatar-600');
+    assert.equal(avatar.hasAttribute('data-tabcloser-hide'), false, 'the picture link is not taken for a @handle mention');
+    const aliases = [...h.document.querySelectorAll('#post-600 .tabcloser-alias')];
+    assert.equal(aliases.length, 1, 'one alias, where the name was');
+    assert.equal(aliases[0].nextElementSibling?.id, 'name-600');
+    assert.match(aliases[0].textContent, /^[A-Z][a-z]+ ✝$/);
+    assert.ok(h.document.getElementById('handle-600').closest('[data-tabcloser-hide="handle"]'), 'the handle is hidden');
+  } finally { h.close(); }
+});
+
+test('a blurred profile picture or banner never opens in X’s viewer; a clear one does', async () => {
+  const html = `<main>
+    <a href="/Spicy_One/header_photo" id="spicy-banner"><div><img src="https://pbs.twimg.com/profile_banners/777/1/1500x500"></div></a>
+    <a aria-label="Opens profile photo" href="/Spicy_One/photo"><div class="x-avatar"><img id="spicy-picture" alt="@Spicy_One" src="https://pbs.twimg.com/profile_images/9001/a_400x400.jpg"></div></a>
+    <a aria-label="Opens profile photo" href="/friend/photo"><div class="x-avatar"><img id="friend-picture" alt="@friend" src="https://pbs.twimg.com/profile_images/42/b_400x400.jpg"></div></a>
+  </main>`;
+  const h = await start(flaggedProfile, { url: 'https://x.com/Spicy_One', html });
+  try {
+    const seen = [];
+    for (const type of ['pointerdown', 'mousedown', 'click']) h.document.querySelector('main').addEventListener(type, () => seen.push(type));
+    const press = element => ['pointerdown', 'mousedown', 'click'].map(type => {
+      const event = new h.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.deepEqual(press(h.document.getElementById('spicy-picture')).at(-1), true, 'the click does not follow the link');
+    press(h.document.querySelector('#spicy-banner img'));
+    assert.deepEqual(seen, [], 'X never sees a press on a blurred picture or banner');
+    assert.deepEqual(press(h.document.getElementById('friend-picture')), [false, false, false]);
+    assert.deepEqual(seen, ['pointerdown', 'mousedown', 'click'], 'a clear picture opens as usual');
+  } finally { h.close(); }
+});
