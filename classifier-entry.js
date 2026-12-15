@@ -4,6 +4,7 @@ const config = globalThis.TabCloserXVerdict;
 const pending = new Map();
 let worker;
 let nextId = 0;
+let lastBackend = 'unknown';
 
 function modelUrl() {
   return browser.runtime.getURL('models/mobilenet_v2_mid/');
@@ -15,6 +16,7 @@ function getWorker() {
     worker.onmessage = event => {
       const message = event.data;
       if (message?.type !== 'result') return;
+      if (typeof message.backend === 'string' && message.backend) lastBackend = message.backend;
       const entry = pending.get(message.id);
       if (!entry) return;
       pending.delete(message.id);
@@ -53,6 +55,7 @@ function classifyImageData(imageData, sensitivity) {
 globalThis.TabCloserClassifier = {
   classifyImageData,
   warmUp: () => { getWorker(); },
+  backend: () => lastBackend,
   modelName: config.MODEL_NAME,
   modelVersion: config.MODEL_VERSION,
 };

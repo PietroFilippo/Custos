@@ -40,7 +40,12 @@ await cp(path.join(root, 'data'), path.join(dist, 'data'), { recursive: true });
 await cp(path.join(root, 'icons'), path.join(dist, 'icons'), { recursive: true });
 // Full license texts of the bundled dependencies (the bundle strips comments).
 await cp(path.join(root, 'licenses'), path.join(dist, 'licenses'), { recursive: true });
-await cp(path.join(root, 'assets'), path.join(dist, 'assets'), { recursive: true });
+// Copy non-JPEG assets; JPEG paintings are written once below after re-encoding
+// instead of copying 67 MB of raw sources only to overwrite them immediately.
+await cp(path.join(root, 'assets'), path.join(dist, 'assets'), {
+  recursive: true,
+  filter: src => !/assets[\\/]+sacred-art[\\/]+.+\.jpe?g$/i.test(src),
+});
 // WebAssembly fallback for the classifier when WebGL is unavailable. The
 // threaded build needs cross-origin isolation, which extension workers lack,
 // so only the plain and SIMD binaries ship.
@@ -151,14 +156,14 @@ await build({
   outfile: path.join(dist, 'classifier-worker.js'),
 });
 
-const manifestPath = path.join(dist, 'manifest.json');
-const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 // The repo root doubles as the dev-loadable extension; it needs every
-// generated runtime asset too.
+// generated runtime asset too. Clean generated asset directories first so
+// stale model shards or wasm binaries never linger.
 await cp(path.join(dist, 'classifier-runtime.js'), path.join(root, 'classifier-runtime.js'));
 await cp(path.join(dist, 'classifier-worker.js'), path.join(root, 'classifier-worker.js'));
 await cp(path.join(dist, 'sacred-art-list.js'), path.join(root, 'sacred-art-list.js'));
+await rm(path.join(root, 'models'), { recursive: true, force: true });
+await rm(path.join(root, 'wasm'), { recursive: true, force: true });
 await cp(path.join(dist, 'models'), path.join(root, 'models'), { recursive: true });
 await cp(path.join(dist, 'wasm'), path.join(root, 'wasm'), { recursive: true });
-await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 console.log('Built extension in ' + dist);

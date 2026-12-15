@@ -54,3 +54,51 @@ test('classifier model assets exist in the loadable extension root', () => {
     assert.ok(fs.statSync(file).size > 0, 'empty model weights: ' + weightPath);
   }
 });
+
+test('built classifier worker loads the bundled model and micro-batches inferences on WASM', async () => {
+  const vm = require('node:vm');
+  const rootDir = path.join(__dirname, '..');
+  const workerPath = path.join(rootDir, 'classifier-worker.js');
+  assert.ok(fs.existsSync(workerPath), 'classifier-worker.js is missing — run `npm run build`');
+  const workerCode = fs.readFileSync(workerPath, 'utf8');
+  const results = [];
+  async function localFetch(url) {
+    const href = typeof url === 'string' ? url : url.url;
+    const rel = new URL(href).pathname.replace(/^\/+/, '');
+    const filePath = path.join(rootDir, rel);
+    const buf = fs.readFileSync(filePath);
+    const mime = filePath.endsWith('.json') ? 'application/json' : filePath.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream';
+    return new Response(buf, { status: 200, headers: { 'content-type': mime } });
+  }
+  const sandbox = {
+    WorkerGlobalScope: function WorkerGlobalScope() {},
+    location: { href: 'moz-extension://custos/classifier-worker.js' },
+    postMessage(msg) { results.push(msg); },
+    navigator: { userAgent: 'Firefox/140.0' },
+    console, URL, Response, Request, Headers, WebAssembly, Float32Array, Int32Array, Uint8Array, Uint8ClampedArray, ArrayBuffer, DataView,
+    TextDecoder, TextEncoder, performance, setTimeout, clearTimeout, queueMicrotask, atob, btoa,
+    fetch: localFetch,
+    crypto: globalThis.crypto,
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(workerCode, sandbox);
+  const modelUrl = 'moz-extension://custos/models/mobilenet_v2_mid/';
+  const makePixels = seed => {
+    const arr = new Uint8ClampedArray(224 * 224 * 4);
+    for (let i = 0; i < arr.length; i += 4) { arr[i] = seed; arr[i + 1] = (seed * 3) & 255; arr[i + 2] = (seed * 7) & 255; arr[i + 3] = 255; }
+    return arr.buffer;
+  };
+  for (let id = 1; id <= 4; id += 1) {
+    sandbox.onmessage({ data: { type: 'classify', id, sensitivity: 'balanced', modelUrl, pixels: makePixels(id * 40), width: 224, height: 224 } });
+  }
+  const deadline = Date.now() + 15000;
+  while (results.length < 4 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
+  assert.equal(results.length, 4, 'all 4 micro-batched requests must settle');
+  for (const res of results) {
+    assert.equal(res.ok, true, res.error || 'worker classification failed');
+    assert.equal(res.backend, 'wasm');
+    assert.equal(res.decision.reason, 'visual');
+    assert.ok(Number.isFinite(res.decision.adultScore));
+  }
+});
