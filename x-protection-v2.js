@@ -97,36 +97,87 @@ function statusIdFor(node) {
   const articleLink = layer && [...layer.querySelectorAll(statusLinkSelector)]
     .find(link => tweetLayerFor(link, article) === layer);
   if (articleLink) return statusIdFromHref(articleLink.getAttribute('href') || '');
+  // X's late-2026 client places the photo/video link as a sibling of the
+  // media's inert wrapper, and on Media-tab grids there is no enclosing
+  // <article>. When genericMediaRootFor claims the outer cell, that link is
+  // inside `node`; when `node` is the inner inert wrapper, it is a sibling
+  // empty overlay anchor.
+  if (node instanceof Element && !pageLevel(node) && !node.matches('article, [role="article"], [role="dialog"], dialog, [aria-modal="true"]')) {
+    const innerIds = new Set();
+    for (const link of node.querySelectorAll(statusLinkSelector)) {
+      const id = statusIdFromHref(link.getAttribute('href') || '');
+      if (id) innerIds.add(id);
+      if (innerIds.size > 1) break;
+    }
+    if (innerIds.size === 1) return [...innerIds][0];
+    let current = node;
+    for (let depth = 0; current && depth < 3; depth += 1, current = current.parentElement) {
+      const parent = current.parentElement;
+      if (!parent || parent.matches?.(mediaCellBoundarySelector)) break;
+      const siblingLink = [...parent.children].find(child =>
+        child !== current &&
+        child.matches?.(mediaLinkSelector) &&
+        !child.querySelector('img, video')
+      );
+      const siblingId = siblingLink ? statusIdFromHref(siblingLink.getAttribute('href') || '') : null;
+      if (siblingId) return siblingId;
+    }
+  }
   return statusIdFromHref(location.pathname);
 }
 
 // X's media-search grid can replace the entire preview with a native mature
 // content warning. Those tiles contain no img/video/data-testid media root, so
 // they need a deliberately narrow root: a real status link whose own rendered
-// text contains one of X's warning phrases. This avoids restoring the old
-// catch-all status/card discovery that classified avatars and emoji.
+// text contains one of X's warning phrases, or (in X's late-2026 sibling-link
+// markup) the single-status tile wrapping an empty overlay status link and a
+// short native warning phrase. This avoids restoring the old catch-all
+// status/card discovery that classified avatars and emoji, and never claims
+// whole posts that merely mention warning words in their text.
 function nativeWarningRootFor(node) {
   if (!(node instanceof Element)) return null;
   if (node.closest('.tabcloser-media-overlay, .tabcloser-lightbox')) return null;
   const link = node.matches(statusLinkSelector) ? node : node.closest(statusLinkSelector);
-  if (!link || !statusIdFromHref(link.getAttribute('href') || '')) return null;
-  return warningPattern.test(link.textContent || '') ? link : null;
+  const linkId = link ? statusIdFromHref(link.getAttribute('href') || '') : null;
+  if (!link || !linkId) return null;
+  if (warningPattern.test(link.textContent || '')) return link;
+  if ((link.textContent || '').trim() || link.querySelector('img, video')) return null;
+  const parent = link.parentElement;
+  if (!parent || parent.matches?.(mediaCellBoundarySelector) || parent.querySelector('article, [role="article"]')) return null;
+  if (coversViewport(parent)) return null;
+  const parentText = (parent.textContent || '').trim();
+  if (!parentText || parentText.length > 140 || !warningPattern.test(parentText)) return null;
+  for (const other of parent.querySelectorAll(statusLinkSelector)) {
+    const otherId = statusIdFromHref(other.getAttribute('href') || '');
+    if (otherId && otherId !== linkId) return null;
+  }
+  return parent;
 }
 
 // Checked for every status link during discovery; parse the URL once per page.
 let mediaSearchHref = null;
 let mediaSearchPage = false;
-function isMediaSearchPage() {
+let mediaGridPage = false;
+function refreshMediaPageFlags() {
   if (location.href !== mediaSearchHref) {
     mediaSearchHref = location.href;
     try {
       const page = new URL(location.href);
       mediaSearchPage = page.pathname === '/search' && page.searchParams.get('f') === 'media';
+      mediaGridPage = mediaSearchPage || /^\/[A-Za-z0-9_]{1,15}\/media\/?$/i.test(page.pathname);
     } catch {
       mediaSearchPage = false;
+      mediaGridPage = false;
     }
   }
+}
+function isMediaSearchPage() {
+  refreshMediaPageFlags();
   return mediaSearchPage;
+}
+function isMediaGridPage() {
+  refreshMediaPageFlags();
+  return mediaGridPage;
 }
 
 function searchMediaRootFor(node) {
@@ -374,21 +425,38 @@ function stableMediaVerificationKey(root) {
   return tweetId + '|' + normalized;
 }
 
-function rememberVerifiedSafeMedia(root) {
+// Separate thumbnail-only safe keys from full video-probe safe keys so a
+// poster-only Media-tab or quote-card tile can never exempt an opened <video>
+// player from real MP4 frame probing.
+function rememberVerifiedSafeMedia(root, fullVideoVerified = false) {
   const key = stableMediaVerificationKey(root);
   if (!key) return;
-  verifiedSafeMediaKeys.delete(key);
-  verifiedSafeMediaKeys.add(key);
-  while (verifiedSafeMediaKeys.size > 500) {
+  const isVideo = isVideoRoot(root);
+  const entries = !isVideo || fullVideoVerified
+    ? ['video|' + key, 'thumb|' + key]
+    : ['thumb|' + key];
+  for (const entry of entries) {
+    verifiedSafeMediaKeys.delete(entry);
+    verifiedSafeMediaKeys.add(entry);
+  }
+  while (verifiedSafeMediaKeys.size > 1000) {
     verifiedSafeMediaKeys.delete(verifiedSafeMediaKeys.values().next().value);
   }
 }
 
 function hasVerifiedSafeMedia(root) {
   const key = stableMediaVerificationKey(root);
-  if (!key || !verifiedSafeMediaKeys.has(key)) return false;
-  verifiedSafeMediaKeys.delete(key);
-  verifiedSafeMediaKeys.add(key);
+  if (!key) return false;
+  const needsFullVideo = mediaElementsWithin(root, 'video').length > 0 ||
+    (isMediaGridPage() && isVideoRoot(root) && !!(directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root))));
+  const videoEntry = 'video|' + key;
+  const thumbEntry = 'thumb|' + key;
+  const matched = verifiedSafeMediaKeys.has(videoEntry)
+    ? videoEntry
+    : (!needsFullVideo && verifiedSafeMediaKeys.has(thumbEntry) ? thumbEntry : null);
+  if (!matched) return false;
+  verifiedSafeMediaKeys.delete(matched);
+  verifiedSafeMediaKeys.add(matched);
   return true;
 }
 
@@ -1495,7 +1563,7 @@ function dropGroupTrigger(root) {
 // With the option on, safe media waits (still covered) until every other
 // media item of its post has a verdict, so one never shows before another
 // hides it.
-function releaseSafe(root, reason, remember) {
+function releaseSafe(root, reason, remember, fullVideoVerified = false) {
   if (groupProtects(root)) {
     setRootState(root, 'protected', 'group');
     return;
@@ -1503,12 +1571,12 @@ function releaseSafe(root, reason, remember) {
   const record = rootRecords.get(root);
   if (settings.groupMedia && record && siblingsUndecided(root)) {
     record.status = 'held';
-    record.release = { reason, remember };
+    record.release = { reason, remember, fullVideoVerified };
     heldRoots.add(root);
     heldTimer ??= setInterval(settleHeldRoots, 500);
     return;
   }
-  if (remember) rememberVerifiedSafeMedia(root);
+  if (remember) rememberVerifiedSafeMedia(root, fullVideoVerified);
   dropGroupTrigger(root);
   setRootState(root, 'safe', reason);
 }
@@ -1529,7 +1597,7 @@ function settleHeldRoots() {
     if (siblingsUndecided(root)) continue;
     heldRoots.delete(root);
     record.status = 'safe';
-    if (record.release?.remember) rememberVerifiedSafeMedia(root);
+    if (record.release?.remember) rememberVerifiedSafeMedia(root, record.release.fullVideoVerified === true);
     dropGroupTrigger(root);
     setRootState(root, 'safe', record.release?.reason || 'visual');
   }
@@ -1577,6 +1645,8 @@ async function classifyRoot(root, fingerprint, token) {
     const markedSafe = !isVideo && marked;
     let releasedByMark = false;
     let thumbnailVerdict = null;
+    let thumbnailMaxScore = 0;
+    let fullVideoVerified = false;
     let videoUnavailableReason = '';
     const recordDecision = (result, source) => rootDecisions.set(root, {
       source, ...result, sensitivity: settings.sensitivity,
@@ -1592,6 +1662,9 @@ async function classifyRoot(root, fingerprint, token) {
         if (normalized) classifiedUrls.add(normalized);
         const result = await classifyImage(image, fingerprint);
         ensureClassificationActive(isActive);
+        if (Number.isFinite(result.adultScore) && result.adultScore > thumbnailMaxScore) {
+          thumbnailMaxScore = result.adultScore;
+        }
         if (result.verdict !== 'safe') {
           if (isVideo && result.reason === 'visual') {
             thumbnailVerdict = result;
@@ -1624,10 +1697,12 @@ async function classifyRoot(root, fingerprint, token) {
 
     // Fast path for videos whose direct MP4 source is already known: probe the
     // video frames immediately instead of downloading and classifying a poster
-    // that a successful probe would discard anyway. If the probe fails or is
-    // incomplete, fall back to classifying the poster lazily.
+    // that a successful probe would discard anyway. Covers both real <video>
+    // players and Media-tab video tiles (whose GraphQL response already gave us
+    // their direct MP4 URL). If the probe fails or is incomplete, fall back to
+    // classifying the thumbnail/poster lazily.
     const videoPosterKeys = new Set(videos.map(v => v.poster && TabCloserXMetadata.normalizeMediaUrl(v.poster)).filter(Boolean));
-    const hasOnlyVideoImages = videos.length > 0 && images.every(image => {
+    const hasOnlyVideoImages = (videos.length > 0 || (isMediaGridPage() && isVideo)) && images.every(image => {
       const src = image.currentSrc || image.src || '';
       return /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(src) ||
         (src && videoPosterKeys.has(TabCloserXMetadata.normalizeMediaUrl(src)));
@@ -1647,8 +1722,10 @@ async function classifyRoot(root, fingerprint, token) {
       await classifyVideoPosters();
     }
 
-    const directVideoSource = immediateDirectVideo || (!marked && isVideo && (videos.length > 0 || thumbnailVerdict)
-      ? await directVideoSourceForRoot(root, true)
+    const suspiciousThumbnail = isVideo && videos.length === 0 &&
+      thumbnailMaxScore >= TabCloserXVerdict.presetValues(settings.sensitivity).threshold * 0.35;
+    const directVideoSource = immediateDirectVideo || (!marked && isVideo && (videos.length > 0 || thumbnailVerdict || isMediaGridPage() || suspiciousThumbnail)
+      ? await directVideoSourceForRoot(root, videos.length > 0 || !!thumbnailVerdict)
       : null);
     ensureClassificationActive(isActive);
     if (directVideoSource) {
@@ -1696,8 +1773,12 @@ async function classifyRoot(root, fingerprint, token) {
       }
       // A successfully checked video can overrule a noisy thumbnail. Failed
       // or incomplete probes never count as evidence to dismiss that thumbnail.
-      if (result.reason === 'visual' && result.samplesChecked >= 3) thumbnailVerdict = null;
-      else videoUnavailableReason = result.probeError || 'Video check incomplete';
+      if (result.reason === 'visual' && result.samplesChecked >= 3) {
+        thumbnailVerdict = null;
+        fullVideoVerified = true;
+      } else {
+        videoUnavailableReason = result.probeError || 'Video check incomplete';
+      }
     }
     if (isVideo && marked) {
       releasedByMark = true;
@@ -1741,7 +1822,7 @@ async function classifyRoot(root, fingerprint, token) {
     }
     // A release by mark is never cached as verified safe: removing the mark
     // must bring the cover back.
-    releaseSafe(root, releasedByMark ? 'marked' : 'visual', !releasedByMark);
+    releaseSafe(root, releasedByMark ? 'marked' : 'visual', !releasedByMark, fullVideoVerified);
   } catch (error) {
     if (isActive()) {
       protectUnsafeResult(root, /timeout/i.test(error?.message || '') ? 'timeout' : 'error');
@@ -2051,10 +2132,15 @@ function requeueSafeRootsForDirectVideoSources(tweetIds) {
     const tweetId = statusIdFor(root);
     if (!mediaElementsWithin(root, 'video').length && rootDecisions.get(root)?.source !== 'video thumbnail') continue;
     if (!tweetId || !tweetIds.has(tweetId)) continue;
+    const verificationKey = stableMediaVerificationKey(root);
+    // Already verified by a complete MP4 frame probe: no need to re-probe.
+    if (verificationKey && verifiedSafeMediaKeys.has('video|' + verificationKey)) continue;
     const record = rootRecords.get(root);
     if (root.dataset.tabcloserMediaState !== 'safe' && record?.status !== 'safe' && rootDecisions.get(root)?.source !== 'video thumbnail') continue;
-    const verificationKey = stableMediaVerificationKey(root);
-    if (verificationKey) verifiedSafeMediaKeys.delete(verificationKey);
+    if (verificationKey) {
+      verifiedSafeMediaKeys.delete('thumb|' + verificationKey);
+      verifiedSafeMediaKeys.delete('video|' + verificationKey);
+    }
     if (record) rootRecords.set(root, { ...record, status: 'stale' });
     discoverRoot(root);
   }
@@ -2062,7 +2148,9 @@ function requeueSafeRootsForDirectVideoSources(tweetIds) {
 function addSensitiveMetadata(metadata) {
   const directVideoTweetIds = new Set();
   for (const [tweetId, source] of Object.entries(metadata?.videoSourcesByTweetId || {})) {
-    if (rememberDirectVideoSource(tweetId, source)) directVideoTweetIds.add(String(tweetId));
+    if (rememberDirectVideoSource(tweetId, source) || directVideoSourcesByTweetId.has(String(tweetId))) {
+      directVideoTweetIds.add(String(tweetId));
+    }
   }
   for (const [rawPoster, entry] of Object.entries(metadata?.videoSourcesByPoster || {})) {
     if (!approvedXMediaUrl(entry?.url) || !/^https:\/\//.test(rawPoster)) continue;

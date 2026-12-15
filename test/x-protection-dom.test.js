@@ -2622,3 +2622,118 @@ test('when direct video source is already known, probe runs without a redundant 
     assert.equal(h.classificationMessages.filter(message => message.kind === 'frame').length, 3);
   } finally { h.dom.window.close(); }
 });
+
+test('a thumbnail-only safe release never exempts the opened <video> player from MP4 frame probing', async () => {
+  const tweetId = '4111000000000000001';
+  const poster = 'https://pbs.twimg.com/amplify_video_thumb/411100/img/sneaky.jpg';
+  const directSource = 'https://video.twimg.com/amplify_video/411100/vid/low.mp4';
+  const h = await startCoordinator(
+    '<main><a id="grid-tile" href="/someone/status/' + tweetId + '/video/1"><img src="' + poster + '"></a></main>',
+    {
+      url: 'https://x.com/home',
+      prepare(window) {
+        const createElement = window.document.createElement.bind(window.document);
+        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
+          const element = createElement(tagName, options);
+          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
+          return element;
+        };
+      },
+      classify: message => message.kind === 'url'
+        ? { verdict: 'safe', reason: 'visual', adultScore: 0.02 }
+        : { verdict: 'protect', reason: 'visual', adultScore: 0.92 },
+    },
+  );
+  try {
+    // 1. Thumbnail-only tile on timeline (no MP4 known yet) is released as safe:
+    const tile = h.window.document.getElementById('grid-tile');
+    assert.equal(tile.dataset.tabcloserMediaState, 'safe');
+    assert.deepEqual(h.classificationMessages.map(m => m.kind), ['url']);
+    // 2. User clicks the tile -> dialog mounts a real <video> with the same poster + TweetDetail delivers MP4:
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { [tweetId]: directSource } },
+    });
+    const dialog = h.window.document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = '<a href="/someone/status/' + tweetId + '/video/1"><div id="opened-video" data-testid="videoComponent"><video poster="' + poster + '"></video></div></a>';
+    h.window.document.body.appendChild(dialog);
+    await flush(h.window, 24);
+    // 3. Opened <video> MUST NOT reuse thumbnail-only safe cache; it must probe MP4 frames and protect:
+    const opened = h.window.document.getElementById('opened-video');
+    assert.equal(opened.dataset.tabcloserMediaState, 'protected', 'opened <video> must probe frames and protect even after a safe thumbnail');
+    assert.equal(opened.dataset.tabcloserMediaReason, 'visual');
+    assert.ok(h.classificationMessages.some(m => m.kind === 'frame'), 'MP4 frame inference must run for opened video');
+  } finally { h.dom.window.close(); }
+});
+
+test('on the Media tab, late-2026 sibling-link video tiles probe already-known MP4 sources even when the poster looks safe', async () => {
+  const tweetId = '4222000000000000002';
+  const poster = 'https://pbs.twimg.com/amplify_video_thumb/422200/img/clean-thumb.jpg';
+  const directSource = 'https://video.twimg.com/amplify_video/422200/vid/low.mp4';
+  const h = await startCoordinator('<main id="grid"></main>', {
+    url: 'https://x.com/search?q=test&f=media',
+    prepare(window) {
+      const createElement = window.document.createElement.bind(window.document);
+      window.document.createElement = function createElementWithVideoProbe(tagName, options) {
+        const element = createElement(tagName, options);
+        if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
+        return element;
+      };
+    },
+    classify: message => message.kind === 'url'
+      ? { verdict: 'safe', reason: 'visual', adultScore: 0.03 }
+      : { verdict: 'protect', reason: 'visual', adultScore: 0.88 },
+  });
+  try {
+    // SearchByRawQuery delivers the direct MP4 source before React mounts the late-2026 tile:
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { [tweetId]: directSource } },
+    });
+    h.window.document.getElementById('grid').innerHTML =
+      '<div id="tile-cell" class="tile">' +
+        '<div id="inert-wrap" inert><img src="' + poster + '"></div>' +
+        '<a class="absolute inset-0 z-10" href="/someone/status/' + tweetId + '/video/1"></a>' +
+        '<span>01:57</span>' +
+      '</div>';
+    await flush(h.window, 24);
+    const tile = h.window.document.getElementById('tile-cell');
+    assert.equal(tile.dataset.tabcloserMediaState, 'protected', 'Media-tab video tile must probe known MP4 and catch explicit video');
+    assert.equal(tile.dataset.tabcloserMediaReason, 'visual');
+    assert.ok(h.classificationMessages.some(m => m.kind === 'frame'));
+  } finally { h.dom.window.close(); }
+});
+
+test('late-2026 sibling-link native content-warning tiles are covered and click-blocked without affecting normal posts', async () => {
+  const h = await startCoordinator(
+    '<main>' +
+      '<div id="warn-tile">' +
+        '<div inert><span>Content warning: Nudity</span></div>' +
+        '<a id="warn-link" class="absolute inset-0 z-10" href="/someone/status/4333000000000000003/photo/1"></a>' +
+      '</div>' +
+      '<article id="normal-post">' +
+        '<a href="/someone/status/4333000000000000004"></a>' +
+        '<div><span>Discussion about Content warning: Sensitive content labels on X.</span></div>' +
+      '</article>' +
+    '</main>',
+    {
+      sacredArt: true,
+      config: {
+        labeled: { enabled: true },
+        model: { enabled: false, sensitivity: 'balanced' },
+      },
+    },
+  );
+  try {
+    const tile = h.window.document.getElementById('warn-tile');
+    const link = h.window.document.getElementById('warn-link');
+    const post = h.window.document.getElementById('normal-post');
+    assert.equal(tile.dataset.tabcloserMediaState, 'protected', 'late-2026 sibling-link warning tile should be protected');
+    assert.equal(tile.dataset.tabcloserMediaReason, 'metadata');
+    assert.ok(tile.querySelector('.tabcloser-media-overlay-art'), 'warning tile should show replacement art');
+    const click = new h.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    assert.equal(link.dispatchEvent(click), false, 'clicking the overlay link on a covered warning tile must be canceled');
+    assert.equal(post.dataset.tabcloserMediaState, undefined, 'normal article mentioning warning words must stay untouched');
+  } finally { h.dom.window.close(); }
+});
