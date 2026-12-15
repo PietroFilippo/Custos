@@ -36,6 +36,9 @@ let adultList = null, adultListError = null, adultListRetryMono = -Infinity;
 function enqueueStateChange(work) {
   const job = stateQueue.then(async () => {
     if (bootPromise) await bootPromise;
+    // Settings and locks are saved as a whole: working on without having read
+    // them would replace them with the defaults.
+    if (!stateLoaded) throw new Error('Custos could not read its settings. Restart the browser.');
     return work();
   });
   stateQueue = job.catch(error => console.warn('[Custos] State update failed', error));
@@ -226,6 +229,8 @@ async function persist() {
 // clock was moved forward, nor be created in the past if the clock was moved
 // backward. Servers' Date headers give an independent clock.
 const MIN_REAL_SERVER_EPOCH = Date.UTC(2025, 0, 1);
+const SLOW_CLOCK_MS = 24 * 60 * 60 * 1000;
+// `mono` is null from a start of this page until a website has given the time.
 let serverClock = null; // { server, wall, mono }
 let pendingClockJump = null; // { server, host, mono }
 const monotonic = () => (typeof performance === 'object' ? performance.now() : null);
@@ -239,25 +244,41 @@ function serverClockEstimate() {
   return Math.round(serverClock.server + Math.max(0, elapsed));
 }
 
+// The system clock, put right by the servers': never more than a minute ahead
+// of them, and moved up to them when it is slow (a wrong time zone, say) or
+// locks and cooldowns would outlast what was asked. Only by a day, so that a few
+// servers with a wrong date cannot end a long lock.
 function trustedNow() {
   const now = Date.now();
   const estimate = serverClockEstimate();
   if (estimate == null) return now;
-  return Math.min(now, estimate + 60000);
+  return Math.min(Math.max(now, Math.min(estimate, now + SLOW_CLOCK_MS)), estimate + 60000);
+}
+
+// What locks, daily allowances and "Not sensitive" marks go by. After a start
+// of this page only the system clock tells how long it was away, and that may
+// have been moved. Until a website gives the time again, they stay as they were
+// at the last time known. Cooldowns go by trustedNow(): they are short, and the
+// blocked site itself gives the time.
+function lockNow() {
+  const now = trustedNow();
+  return serverClock && serverClock.mono == null ? Math.min(now, serverClock.server) : now;
 }
 
 // Anchor newly created deadlines (locks, cooldowns, marks, reveal holds) at or
 // above network time so a backward OS clock shift cannot create already-expired
 // locks, while never exceeding trustedNow() slack when the OS clock is ahead.
+// Before a website has confirmed it, the estimate may run ahead by as much as
+// the clock was slow before it was set right, so only the last time known counts.
 function trustedDeadlineNow() {
-  const estimate = serverClockEstimate();
-  if (estimate == null) return Date.now();
-  return Math.max(trustedNow(), estimate);
+  if (!serverClock) return Date.now();
+  return Math.max(trustedNow(), serverClock.mono == null ? serverClock.server : serverClockEstimate());
 }
 
-let serverClockSavedMono = -Infinity;
+let savedServerClock = { mono: -Infinity, ahead: 0 }; // when it was saved, and how far ahead the system clock was
 function recordServerTime(details) {
   if (details.fromCache) return;
+  const header = name => details.responseHeaders?.find(item => item.name.toLowerCase() === name)?.value;
   const monoNow = monotonic();
   const wallNow = Date.now();
   if (serverClock?.mono != null && monoNow != null) {
@@ -266,15 +287,20 @@ function recordServerTime(details) {
     const wakeOrJump = Math.abs(wallElapsed - monoElapsed) > 60000;
     if (!wakeOrJump && monoElapsed < 60000) return;
   }
-  const header = details.responseHeaders?.find(item => item.name.toLowerCase() === 'date');
-  const server = header ? Date.parse(header.value) : NaN;
+  const server = Date.parse(header('date') || '');
   if (!Number.isFinite(server)) return;
+  // A copy from a shared cache can carry the date it was made on.
+  if (Number(header('age')) > 60) return;
   if (wallNow >= MIN_REAL_SERVER_EPOCH && server < MIN_REAL_SERVER_EPOCH) return;
 
   let host = '';
   try { host = new URL(details.url).hostname.toLowerCase(); } catch {}
   const expected = serverClockEstimate() ?? wallNow;
-  if (Math.abs(server - expected) > 120000) {
+  const unconfirmed = serverClock != null && serverClock.mono == null;
+  // After a start one host is enough for a time between the last one known and
+  // the system clock's: taking it can only make locks last longer.
+  const between = unconfirmed && server < expected && server >= serverClock.server - 120000;
+  if (Math.abs(server - expected) > 120000 && !between) {
     // Require a second distinct host to corroborate large forward or backward
     // jumps (protects against a single rogue server while recovering after OS sleep).
     if (pendingClockJump && host && pendingClockJump.host && host !== pendingClockJump.host) {
@@ -295,17 +321,25 @@ function recordServerTime(details) {
     pendingClockJump = null;
   }
 
+  const heldAt = unconfirmed ? lockNow() : null;
   serverClock = { server, wall: wallNow, mono: monoNow };
-  if (monoNow == null || monoNow - serverClockSavedMono > 600000) {
-    serverClockSavedMono = monoNow ?? 0;
-    browser.storage.local.set({ serverClock: { server, wall: serverClock.wall } }).catch(() => {});
+  if (heldAt != null) releaseDueMarks(heldAt);
+  const ahead = wallNow - server;
+  if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000) {
+    savedServerClock = { mono: monoNow ?? 0, ahead };
+    browser.storage.local.set({ serverClock: { server, wall: wallNow } }).catch(() => {});
   }
 }
 browser.webRequest.onHeadersReceived?.addListener(recordServerTime,
   { urls: ['https://*/*'], types: ['main_frame', 'sub_frame', 'xmlhttprequest'] }, ['responseHeaders']);
 
 function isLockActive(until) {
-  return Number.isFinite(until) && until > trustedNow();
+  return Number.isFinite(until) && until > lockNow();
+}
+
+// For refusals. A lock past its date still holds until a website confirms the time.
+function lockedUntil(until) {
+  return 'until ' + new Date(until).toLocaleString() + (until > trustedNow() ? '' : ' (open any website to confirm the time)');
 }
 
 // One validator for every lock: whole minutes, never overflowing to a value
@@ -1379,6 +1413,11 @@ function xControlsLocked() {
   return isLockActive(state.xProtection.labeled.lockUntil) || isLockActive(state.xProtection.model.lockUntil);
 }
 
+// When the reveal in progress began. Its length is measured on the one clock
+// that nothing sets: by the time of day it would come out longer or shorter
+// whenever the system clock and the servers' disagree.
+let revealStartedMono = 0;
+
 // The reveal allowance and "Not sensitive" marks share one rule: during an X
 // lock or the allowance lock they can go down but not up.
 function xAllowanceLocked() {
@@ -1386,7 +1425,7 @@ function xAllowanceLocked() {
 }
 
 function xControlSnapshot(postId) {
-  const now = trustedNow();
+  const now = lockNow();
   const remaining = TabCloserXUserControls.remaining(xUserControls, state.xProtection.revealDailySec, postId, now,
     state.xProtection.revealPerPostSec * 1000);
   return {
@@ -1403,8 +1442,7 @@ function xControlSnapshot(postId) {
 }
 
 // Wakes X tabs when the next pending mark takes effect. Alarms run on the
-// device clock; trusted time is never later than it, so the alarm cannot fire
-// early, and a late trusted clock simply reschedules.
+// device clock; one that fires early simply reschedules.
 async function scheduleSafeMarkAlarm() {
   const next = TabCloserXUserControls.nextSafeActivation(xUserControls, trustedNow());
   if (next == null) {
@@ -1412,6 +1450,15 @@ async function scheduleSafeMarkAlarm() {
     return;
   }
   browser.alarms.create('xSafeMarks', { when: Date.now() + Math.max(0, next - trustedNow()) + 1000 });
+}
+
+// Once a website confirms the time, marks that came due since the last time
+// known (`heldAt`) take effect in the open X tabs too.
+function releaseDueMarks(heldAt) {
+  enqueueStateChange(async () => {
+    const due = now => TabCloserXUserControls.safeMarkList(xUserControls, now).filter(mark => mark.active).length;
+    if (due(lockNow()) !== due(heldAt)) await notifyXControls();
+  }).catch(() => {});
 }
 
 // For a mark on a video or GIF the background samples the video file
@@ -1597,13 +1644,16 @@ async function handleXControlMessage(msg, sender, verified = null) {
     }
     const result = TabCloserXUserControls.begin(xUserControls, {
       postId: msg.postId, tabId: sender.tab.id, limitSec: state.xProtection.revealDailySec,
-      postLimitMs: state.xProtection.revealPerPostSec * 1000, now: trustedDeadlineNow(), token: uuid(),
+      postLimitMs: state.xProtection.revealPerPostSec * 1000, now: lockNow(), token: uuid(),
     });
-    if (result.ok) await browser.storage.local.set({ xUserControls });
+    if (result.ok) {
+      await browser.storage.local.set({ xUserControls });
+      revealStartedMono = performance.now();
+    }
     return result.ok ? result : { ...xControlSnapshot(msg.postId), ...result };
   }
   if (msg.type === 'xControlRevealEnd') {
-    if (fromX && TabCloserXUserControls.end(xUserControls, { token: msg.token, tabId: sender.tab.id, now: trustedNow() })) {
+    if (fromX && TabCloserXUserControls.end(xUserControls, { token: msg.token, tabId: sender.tab.id, elapsedMs: performance.now() - revealStartedMono })) {
       await browser.storage.local.set({ xUserControls });
     }
     return { ok: true, ...xControlSnapshot(msg.postId) };
@@ -1672,6 +1722,7 @@ async function handleMessage(msg, sender) {
         focus: { tabId: state.focus.tabId, domain: state.focus.domain, enteredAt: state.focus.enteredAt },
         now: Date.now(),
         trustedNow: trustedNow(),
+        lockNow: lockNow(),
       };
       if (msg.includeControls !== false) response.xUserControls = xControlSnapshot();
       return response;
@@ -1679,7 +1730,7 @@ async function handleMessage(msg, sender) {
     case 'saveAdultSites': {
       if (sender?.url?.split(/[?#]/)[0] !== browser.runtime.getURL('options.html')) return { ok: false, error: 'Open Custos settings to change this protection.' };
       if (typeof msg.enabled !== 'boolean' || (msg.safeSearch != null && typeof msg.safeSearch !== 'boolean')) return { ok: false, error: 'Invalid adult-site setting.' };
-      if (!msg.enabled && isLockActive(state.adultSites.lockUntil)) return { ok: false, error: 'Adult-site protection is locked until ' + new Date(state.adultSites.lockUntil).toLocaleString() + '.' };
+      if (!msg.enabled && isLockActive(state.adultSites.lockUntil)) return { ok: false, error: 'Adult-site protection is locked ' + lockedUntil(state.adultSites.lockUntil) + '.' };
       // The lock keeps the domain block on. SafeSearch only changes search
       // pages, so it stays editable during the lock.
       if (msg.enabled && !await loadAdultList({ force: true })) return { ok: false, error: adultListError };
@@ -1735,7 +1786,7 @@ async function handleMessage(msg, sender) {
           (existing.blockAfterClose ? replacement.blockAfterClose && replacement.blockDurationSec >= existing.blockDurationSec : true) &&
           (!existing.lockUnblock || replacement.lockUnblock);
         if (!stricter) {
-          return { ok: false, error: 'Rule for ' + existing.domain + ' is locked until ' + new Date(existing.disableLockedUntil).toLocaleString() + '; it can only get stricter.' };
+          return { ok: false, error: 'Rule for ' + existing.domain + ' is locked ' + lockedUntil(existing.disableLockedUntil) + '; it can only get stricter.' };
         }
       }
       for (const candidate of cleaned.filter(rule => rule.enabled)) {
@@ -1802,16 +1853,16 @@ async function handleMessage(msg, sender) {
         }
       }
       if (current.labeled.enabled && !labeledEnabled && isLockActive(current.labeled.lockUntil)) {
-        return { ok: false, error: 'X-label protection is locked until ' + new Date(current.labeled.lockUntil).toLocaleString() + '.' };
+        return { ok: false, error: 'X-label protection is locked ' + lockedUntil(current.labeled.lockUntil) + '.' };
       }
       if (current.model.enabled && !modelEnabled && isLockActive(current.model.lockUntil)) {
-        return { ok: false, error: 'The classifier tier is locked until ' + new Date(current.model.lockUntil).toLocaleString() + '.' };
+        return { ok: false, error: 'The classifier tier is locked ' + lockedUntil(current.model.lockUntil) + '.' };
       }
       if (typeof msg.sensitivity === 'string') {
         if (!ownKey(SENSITIVITY_RANK, msg.sensitivity)) return { ok: false, error: 'Unknown sensitivity preset.' };
         const nextRank = SENSITIVITY_RANK[msg.sensitivity];
         if (nextRank < SENSITIVITY_RANK[current.model.sensitivity] && isLockActive(current.model.lockUntil)) {
-          return { ok: false, error: 'Sensitivity cannot be lowered while the classifier tier is locked (until ' + new Date(current.model.lockUntil).toLocaleString() + ').' };
+          return { ok: false, error: 'Sensitivity cannot be lowered while the classifier tier is locked ' + lockedUntil(current.model.lockUntil) + '.' };
         }
         current.model.sensitivity = msg.sensitivity;
       }
@@ -1907,7 +1958,7 @@ async function handleMessage(msg, sender) {
         item.lockUnblock && isLockActive(item.disableLockedUntil)
       );
       if (rule?.lockUnblock && isLockActive(rule.disableLockedUntil)) {
-        return { ok: false, error: 'Early unblock for ' + key + ' is locked until ' + new Date(rule.disableLockedUntil).toLocaleString() + '.' };
+        return { ok: false, error: 'Early unblock for ' + key + ' is locked ' + lockedUntil(rule.disableLockedUntil) + '.' };
       }
       delete state.blocks[key];
       state.accumSec[key] = 0;
@@ -1926,7 +1977,7 @@ async function handleMessage(msg, sender) {
         (normalizeRuleDomain(item.domain) === key || hostMatches(key, item.domain)) &&
         isLockActive(item.disableLockedUntil)
       );
-      if (lockedRule) return { ok: false, error: 'The timer for ' + key + ' is locked until ' + new Date(lockedRule.disableLockedUntil).toLocaleString() + ' and cannot be reset.' };
+      if (lockedRule) return { ok: false, error: 'The timer for ' + key + ' is locked ' + lockedUntil(lockedRule.disableLockedUntil) + ', and cannot be reset until then.' };
       state.accumSec[key] = 0;
       if (state.focus.domain === key) {
         state.focus.enteredAt = Date.now();
@@ -1962,8 +2013,15 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
 
 // === Boot ===
 stateReadyPromise = (async () => {
-  await loadState();
-  stateLoaded = true;
+  for (let attempt = 1; !stateLoaded; attempt += 1) {
+    try {
+      await loadState();
+      stateLoaded = true;
+    } catch (error) {
+      if (attempt === 5) throw error;
+      await new Promise(resolve => { setTimeout(resolve, attempt * 200); });
+    }
+  }
 })();
 bootPromise = (async () => {
   try {

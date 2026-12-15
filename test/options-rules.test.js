@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const rule = domain => ({ id: domain, domain, enabled: true, closeAfterSec: 180, blockDurationSec: 1800 });
 
-async function start(t, rules, blocks = {}) {
+async function start(t, rules, blocks = {}, state = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'options.html'), 'utf8'), { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
@@ -17,7 +17,7 @@ async function start(t, rules, blocks = {}) {
   w.setTimeout = callback => { const id = ++timerId; callbacks.set(id, callback); return id; };
   w.clearTimeout = id => callbacks.delete(id);
   w.browser = { runtime: { getManifest: () => ({ version: '0.5.1' }), sendMessage: async msg => msg.type === 'getState'
-    ? { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {}, trustedNow: Date.now() }
+    ? { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {}, trustedNow: Date.now(), ...state }
     : { ok: false, error: 'x.com already has a rule. Edit that rule instead.' } } };
   for (const file of ['common.js', 'options.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
   await new Promise(resolve => setImmediate(resolve));
@@ -49,6 +49,45 @@ test('settings explain a longer inherited cooldown instead of promising an earli
   const child = h.w.document.querySelectorAll('.rule')[1];
   assert.match(child.querySelector('.status').textContent, /Blocked by example.com/);
   assert.equal(child.querySelector('[data-action="unblock"]'), null);
+});
+
+test('a lock past its date stays shown until a website has confirmed the time', async t => {
+  const until = Date.now() - 60000;
+  const state = { lockNow: until - 3600000, adultSites: { enabled: true, lockUntil: until } };
+  const h = await start(t, [{ ...rule('x.com'), disableLockedUntil: until }], {}, state);
+  const banners = () => [...h.w.document.querySelectorAll('.lock-banner')].map(node => node.textContent);
+  assert.equal(banners().length, 2, 'the rule’s and the adult-site lock');
+  for (const text of banners()) assert.match(text, /open any website to confirm the time/);
+  await h.tick();
+  for (const text of banners()) assert.match(text, /open any website to confirm the time/);
+  delete state.lockNow;
+  await h.tick();
+  assert.equal(banners().length, 0, 'both open once the time is confirmed');
+});
+
+test('turning X protection on asks to reload open X tabs', async t => {
+  const state = { xProtection: { labeled: { enabled: false }, model: { enabled: false } } };
+  const h = await start(t, [], {}, state);
+  const { document } = h.w;
+  h.w.browser.runtime.sendMessage = async msg => {
+    if (msg.type === 'getState') return { rules: [], blocks: {}, accumSec: {}, trustedNow: Date.now(), ...structuredClone(state) };
+    if (msg.type === 'saveXProtection') state.xProtection = { labeled: { enabled: msg.labeled }, model: { enabled: msg.model } };
+    return { ok: true };
+  };
+  const choose = async value => {
+    const radio = document.querySelector('input[name="xLevel"][value="' + value + '"]');
+    radio.checked = true;
+    radio.dispatchEvent(new h.w.Event('change', { bubbles: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    return !document.getElementById('xReloadNote').hidden;
+  };
+  assert.equal(document.getElementById('xReloadNote').hidden, true);
+  assert.equal(await choose('labels'), true);
+  assert.equal(await choose('classifier'), true, 'it stays while the tabs may still need it');
+  assert.equal(await choose('off'), false);
+  state.xProtection = { labeled: { enabled: true }, model: { enabled: false } };
+  await h.tick();
+  assert.equal(await choose('classifier'), false, 'X’s labels were read before');
 });
 
 test('allowance save feedback appears by its controls and clears instead of sticking to the page footer', async t => {

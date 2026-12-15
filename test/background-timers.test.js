@@ -37,7 +37,7 @@ class ImageData {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, openVideo = null, fetchMedia = null } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, failedReads = 0, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -82,7 +82,10 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     browser: {
       storage: {
         local: {
-          get: async () => structuredClone({ rules, blocks, accumSec, xProtection, xUserControls, adultSites }),
+          get: async () => {
+            if (failedReads-- > 0) throw new Error('storage is not ready');
+            return structuredClone({ rules, blocks, accumSec, xProtection, xUserControls, adultSites, serverClock });
+          },
           set: async data => { saved = { ...saved, ...structuredClone(data) }; }, remove: async () => {},
         },
         session: {
@@ -93,7 +96,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       runtime: { getURL: value => 'moz-extension://test/' + value, onMessage: event('message') },
       windows: { getLastFocused: async () => ({ id: 1, focused }), onFocusChanged: event('windowFocus') },
       tabs: {
-        query: async query => query.url ? (query.active && visibleXTab ? [visibleXTab] : []) : query.active
+        query: async query => query.url ? (query.active ? (visibleXTab ? [visibleXTab] : []) : allTabsMatch ? tabs.slice() : []) : query.active
           ? tabs.filter(tab => tab.id === activeId) : tabs.slice(),
         sendMessage: async (tabId, message) => { tabMessages.push({ tabId, message }); return tabReply ? tabReply(message) : {}; },
         update: async (id, change) => {
@@ -132,6 +135,11 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     },
   });
   for (const file of ['common.js', 'background.js']) vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
+  // The waits between tries to read the settings.
+  for (let turn = failedReads * 4; turn > 0; turn -= 1) {
+    await new Promise(resolve => setImmediate(resolve));
+    for (const [id, timer] of [...timers]) { timers.delete(id); timer.fn(); }
+  }
   await vm.runInContext('bootPromise', context);
   const send = (message, sender) => events.message(message, sender);
   const state = () => send({ type: 'getState' });
@@ -532,6 +540,18 @@ test('how hidden posts are handled stays editable under an X lock; the media pro
   assert.equal((await locked.send({ type: 'saveXProtection', labeled: false, model: false }, settingsSender)).ok, false, 'the level stays locked');
 });
 
+test('settings that cannot be read at first are read again, and never replaced by the defaults', async () => {
+  const until = 100000 + DAY;
+  const late = await start({ ...lockedProfile(until), failedReads: 3 });
+  assert.equal((await late.state()).rules.length, 1, 'read at the fourth try');
+  assert.deepEqual(await refusals(late), Object.keys(loosenings));
+  const never = await start({ ...lockedProfile(until), failedReads: 100 });
+  await assert.rejects(never.state(), /could not read its settings/);
+  await assert.rejects(never.send({ type: 'saveRules', rules: [] }, settingsSender), /could not read its settings/);
+  never.events.headers({ url: 'https://x.com/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(100000).toUTCString() }] });
+  assert.equal(never.saved()?.rules, undefined, 'nothing saved is overwritten');
+});
+
 test('moving the system clock forward does not end locks once a server time is known', async () => {
   const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true } } });
   assert.equal((await h.send({ type: 'lockXProtection', target: 'model', durationSec: 120 })).ok, true);
@@ -540,6 +560,194 @@ test('moving the system clock forward does not end locks once a server time is k
   assert.equal((await h.send({ type: 'saveXProtection', labeled: false, model: false }, settingsSender)).ok, false, 'the lock holds after a clock jump');
   h.advance(121);
   assert.equal((await h.send({ type: 'saveXProtection', labeled: false, model: false }, settingsSender)).ok, true, 'real elapsed time still ends it');
+});
+
+// A website's answer, as the background sees it: only its Date header counts.
+const website = (h, url, at) => h.events.headers({ url, fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(at).toUTCString() }] });
+const DAY = 86400000;
+// Everything a lock keeps from being loosened, tried the way the settings page would.
+const loosenings = {
+  'switching X protection off': { type: 'saveXProtection', labeled: false, model: false },
+  'a lower sensitivity': { type: 'saveXProtection', labeled: true, model: true, sensitivity: 'lenient' },
+  'a larger reveal allowance': { type: 'saveXProtection', labeled: true, model: true, revealDailySec: 30 },
+  'switching adult-site protection off': { type: 'saveAdultSites', enabled: false },
+  'deleting a locked site': { type: 'saveRules', rules: [] },
+  'ending a cooldown early': { type: 'unblock', domain: 'x.com' },
+};
+async function refusals(h) {
+  const refused = [];
+  for (const [name, message] of Object.entries(loosenings)) {
+    const result = await h.send(structuredClone(message), { url: 'moz-extension://test/options.html' });
+    if (result?.ok === false) refused.push(name);
+  }
+  return refused;
+}
+// Saved state of a profile whose every lock runs until `until`.
+const lockedProfile = until => ({
+  rules: [rule('x.com', { lockUnblock: true, disableLockedUntil: until })],
+  blocks: { 'x.com': { until } },
+  xProtection: { labeled: { enabled: true, lockUntil: until }, model: { enabled: true, lockUntil: until, sensitivity: 'strict' }, revealDailySec: 10, revealLockUntil: until },
+  adultSites: { enabled: true, lockUntil: until },
+});
+
+test('a browser restart with the system clock moved forward does not end locks', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const h = await start({ ...lockedProfile(last + 7 * DAY), serverClock: { server: last, wall: last }, startNow: last + 30 * DAY });
+  assert.deepEqual(await refusals(h), Object.keys(loosenings), 'before any website has answered');
+  // The first answer alone puts the clock right: it lies between the last known time and the clock's.
+  website(h, 'https://news.example/', last + 60000);
+  assert.deepEqual(await refusals(h), Object.keys(loosenings), 'after one website has answered');
+  const state = await h.state();
+  assert.ok(Math.abs(state.trustedNow - (last + 60000)) <= 60000, 'the time is right after one website');
+  assert.equal(state.lockNow, state.trustedNow);
+  h.advance(7 * 86400);
+  assert.deepEqual(await refusals(h), [], 'the locks end when their time has really passed');
+});
+
+test('a lock that ended while the browser was closed opens with the first website', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const h = await start({ ...lockedProfile(last + DAY), serverClock: { server: last, wall: last }, startNow: last + 2 * DAY });
+  const before = await h.state();
+  assert.equal(before.lockNow, last, 'locks go by the last time a website gave');
+  assert.equal(before.trustedNow, last + 2 * DAY, 'the rest goes by the present time');
+  const refused = await h.send({ type: 'saveAdultSites', enabled: false }, settingsSender);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /any website/, 'the refusal says what opens it');
+  website(h, 'https://news.example/', last + 2 * DAY);
+  assert.deepEqual(await refusals(h), []);
+});
+
+test('a mark that came due while the browser was closed shows its media once a website has answered', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const key = '123|https://pbs.twimg.com/media/example';
+  const marks = { safe: { [key]: { at: last, activeAt: last + DAY, video: false } } };
+  const told = h => h.tabMessages.filter(item => item.message.type === 'xControlsChanged').map(item => item.message.snapshot.safeMarks[0].active);
+  // A clock moved forward by two days, then a clock that is right.
+  for (const [answer, active] of [[last + 60000, false], [last + 2 * DAY, true]]) {
+    const h = await start({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 1 }], allTabsMatch: true, xProtection: { labeled: { enabled: true }, model: { enabled: true } }, xUserControls: marks, serverClock: { server: last, wall: last }, startNow: last + 2 * DAY });
+    const before = await h.send({ type: 'xControlGet' }, { tab: { id: 1, url: 'https://x.com/home' } });
+    assert.equal(before.safeMarks[0].active, false, 'not on the system clock’s word alone');
+    website(h, 'https://x.com/', answer);
+    await h.state();
+    assert.deepEqual(told(h), active ? [true] : [], 'open X tabs are told when it takes effect');
+  }
+});
+
+test('the date of a copy from a shared cache is not taken for the time', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const h = await start({ serverClock: { server: last, wall: last }, startNow: last + 8 * 3600000 });
+  h.events.headers({ url: 'https://wiki.example/', fromCache: false, responseHeaders: [{ name: 'date', value: new Date(last + 3600000).toUTCString() }, { name: 'age', value: '25200' }] });
+  assert.equal((await h.state()).trustedNow, last + 8 * 3600000);
+  assert.equal((await h.state()).lockNow, last, 'still waiting for a fresh answer');
+  h.events.headers({ url: 'https://wiki.example/', fromCache: false, responseHeaders: [{ name: 'date', value: new Date(last + 8 * 3600000).toUTCString() }, { name: 'age', value: '3' }] });
+  assert.equal((await h.state()).lockNow, last + 8 * 3600000);
+});
+
+test('a cooldown that ended while the browser was closed does not hold its site', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const h = await start({ rules: [rule('x.com')], blocks: { 'x.com': { until: last + 3600000 } }, serverClock: { server: last, wall: last }, startNow: last + DAY });
+  assert.equal(h.events.adultRequest({ url: 'https://x.com/', type: 'main_frame' })?.redirectUrl, undefined);
+});
+
+test('a clock moved forward before a restart does not refill the reveal allowance or the marks', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const sender = { tab: { id: 1, url: 'https://x.com/home' } };
+  const spent = { ledger: { day: '2026-12-15', usedMs: 10000, posts: { 123: 3000 }, marks: 2 } };
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true }, revealDailySec: 10, safeMarksPerDay: 2 }, xUserControls: spent, serverClock: { server: last, wall: last }, startNow: last + 3 * DAY });
+  const before = await h.send({ type: 'xControlGet', postId: '456' }, sender);
+  assert.equal(before.dailyMs, 0);
+  assert.equal(before.safeMarksLeft, 0);
+  assert.equal((await h.send({ type: 'xControlRevealStart', postId: '456' }, sender)).ok, false);
+  website(h, 'https://x.com/', last + 60000);
+  assert.equal((await h.send({ type: 'xControlGet', postId: '456' }, sender)).dailyMs, 0, 'still the same day');
+  website(h, 'https://x.com/', last + 60000);
+  h.advance(86400);
+  const next = await h.send({ type: 'xControlGet', postId: '456' }, sender);
+  assert.equal(next.dailyMs, 10000, 'a new day refills it');
+  assert.equal(next.safeMarksLeft, 2);
+});
+
+test('one website alone cannot move the clock back behind what is already known, or ahead', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  const until = last + 7 * DAY;
+  const behind = await start({ ...lockedProfile(until), serverClock: { server: last, wall: last }, startNow: last + 3600000 });
+  website(behind, 'https://rogue.example/', last - 30 * DAY);
+  assert.ok((await behind.state()).trustedNow >= last, 'a date before the last known one is not taken from one website');
+  const ahead = await start({ ...lockedProfile(until), serverClock: { server: last, wall: last }, startNow: last + 3600000 });
+  website(ahead, 'https://rogue.example/', until + DAY);
+  assert.deepEqual(await refusals(ahead), Object.keys(loosenings), 'nor one after it');
+});
+
+test('with a slow system clock, cooldowns and locks last as long as asked', async () => {
+  const real = Date.UTC(2026, 11, 15, 12);
+  // Ten minutes slow, and three hours: a clock set by hand in the wrong time zone.
+  for (const slow of [600, 3 * 3600]) {
+    const h = await start({ startNow: real - slow * 1000, rules: [rule('x.com', { closeAfterSec: 10, blockDurationSec: 900 })], xProtection: { labeled: { enabled: true }, model: { enabled: true } } });
+    website(h, 'https://x.com/', real);
+    website(h, 'https://api.x.com/', real);
+    assert.ok(Math.abs((await h.state()).trustedNow - real) < 2000, 'the time is the websites’');
+    assert.equal((await h.send({ type: 'lockXProtection', target: 'model', durationSec: 600 }, settingsSender)).ok, true);
+    h.advance(11);
+    await h.tick();
+    const blocked = () => !!h.events.adultRequest({ url: 'https://x.com/', type: 'main_frame' })?.redirectUrl;
+    assert.equal(blocked(), true, 'the site is cooling down');
+    h.advance(600);
+    assert.equal((await h.send({ type: 'saveXProtection', labeled: true, model: false }, settingsSender)).ok, true, 'the ten-minute lock has ended');
+    assert.equal(blocked(), true);
+    h.advance(301);
+    assert.equal(blocked(), false, 'and the cooldown after its fifteen minutes');
+  }
+});
+
+test('a slow system clock that has been set right does not make new locks too long', async () => {
+  const real = Date.UTC(2026, 11, 15, 12);
+  const lockForADay = async h => (await h.send({ type: 'lockAdultSites', durationSec: 86400 }, settingsSender)).until;
+  // Two hours slow, then five years: a flat battery.
+  for (const slow of [2 * 3600, 5 * 365 * 86400]) {
+    const h = await start({ startNow: real - slow * 1000, adultSites: { enabled: true } });
+    website(h, 'https://x.com/', real);
+    website(h, 'https://api.x.com/', real);
+    h.advance(30);
+    h.jumpClock(slow);
+    website(h, 'https://x.com/', real + 30000);
+    website(h, 'https://api.x.com/', real + 30000);
+    const later = await start({ startNow: real + 3600000, serverClock: h.saved().serverClock, adultSites: { enabled: true } });
+    assert.ok(Math.abs(await lockForADay(later) - (real + 3600000 + DAY)) <= 60000, 'what was saved knows that the clock is right now');
+    // Set right while the browser was closed: until a website answers nothing tells that from a clock still slow.
+    const closed = await start({ startNow: real + 3600000, serverClock: { server: real, wall: real - slow * 1000 }, adultSites: { enabled: true } });
+    const until = await lockForADay(closed);
+    assert.ok(until >= real + 3600000 + DAY && until <= real + 3600000 + 2 * DAY, 'never more than a day too long');
+  }
+});
+
+test('a lock made after a restart with the system clock moved back is not over before it began', async () => {
+  const last = Date.UTC(2026, 11, 15, 12);
+  for (const back of [3600000, 3 * DAY, 400 * DAY]) {
+    const h = await start({ startNow: last - back, serverClock: { server: last, wall: last }, adultSites: { enabled: true } });
+    const { until } = await h.send({ type: 'lockAdultSites', durationSec: 86400 }, settingsSender);
+    assert.ok(until >= last + DAY, 'counted from the last time known, not from the clock');
+  }
+});
+
+test('a reveal is measured by the time it was held, whatever the system clock says', async () => {
+  const real = Date.UTC(2026, 11, 15, 12);
+  const sender = { tab: { id: 1, url: 'https://x.com/home' } };
+  for (const off of [0, -2, -3600, 2, 45, 3600]) {
+    const h = await start({ startNow: real + off * 1000, xProtection: { revealDailySec: 10, revealPerPostSec: 3 } });
+    website(h, 'https://x.com/', real);
+    website(h, 'https://api.x.com/', real);
+    const first = await h.send({ type: 'xControlRevealStart', postId: '123' }, sender);
+    assert.equal(first.durationMs, 3000);
+    h.advance(1);
+    const after = await h.send({ type: 'xControlRevealEnd', token: first.token, postId: '123' }, sender);
+    assert.deepEqual([after.postMs, after.dailyMs], [2000, 9000], `one second held, clock ${off} s off`);
+    // The system clock corrected in the middle of a reveal changes nothing.
+    const second = await h.send({ type: 'xControlRevealStart', postId: '123' }, sender);
+    h.jumpClock(-off);
+    h.advance(1);
+    const end = await h.send({ type: 'xControlRevealEnd', token: second.token, postId: '123' }, sender);
+    assert.deepEqual([end.postMs, end.dailyMs], [1000, 8000], `another second, clock set right meanwhile from ${off} s`);
+  }
 });
 
 test('“Not sensitive” marks: borderline classifier images only, effective a day later, capped, and lock-aware', async () => {

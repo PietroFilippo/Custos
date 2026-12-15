@@ -304,7 +304,8 @@
       return;
     }
     lease = result;
-    revealDuration = Math.min(result.durationMs, result.deadline - Date.now());
+    // The background measures the reveal too. Neither goes by the time of day.
+    revealDuration = result.durationMs;
     revealStarted = performance.now();
     revealPage = page;
     closeLightbox();
@@ -321,7 +322,7 @@
     }, 40);
   }
   function remainingReveal() {
-    return lease ? Math.max(0, Math.min(lease.deadline - Date.now(), revealDuration - (performance.now() - revealStarted))) : 0;
+    return lease ? Math.max(0, revealDuration - (performance.now() - revealStarted)) : 0;
   }
   function mark(element, attribute) {
     if (!element || element.hasAttribute(attribute)) return;

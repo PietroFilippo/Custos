@@ -105,12 +105,12 @@
     state.ledger.lease = lease;
     return { ok: true, ...lease, ...remaining(state, limitSec, postId, now, postLimitMs) };
   }
-  function end(state, { token, tabId, now }) {
+  // `elapsedMs`: how long it was held, by a clock that nothing sets. Without a
+  // usable value the whole reservation is spent.
+  function end(state, { token, tabId, elapsedMs }) {
     const lease = state.ledger.lease;
     if (!lease || lease.token !== token || lease.tabId !== tabId) return false;
-    const elapsed = Math.min(lease.durationMs, Math.max(0, now - lease.startedAt));
-    // A backwards clock consumes the reservation instead of granting extra time.
-    const refund = now < lease.startedAt ? 0 : lease.durationMs - elapsed;
+    const refund = elapsedMs >= 0 ? Math.max(0, lease.durationMs - elapsedMs) : 0;
     state.ledger.usedMs = Math.max(0, state.ledger.usedMs - refund);
     state.ledger.posts[lease.postId] = Math.max(0, state.ledger.posts[lease.postId] - refund);
     state.ledger.lease = null;

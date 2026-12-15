@@ -116,6 +116,12 @@ function formatTimeLeft(ms) {
   return days + ' d' + (hours % 24 ? ' ' + (hours % 24) + ' h' : '');
 }
 
+// Beside a lock's date. A lock can outlast it for a moment: the system clock
+// alone does not end a lock, a website has to confirm the time first.
+function lockTimeLeft(ms) {
+  return ms > 0 ? formatTimeLeft(ms) + ' left' : 'open any website to confirm the time';
+}
+
 // Single unit for compact chips: "6 d", "4 h", "12 min".
 function formatTimeLeftShort(ms) {
   const minutes = Math.max(1, Math.ceil(ms / 60000));

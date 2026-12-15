@@ -30,18 +30,21 @@ function show(id, text, className) {
 }
 
 let clockOffsetMs = 0;
+// Set while locks wait for a website to confirm the time: the last time known.
+let heldLockMs = null;
 const trustedNowMs = () => Date.now() + clockOffsetMs;
+const isLocked = until => until > (heldLockMs ?? trustedNowMs());
 
 async function fetchState() {
   const s = await browser.runtime.sendMessage({ type: 'getState', includeControls: false }).catch(() => null);
   if (s && Number.isFinite(s.trustedNow)) clockOffsetMs = s.trustedNow - Date.now();
+  if (s) heldLockMs = s.lockNow < s.trustedNow ? s.lockNow : null;
   return s;
 }
 
 async function renderAdultBlock() {
   const s = await fetchState();
   const config = s?.adultSites || {};
-  const now = trustedNowMs();
   const recovered = unavailable && config.enabled && !config.error;
   $('countdown').hidden = true;
   $('badge').textContent = 'Adult-site protection';
@@ -62,7 +65,7 @@ async function renderAdultBlock() {
   $('why').textContent = config.enabled && !recovered
     ? 'Matching happens on this device. If this is a mistake, the protection can be switched off in settings once it is no longer locked.'
     : '';
-  show('lockNote', config.enabled && config.lockUntil > now ? 'Protection is locked until ' + formatLockDate(config.lockUntil) : '');
+  show('lockNote', config.enabled && isLocked(config.lockUntil) ? 'Protection is locked until ' + formatLockDate(config.lockUntil) : '');
 }
 
 let rule = null;
@@ -105,7 +108,7 @@ function renderTimer() {
     ? 'Your tabs for this site closed after ' + durationWords(rule.closeAfterSec) + ' of active time. The ' +
       durationWords(rule.blockDurationSec, true) + ' block is part of the timer you set.'
     : 'The site timer for this domain is cooling down.';
-  show('lockNote', rule?.lockUnblock && rule.disableLockedUntil > now
+  show('lockNote', rule?.lockUnblock && isLocked(rule.disableLockedUntil)
     ? 'Early unblock is locked until ' + formatLockDate(rule.disableLockedUntil) : '');
   return true;
 }

@@ -34,6 +34,8 @@ const lockPresets = [['1 hour', 3600], ['1 day', 86400], ['1 week', 604800], ['3
 
 let snapshot = { rules: [], accumSec: {}, blocks: {}, focus: {}, xProtection: {} };
 let clockOffsetMs = 0;
+// Set while locks wait for a website to confirm the time: the last time known.
+let heldLockMs = null;
 let workingRules = null;
 let saveT = null;
 let manualListKey = '';
@@ -105,7 +107,7 @@ function armConfirm(button, confirmLabel, onConfirm) {
 }
 
 function isLocked(until) {
-  return Number.isFinite(until) && until > nowMs();
+  return Number.isFinite(until) && until > (heldLockMs ?? nowMs());
 }
 
 function durationSecUntilDate(dateInput) {
@@ -208,14 +210,14 @@ function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
 function lockBanner(until, help, title = 'Locked until ' + formatLockDate(until)) {
   return el('div', { class: 'lock-banner' }, el('div', null, [
     el('strong', null, title),
-    el('span', { class: 'lock-left' }, ' · ' + formatTimeLeft(until - nowMs()) + ' left'),
+    el('span', { class: 'lock-left' }, ' · ' + lockTimeLeft(until - nowMs())),
     el('span', { class: 'help' }, help),
   ]));
 }
 
 // A lock banner's "time left" changes each minute; only then is it redrawn.
 function lockKey(until) {
-  return isLocked(until) ? 'locked:' + until + ':' + Math.ceil((until - nowMs()) / 60000) : 'open';
+  return isLocked(until) ? 'locked:' + until + ':' + Math.max(0, Math.ceil((until - nowMs()) / 60000)) : 'open';
 }
 
 // === Snapshot ===
@@ -235,6 +237,7 @@ function defaultRule() {
 async function refreshSnapshot() {
   snapshot = await browser.runtime.sendMessage({ type: 'getState' });
   if (Number.isFinite(snapshot?.trustedNow)) clockOffsetMs = snapshot.trustedNow - Date.now();
+  heldLockMs = snapshot?.lockNow < snapshot?.trustedNow ? snapshot.lockNow : null;
 }
 
 async function initialLoad() {
@@ -277,7 +280,7 @@ function setStatus(card, rule) {
 
   // Keep locked rule banners' remaining time current without rebuilding the card.
   const lockLeft = card.querySelector('.lock-banner .lock-left');
-  if (lockLeft && locked) lockLeft.textContent = ' · ' + formatTimeLeft(rule.disableLockedUntil - now) + ' left';
+  if (lockLeft && locked) lockLeft.textContent = ' · ' + lockTimeLeft(rule.disableLockedUntil - now);
 
   // Update usage bar and text in place so 1 s ticks never destroy DOM nodes.
   const usage = card.querySelector('.rule-usage');
@@ -736,9 +739,14 @@ async function saveXProtection(change) {
 }
 
 for (const radio of $xLevelRadios) {
-  radio.addEventListener('change', () => {
+  radio.addEventListener('change', async () => {
     if (!radio.checked) return;
-    saveXProtection({ labeled: radio.value !== 'off', model: radio.value === 'classifier' });
+    const wasOff = !snapshot.xProtection?.labeled?.enabled && !snapshot.xProtection?.model?.enabled;
+    const response = await saveXProtection({ labeled: radio.value !== 'off', model: radio.value === 'classifier' });
+    if (!response?.ok) return;
+    // X sends a post's labels once, and Custos does not read them while this is off.
+    const note = document.getElementById('xReloadNote');
+    note.hidden = radio.value === 'off' || (note.hidden && !wasOff);
   });
 }
 for (const radio of $xSensitivityRadios) {

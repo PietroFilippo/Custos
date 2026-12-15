@@ -7,11 +7,11 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const now = 100000;
 const rule = (domain, extra = {}) => ({ domain, id: domain, enabled: true, closeAfterSec: 180, ...extra });
-async function start(t, { rules = [], blocks = {}, accumSec = {}, focus = {}, adultSites = {}, xProtection = {}, url = 'https://untracked.test' } = {}) {
+async function start(t, { rules = [], blocks = {}, accumSec = {}, focus = {}, adultSites = {}, xProtection = {}, lockNow, url = 'https://untracked.test' } = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'popup.html'), 'utf8'), { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
-  const data = { rules, blocks, accumSec, focus, adultSites, xProtection };
+  const data = { rules, blocks, accumSec, focus, adultSites, xProtection, lockNow };
   let refresh;
   w.Date.now = () => now;
   w.setInterval = callback => { refresh = callback; };
@@ -146,6 +146,17 @@ test('overview distinguishes partial X locks and refreshes when a lock expires',
   await h.refresh();
   assert.match(overview(), /Off/);
   assert.doesNotMatch(overview(), /locked/);
+});
+
+test('a lock past its date stays shown, without a time, until a website has confirmed the time', async t => {
+  const until = now - 60000;
+  const h = await start(t, { rules: [rule('x.com', { disableLockedUntil: until })], lockNow: until - 3600000,
+    adultSites: { enabled: true, lockUntil: until }, xProtection: { labeled: { enabled: true, lockUntil: until }, model: { enabled: true, lockUntil: until } } });
+  const chips = () => [...h.document.querySelectorAll('.lock-chip')].map(node => node.textContent);
+  assert.deepEqual(chips(), ['Locked', 'Locked', 'Locked']);
+  h.data.lockNow = now;
+  await h.refresh();
+  assert.deepEqual(chips(), []);
 });
 
 test('overview distinguishes adult list failures, unlocked protection, and disabled protection', async t => {
