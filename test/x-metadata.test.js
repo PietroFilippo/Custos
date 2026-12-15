@@ -459,3 +459,40 @@ test('the signed-in account’s handle is read from viewer data only', () => {
   assert.equal(metadata.extractViewerHandle({ data: { viewer: { user_results: { result: { __typename: 'User', core: { screen_name: 'Me_Myself' } } } } } }), 'me_myself');
   assert.equal(metadata.extractViewerHandle({ data: { user: { __typename: 'User', core: { screen_name: 'someone' } } } }), null);
 });
+
+test('single-pass extractPayloadBundle matches all individual extractors', () => {
+  const metadata = require('../x-metadata.js');
+  const payload = {
+    data: {
+      viewer: { user_results: { result: { __typename: 'User', rest_id: '1', core: { screen_name: 'Viewer_One' } } } },
+      entries: [
+        tweet2026({ id: '2001', sensitive: true, user: { possibly_sensitive: true, avatar: { image_url: 'https://pbs.twimg.com/profile_images/77/a.jpg' } } }),
+        {
+          result: {
+            mediaVisibilityResults: { blurred_image_interstitial: { interstitial_action: 'AgeVerificationPrompt' } },
+            tweet: {
+              __typename: 'Tweet',
+              rest_id: '2002',
+              legacy: {
+                possibly_sensitive: false,
+                extended_entities: {
+                  media: [{
+                    media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/2002/img/p.jpg',
+                    video_info: { variants: [{ content_type: 'video/mp4', bitrate: 256000, url: 'https://video.twimg.com/amplify_video/2002/vid/low.mp4' }] },
+                  }],
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  };
+  const bundle = metadata.extractPayloadBundle(payload, { includeAccounts: true, includeAgeVerification: true });
+  assert.deepEqual({ urls: bundle.urls, tweetIds: bundle.tweetIds }, metadata.extractSensitiveMedia(payload));
+  assert.deepEqual(bundle.videoSources, metadata.directVideoSources(payload));
+  assert.equal(bundle.tweets, metadata.countTweets(payload));
+  assert.deepEqual(bundle.accounts, metadata.extractAccounts(payload));
+  assert.equal(bundle.viewerHandle, metadata.extractViewerHandle(payload));
+  assert.deepEqual(bundle.ageVerificationTweetIds, metadata.extractAgeVerificationTweetIds(payload));
+});

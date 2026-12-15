@@ -2546,3 +2546,79 @@ test('Custos\'s own video probe is never treated as post media, wherever it sits
     assert.equal(document.getElementById('photo-811').closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState, 'safe', 'post media is still handled');
   } finally { h.dom.window.close(); }
 });
+
+test('recycling a verified-safe cell for a new image flips it pending before paint', async () => {
+  let resolveSecond;
+  const h = await startCoordinator(controlFixture, {
+    classify: message => message.url?.includes('second.jpg')
+      ? new Promise(resolve => { resolveSecond = resolve; })
+      : { verdict: 'safe', reason: 'visual', adultScore: 0.01 },
+  });
+  try {
+    const root = h.window.document.getElementById('controlled-image');
+    const img = root.querySelector('img');
+    assert.equal(root.dataset.tabcloserMediaState, 'safe');
+    img.setAttribute('src', 'https://pbs.twimg.com/media/second.jpg');
+    // Check immediately after microtasks (before any setTimeout/paint turn):
+    await Promise.resolve();
+    assert.equal(root.dataset.tabcloserMediaState, 'pending', 'recycled safe cell must re-cover before paint');
+    await flush(h.window, 4);
+    assert.equal(typeof resolveSecond, 'function', 'recycled cell must re-enter classification');
+    resolveSecond({ verdict: 'protect', reason: 'visual', adultScore: 0.9 });
+    await flush(h.window, 12);
+    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+test('slow video probes never block image classification on the same page', async () => {
+  const html = '<main>' +
+    '<article><a href="/a/status/910"><time>1h</time></a><div id="vid-1" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/1/img/p.jpg"></video></div></article>' +
+    '<article><a href="/a/status/911"><time>1h</time></a><div id="vid-2" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/2/img/p.jpg"></video></div></article>' +
+    '<article><a href="/a/status/912"><time>1h</time></a><div id="img-1" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/fast.jpg"></div></article>' +
+    '</main>';
+  const h = await startCoordinator(html, {
+    classify: message => message.url?.includes('video_thumb')
+      ? new Promise(() => {}) // permanently stalled video poster
+      : { verdict: 'safe', reason: 'visual', adultScore: 0.01 },
+  });
+  try {
+    await flush(h.window, 12);
+    assert.equal(h.window.document.getElementById('img-1').dataset.tabcloserMediaState, 'safe', 'image lane proceeds even when both video slots are busy');
+    assert.equal(h.window.document.getElementById('vid-1').dataset.tabcloserMediaState, 'pending');
+    assert.equal(h.window.document.getElementById('vid-2').dataset.tabcloserMediaState, 'pending');
+  } finally { h.dom.window.close(); }
+});
+
+test('when direct video source is already known, probe runs without a redundant poster request', async () => {
+  const tweetId = '3999000000000000001';
+  const directSource = 'https://video.twimg.com/amplify_video/399900/vid/low.mp4';
+  const html = '<main id="slot"></main>';
+  const h = await startCoordinator(html, {
+    url: 'https://x.com/home',
+    prepare(window) {
+      const createElement = window.document.createElement.bind(window.document);
+      window.document.createElement = function createElementWithVideoProbe(tagName, options) {
+        const element = createElement(tagName, options);
+        if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
+        return element;
+      };
+    },
+    classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
+  });
+  try {
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { [tweetId]: directSource } },
+    });
+    h.window.document.getElementById('slot').innerHTML =
+      '<article><a href="/example/status/' + tweetId + '/video/1">' +
+        '<div id="fast-video-root" data-testid="videoComponent">' +
+          '<video poster="https://pbs.twimg.com/amplify_video_thumb/399900/img/poster.jpg"></video>' +
+        '</div>' +
+      '</a></article>';
+    await flush(h.window, 24);
+    assert.equal(h.window.document.getElementById('fast-video-root').dataset.tabcloserMediaState, 'safe');
+    assert.equal(h.classificationMessages.some(message => message.kind === 'url'), false, 'known direct video skips redundant poster check');
+    assert.equal(h.classificationMessages.filter(message => message.kind === 'frame').length, 3);
+  } finally { h.dom.window.close(); }
+});

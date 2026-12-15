@@ -233,14 +233,35 @@ function exclusiveTo(container, key) {
   return true;
 }
 
-// Letters only: digits, punctuation, and Custos's own labels do not count.
-function badgeTextOnly(container) {
-  let letters = 0;
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-    if (text.parentElement?.closest(extensionUiSelector)) continue;
-    letters += text.data.replace(/[\s\d\p{P}\p{S}]/gu, '').length;
-    if (letters > 6) return false;
+// Incremental sibling-only check for genericMediaRootFor: avoids O(D^2)
+// re-traversals of inner subtrees at each ancestor step.
+function subtreeHasOtherMedia(node, key, skipChild) {
+  if (!(node instanceof Element) || node === skipChild || extensionOwnedElement(node)) return false;
+  if (node.tagName === 'IMG' || node.tagName === 'VIDEO') {
+    const other = mediaKeyFor(node);
+    if (other && other !== key) return true;
+  }
+  for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+    if (child !== skipChild && subtreeHasOtherMedia(child, key, null)) return true;
+  }
+  return false;
+}
+
+const nonLetterPattern = /[\s\d\p{P}\p{S}]/gu;
+
+function countBadgeLetters(node, skipChild, limit, state) {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child === skipChild) continue;
+    if (child.nodeType === 3) {
+      const data = child.data;
+      if (data) {
+        state.letters += data.replace(nonLetterPattern, '').length;
+        if (state.letters > limit) return false;
+      }
+    } else if (child.nodeType === 1) {
+      if (child.matches(extensionUiSelector)) continue;
+      if (!countBadgeLetters(child, null, limit, state)) return false;
+    }
   }
   return true;
 }
@@ -263,10 +284,19 @@ function genericMediaRootFor(element) {
   const marked = element.parentElement.closest('[data-tabcloser-media-state]');
   if (marked && !marked.matches(mediaSelector) && exclusiveTo(marked, key)) return marked;
   if (marked && !marked.matches(mediaSelector) && !marked.matches(statusLinkSelector)) releaseRoot(marked);
-  const chain = [element.parentElement];
+  const start = element.parentElement;
+  const chain = [start];
+  const letterState = { letters: 0 };
+  let textOk = countBadgeLetters(start, null, 6, letterState);
   for (let depth = 0; depth < 12; depth += 1) {
-    const parent = chain[chain.length - 1].parentElement;
-    if (!parent || parent.matches(mediaCellBoundarySelector) || !exclusiveTo(parent, key) || !badgeTextOnly(parent)) break;
+    const prev = chain[chain.length - 1];
+    const parent = prev.parentElement;
+    if (!parent || parent.matches(mediaCellBoundarySelector)) break;
+    if (subtreeHasOtherMedia(parent, key, prev)) break;
+    if (!textOk || !countBadgeLetters(parent, prev, 6, letterState)) {
+      textOk = false;
+      break;
+    }
     chain.push(parent);
   }
   // Measured once for the candidate, not at every step: a layout read per
@@ -548,10 +578,39 @@ function cellAspectBucketFor(root) {
 
 // Each post keeps its painting for the session, even when X remounts it.
 const sacredArtByKey = new Map();
+// Active overlays carrying artwork, tracked in memory to avoid whole-document
+// querySelectorAll sweeps on every newly protected media cell.
+const activeArtOverlays = new Set();
+let cachedArtIndex = null;
+
+function getSacredArtIndex() {
+  const artList = globalThis.TabCloserSacredArt || [];
+  if (cachedArtIndex && cachedArtIndex.source === artList && cachedArtIndex.length === artList.length) {
+    return cachedArtIndex;
+  }
+  const buckets = { tall: [], wide: [], square: [] };
+  const byFile = new Map();
+  for (let i = 0; i < artList.length; i += 1) {
+    const entry = artList[i];
+    const aspect = artEntryAspect(entry);
+    if (aspect != null) buckets[aspectBucket(aspect)].push(entry);
+    if (entry && typeof entry === 'object' && entry.file) byFile.set(entry.file, entry);
+  }
+  cachedArtIndex = { source: artList, length: artList.length, buckets, byFile };
+  return cachedArtIndex;
+}
 
 // Paintings currently shown on the page, so two posts on screen never share one.
 function paintingsInUse() {
-  return new Set([...document.querySelectorAll('.tabcloser-media-overlay[data-tabcloser-art]')].map(overlay => overlay.dataset.tabcloserArt));
+  const used = new Set();
+  for (const overlay of activeArtOverlays) {
+    if (!overlay.isConnected || !overlay.dataset.tabcloserArt) {
+      activeArtOverlays.delete(overlay);
+      continue;
+    }
+    used.add(overlay.dataset.tabcloserArt);
+  }
+  return used;
 }
 
 // Stable per-post pick: the hash chooses a starting painting; if another post
@@ -568,13 +627,9 @@ function sacredArtUrlFor(root) {
     sacredArtByRoot.set(root, remembered);
     return remembered;
   }
+  const index = getSacredArtIndex();
   const bucket = cellAspectBucketFor(root);
-  const fitting = bucket
-    ? artList.filter(entry => {
-        const aspect = artEntryAspect(entry);
-        return aspect != null && aspectBucket(aspect) === bucket;
-      })
-    : [];
+  const fitting = bucket ? index.buckets[bucket] : [];
   const candidates = fitting.length ? fitting : artList;
   const start = hashString(key) % candidates.length;
   const inUse = paintingsInUse();
@@ -593,7 +648,7 @@ function sacredArtUrlFor(root) {
 // The credit for a painting URL, from the generated art list.
 function paintingCredit(url) {
   const file = decodeURIComponent(String(url).split('/').pop());
-  return (globalThis.TabCloserSacredArt || []).find(entry => typeof entry === 'object' && entry.file === file) || null;
+  return getSacredArtIndex().byFile.get(file) || null;
 }
 
 // Clicking censored media opens our own viewer with the painting, never X's
@@ -705,15 +760,19 @@ function applyQuoteFor(root) {
   if (!text || text.dataset.tabcloserQuoted === 'yes') return;
   const quote = quoteForKey(statusId || text.textContent.slice(0, 40));
   if (!quote) return;
+  // Read computed typography BEFORE setting data-tabcloser-hidden-text
+  // (display: none) to avoid an extra forced style recalculation.
+  const computed = getComputedStyle(text);
+  const fontFamily = computed.fontFamily;
+  const fontSize = computed.fontSize;
   text.dataset.tabcloserQuoted = 'yes';
   text.setAttribute('data-tabcloser-hidden-text', '');
   const block = document.createElement('div');
   block.className = 'tabcloser-quote';
   // X sets its font on the text element itself, not its container; without
   // this the quote falls back to the browser's default serif.
-  const computed = getComputedStyle(text);
-  block.style.fontFamily = computed.fontFamily;
-  block.style.fontSize = computed.fontSize;
+  block.style.fontFamily = fontFamily;
+  block.style.fontSize = fontSize;
   block.textContent = '“' + quote.text + '”';
   const author = document.createElement('div');
   author.className = 'tabcloser-quote-author';
@@ -827,6 +886,7 @@ function setRootState(root, state, reason) {
   // over the same blurred, protected media.
   const artUrl = state === 'protected' && mature && settings.sacredArt ? sacredArtUrlFor(root) : null;
   delete overlay.dataset.tabcloserArt;
+  activeArtOverlays.delete(overlay);
   overlay.className = 'tabcloser-media-overlay' +
     (shieldOnly ? ' tabcloser-media-overlay-pending' : '') +
     (artUrl ? ' tabcloser-media-overlay-art' : '') +
@@ -852,6 +912,7 @@ function setRootState(root, state, reason) {
     overlay.appendChild(artwork);
     paintArtworkWhenReady(artUrl, [backdrop, artwork]);
     overlay.dataset.tabcloserArt = artUrl;
+    activeArtOverlays.add(overlay);
   }
   if (!shieldOnly) {
     const label = document.createElement('span');
@@ -870,6 +931,7 @@ function setRootState(root, state, reason) {
 function clearAllStates() {
   closeLightbox();
   restoreAllArticleText();
+  activeArtOverlays.clear();
   document.querySelectorAll('.tabcloser-media-overlay').forEach(overlay => overlay.remove());
   document.querySelectorAll('[data-tabcloser-overlay-host]').forEach(clearOverlayHost);
   document.querySelectorAll('[data-tabcloser-like-blocked]').forEach(article => article.removeAttribute('data-tabcloser-like-blocked'));
@@ -934,12 +996,22 @@ function approvedXMediaUrl(value) {
   }
 }
 
+let sharedFrameCanvas = null;
+let sharedFrameContext = null;
+
+function getSharedFrameContext(size) {
+  if (!sharedFrameCanvas || sharedFrameCanvas.width !== size || sharedFrameCanvas.height !== size) {
+    sharedFrameCanvas = document.createElement('canvas');
+    sharedFrameCanvas.width = size;
+    sharedFrameCanvas.height = size;
+    sharedFrameContext = sharedFrameCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  return sharedFrameContext;
+}
+
 function pixelsFromDrawable(drawable) {
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const context = getSharedFrameContext(size);
   if (!context) throw new Error('canvas unavailable');
   context.drawImage(drawable, 0, 0, size, size);
   return context.getImageData(0, 0, size, size);
@@ -956,10 +1028,7 @@ function centerCropPixelsFromDrawable(drawable) {
   const crop = Math.min(width, height);
   if (Math.max(width, height) / crop < 1.3) return null;
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const context = getSharedFrameContext(size);
   if (!context) return null;
   context.drawImage(drawable, (width - crop) / 2, (height - crop) / 2, crop, crop, 0, 0, size, size);
   return context.getImageData(0, 0, size, size);
@@ -1162,26 +1231,33 @@ async function sampleDetachedVideoSource(source, control) {
     const scoreOf = result => (Number.isFinite(result?.adultScore) ? result.adultScore : 0);
 
     const classifyFrames = async times => {
-      for (const time of times) {
-        if (!probe.isConnected) throw new Error('detached video probe canceled');
-        await seekDetachedVideoProbe(probe, time);
+      if (!times.length) return null;
+      if (!probe.isConnected) throw new Error('detached video probe canceled');
+      await seekDetachedVideoProbe(probe, times[0]);
+      for (let index = 0; index < times.length; index += 1) {
+        const time = times[index];
         if (!probe.isConnected) throw new Error('detached video probe canceled');
         const frameKey = 'direct-video|' + mediaKey + '|t=' + time;
-        let result = await classifyPixels(pixelsFromDrawable(probe), frameKey);
+        // Capture full frame (and optional center crop locally, <0.2 ms) BEFORE
+        // overlapping the seek for times[index + 1] with remote inference.
+        const squashData = pixelsFromDrawable(probe);
+        const cropData = !lenientVideo ? centerCropPixelsFromDrawable(probe) : null;
+        const resultPromise = classifyPixels(squashData, frameKey);
+        const nextSeekPromise = index + 1 < times.length
+          ? seekDetachedVideoProbe(probe, times[index + 1]).then(() => null, error => error)
+          : null;
+        let result = await resultPromise;
         if (result?.reason !== 'visual' || !Number.isFinite(result.adultScore)) incomplete = true;
         const squashScore = scoreOf(result);
         if (squashScore >= strongThreshold && matureVerdict(result)) strongFullFrames += 1;
         let frameScore = squashScore;
         let cropScore = null;
-        if (!lenientVideo && !matureVerdict(result) && squashScore >= cropGate) {
-          const cropData = centerCropPixelsFromDrawable(probe);
-          if (cropData) {
-            const cropResult = await classifyPixels(cropData, frameKey + '|crop');
-            if (cropResult?.reason !== 'visual' || !Number.isFinite(cropResult.adultScore)) incomplete = true;
-            cropScore = scoreOf(cropResult);
-            frameScore = Math.max(frameScore, cropScore);
-            if (matureVerdict(cropResult)) result = cropResult;
-          }
+        if (!lenientVideo && !matureVerdict(result) && squashScore >= cropGate && cropData) {
+          const cropResult = await classifyPixels(cropData, frameKey + '|crop');
+          if (cropResult?.reason !== 'visual' || !Number.isFinite(cropResult.adultScore)) incomplete = true;
+          cropScore = scoreOf(cropResult);
+          frameScore = Math.max(frameScore, cropScore);
+          if (matureVerdict(cropResult)) result = cropResult;
         }
         scores.push(frameScore);
         frameDetails.push({
@@ -1194,20 +1270,24 @@ async function sampleDetachedVideoSource(source, control) {
           if (strongFullFrames >= 2) {
             return { ...result, verdict: 'protect', reason: 'visual', ...decided({ aggregate: 'strong-consensus' }) };
           }
-          continue;
+        } else {
+          if (matureVerdict(result)) {
+            // A single strong frame is decisive; a marginal one waits for a
+            // second suspicious frame before it may protect.
+            if (frameScore >= strongThreshold) return { ...result, ...decided({ aggregate: 'max' }) };
+            marginalProtect = marginalProtect || result;
+          }
+          if (marginalProtect && scores.filter(score => score >= escalationBand).length >= 2) {
+            return { ...marginalProtect, ...decided({ aggregate: 'confirmed' }) };
+          }
+          const { meanAdultScore } = aggregates();
+          if (scores.length >= 3 && meanAdultScore >= meanThreshold) {
+            return { verdict: 'protect', reason: 'visual', ...decided({ aggregate: 'mean' }) };
+          }
         }
-        if (matureVerdict(result)) {
-          // A single strong frame is decisive; a marginal one waits for a
-          // second suspicious frame before it may protect.
-          if (frameScore >= strongThreshold) return { ...result, ...decided({ aggregate: 'max' }) };
-          marginalProtect = marginalProtect || result;
-        }
-        if (marginalProtect && scores.filter(score => score >= escalationBand).length >= 2) {
-          return { ...marginalProtect, ...decided({ aggregate: 'confirmed' }) };
-        }
-        const { meanAdultScore } = aggregates();
-        if (scores.length >= 3 && meanAdultScore >= meanThreshold) {
-          return { verdict: 'protect', reason: 'visual', ...decided({ aggregate: 'mean' }) };
+        if (nextSeekPromise) {
+          const seekError = await nextSeekPromise;
+          if (seekError) throw seekError;
         }
       }
       return null;
@@ -1495,46 +1575,84 @@ async function classifyRoot(root, fingerprint, token) {
       source, ...result, sensitivity: settings.sensitivity,
       threshold: TabCloserXVerdict.presetValues(settings.sensitivity).threshold,
     });
-    for (const image of images) {
-      ensureClassificationActive(isActive);
-      const result = await classifyImage(image, fingerprint);
-      ensureClassificationActive(isActive);
-      if (result.verdict !== 'safe') {
-        if (isVideo && result.reason === 'visual') {
+    const classifiedUrls = new Set();
+    const classifyPostersAndImages = async imageList => {
+      for (const image of imageList) {
+        ensureClassificationActive(isActive);
+        const rawUrl = image.currentSrc || image.src;
+        const normalized = rawUrl ? TabCloserXMetadata.normalizeMediaUrl(rawUrl) : null;
+        if (normalized && classifiedUrls.has(normalized)) continue;
+        if (normalized) classifiedUrls.add(normalized);
+        const result = await classifyImage(image, fingerprint);
+        ensureClassificationActive(isActive);
+        if (result.verdict !== 'safe') {
+          if (isVideo && result.reason === 'visual') {
+            thumbnailVerdict = result;
+            continue;
+          }
+          if (markedSafe && result.reason === 'visual') {
+            releasedByMark = true;
+            continue;
+          }
+          recordDecision(result, 'image');
+          protectUnsafeResult(root, result.reason || 'visual');
+          if ((result.reason || 'visual') === 'visual') spreadToSiblings(root);
+          return true;
+        }
+      }
+      return false;
+    };
+    const classifyVideoPosters = async () => {
+      for (const video of marked ? [] : videos) {
+        const posterKey = video.poster ? TabCloserXMetadata.normalizeMediaUrl(video.poster) : null;
+        if (posterKey && classifiedUrls.has(posterKey)) continue;
+        if (posterKey) classifiedUrls.add(posterKey);
+        const result = await classifyVideoPoster(video, fingerprint, isActive);
+        ensureClassificationActive(isActive);
+        if (result.verdict !== 'safe') {
           thumbnailVerdict = result;
-          continue;
         }
-        if (markedSafe && result.reason === 'visual') {
-          releasedByMark = true;
-          continue;
-        }
-        recordDecision(result, 'image');
-        protectUnsafeResult(root, result.reason || 'visual');
-        if ((result.reason || 'visual') === 'visual') spreadToSiblings(root);
+      }
+    };
+
+    // Fast path for videos whose direct MP4 source is already known: probe the
+    // video frames immediately instead of downloading and classifying a poster
+    // that a successful probe would discard anyway. If the probe fails or is
+    // incomplete, fall back to classifying the poster lazily.
+    const videoPosterKeys = new Set(videos.map(v => v.poster && TabCloserXMetadata.normalizeMediaUrl(v.poster)).filter(Boolean));
+    const hasOnlyVideoImages = videos.length > 0 && images.every(image => {
+      const src = image.currentSrc || image.src || '';
+      return /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(src) ||
+        (src && videoPosterKeys.has(TabCloserXMetadata.normalizeMediaUrl(src)));
+    });
+    const immediateDirectVideo = !marked && hasOnlyVideoImages
+      ? (directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root)) || null)
+      : null;
+
+    if (!immediateDirectVideo) {
+      if (await classifyPostersAndImages(images)) return;
+      if (metadataProtects(root)) {
+        protectGroup(root, 'metadata');
         return;
       }
+      // A marked video or GIF is not sampled again: the background already
+      // checked its frames when the mark was made.
+      await classifyVideoPosters();
     }
 
-    if (metadataProtects(root)) {
-      protectGroup(root, 'metadata');
-      return;
-    }
-    // A marked video or GIF is not sampled again: the background already
-    // checked its frames when the mark was made.
-    for (const video of marked ? [] : videos) {
-      const result = await classifyVideoPoster(video, fingerprint, isActive);
-      ensureClassificationActive(isActive);
-      if (result.verdict !== 'safe') {
-        thumbnailVerdict = result;
-      }
-    }
-    const directVideoSource = !marked && isVideo && (videos.length > 0 || thumbnailVerdict)
+    const directVideoSource = immediateDirectVideo || (!marked && isVideo && (videos.length > 0 || thumbnailVerdict)
       ? await directVideoSourceForRoot(root, true)
-      : null;
+      : null);
     ensureClassificationActive(isActive);
     if (directVideoSource) {
       const result = await classifyDirectVideoSource(directVideoSource);
       ensureClassificationActive(isActive);
+      if (immediateDirectVideo && result.verdict === 'safe' && !(result.reason === 'visual' && result.samplesChecked >= 3)) {
+        // Direct probe failed/incomplete on fast path: lazily classify the
+        // thumbnail/poster now so a flagged poster still protects the video.
+        if (await classifyPostersAndImages(images)) return;
+        await classifyVideoPosters();
+      }
       recordDecision({ ...result, thumbnailScore: thumbnailVerdict?.adultScore }, 'video frames');
       xMetadataDebug('direct-video-verdict', {
         diagnosticVersion: 'video-consensus-v2',
@@ -1624,33 +1742,67 @@ async function classifyRoot(root, fingerprint, token) {
   }
 }
 
-const classificationQueue = [];
-const maxConcurrentClassifications = 2;
-let activeClassifications = 0;
+// Separate concurrency lanes prevent slow MP4 video probes (1-8 s) from
+// starving fast photo classifications (30-80 ms), while higher image concurrency
+// feeds the worker's micro-batcher and background fetch pool.
+const imageClassificationQueue = [];
+const videoClassificationQueue = [];
+const maxConcurrentImageClassifications = 6;
+const maxConcurrentVideoClassifications = 2;
+let activeImageClassifications = 0;
+let activeVideoClassifications = 0;
+let drainScheduled = false;
 
-function drainClassificationQueue() {
-  while (mode === 'full' && activeClassifications < maxConcurrentClassifications && classificationQueue.length) {
-    const task = classificationQueue.shift();
+function scheduleDrainClassificationQueue() {
+  if (drainScheduled) return;
+  drainScheduled = true;
+  queueMicrotask(() => {
+    drainScheduled = false;
+    drainClassificationQueue();
+  });
+}
+
+function drainLane(queue, isVideo) {
+  const max = isVideo ? maxConcurrentVideoClassifications : maxConcurrentImageClassifications;
+  while (mode === 'full' && (isVideo ? activeVideoClassifications : activeImageClassifications) < max && queue.length) {
+    const task = queue.shift();
     const record = rootRecords.get(task.root);
     if (!task.root.isConnected || record?.token !== task.token || record.status !== 'pending') continue;
     record.status = 'classifying';
-    activeClassifications += 1;
+    if (isVideo) activeVideoClassifications += 1;
+    else activeImageClassifications += 1;
     classifyRoot(task.root, task.fingerprint, task.token).finally(() => {
-      activeClassifications -= 1;
+      if (isVideo) activeVideoClassifications -= 1;
+      else activeImageClassifications -= 1;
       if (heldRoots.size) settleHeldRoots();
-      setTimeout(drainClassificationQueue, 0);
+      scheduleDrainClassificationQueue();
     });
   }
 }
 
-function queueRootClassification(root, record) {
-  classificationQueue.push({ root, fingerprint: record.fingerprint, token: record.token });
+function drainClassificationQueue() {
+  drainLane(imageClassificationQueue, false);
+  drainLane(videoClassificationQueue, true);
+}
+
+function queueRootClassification(root, record, priority = false) {
+  const queue = isVideoRoot(root) ? videoClassificationQueue : imageClassificationQueue;
+  const task = { root, fingerprint: record.fingerprint, token: record.token };
+  if (priority) queue.unshift(task);
+  else queue.push(task);
   drainClassificationQueue();
+}
+
+function isNearViewport(entry) {
+  const rect = entry?.boundingClientRect;
+  if (!rect || (!rect.width && !rect.height)) return false;
+  return rect.bottom >= -150 && rect.top <= (globalThis.innerHeight || 900) + 150;
 }
 
 const intersectionObserver = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (!entry.isIntersecting || mode !== 'full') continue;
+    const priority = isNearViewport(entry);
     // X shows a post's photos as a carousel that clips all but the first, so
     // they never intersect until swiped to, and each would show the pending
     // blur first. The post's other media is checked along with the one in view.
@@ -1659,10 +1811,10 @@ const intersectionObserver = new IntersectionObserver(entries => {
       intersectionObserver.unobserve(root);
       observedRoots.delete(root);
       const record = rootRecords.get(root);
-      if (record?.status === 'pending') queueRootClassification(root, record);
+      if (record?.status === 'pending') queueRootClassification(root, record, priority);
     }
   }
-}, { rootMargin: '300px 0px' });
+}, { rootMargin: '900px 0px' });
 
 function discoverRoot(root) {
   if (pageLevel(root)) return;
@@ -1756,10 +1908,11 @@ function sweepObservedRoots() {
 }
 
 const discoveryQueue = new Set();
-let discoveryTimer = null;
+let discoveryScheduled = false;
 
 function flushDiscoveryQueue() {
-  discoveryTimer = null;
+  if (!discoveryScheduled) return;
+  discoveryScheduled = false;
   if (mode === 'off') {
     discoveryQueue.clear();
     return;
@@ -1781,7 +1934,12 @@ function flushDiscoveryQueue() {
 function queueDiscovery(container) {
   if (mode === 'off' || !container?.isConnected || extensionOwnedElement(container)) return;
   discoveryQueue.add(container);
-  if (discoveryTimer == null) discoveryTimer = setTimeout(flushDiscoveryQueue, 0);
+  if (!discoveryScheduled) {
+    discoveryScheduled = true;
+    // Coalesce mutation bursts into one microtask so discovery runs BEFORE the
+    // browser paints the frame (preventing recycled-cell flashes and 4ms clamps).
+    queueMicrotask(flushDiscoveryQueue);
+  }
 }
 
 function scanKnownRootsForMetadata() {
@@ -1858,13 +2016,11 @@ function setProtection(config) {
   operationId += 1;
   intersectionObserver.disconnect();
   observedRoots.clear();
-  classificationQueue.length = 0;
+  imageClassificationQueue.length = 0;
+  videoClassificationQueue.length = 0;
   discoveryQueue.clear();
+  discoveryScheduled = false;
   verifiedSafeMediaKeys.clear();
-  if (discoveryTimer != null) {
-    clearTimeout(discoveryTimer);
-    discoveryTimer = null;
-  }
   cancelDetachedVideoProbes();
   directVideoVerdictCache.clear();
   // Settings changes (notably sensitivity) invalidate earlier visual verdicts.
@@ -1880,8 +2036,10 @@ function setProtection(config) {
 
 function requeueSafeRootsForDirectVideoSources(tweetIds) {
   if (mode !== 'full' || !tweetIds.size) return;
-  const roots = new Set(candidateRootsWithin(document));
-  document.querySelectorAll('[data-tabcloser-media-state]').forEach(node => roots.add(mediaRootFor(node) || node));
+  const roots = new Set();
+  document.querySelectorAll('[data-tabcloser-media-state="safe"], [data-tabcloser-media-state="protected"]').forEach(node => {
+    roots.add(mediaRootFor(node) || node);
+  });
   for (const root of roots) {
     const tweetId = statusIdFor(root);
     if (!mediaElementsWithin(root, 'video').length && rootDecisions.get(root)?.source !== 'video thumbnail') continue;
@@ -1911,17 +2069,26 @@ function addSensitiveMetadata(metadata) {
   for (const entry of Object.values(metadata?.videoSourcesByPoster || {})) {
     if (entry?.tweetId != null) wakeDirectVideoWaiters(String(entry.tweetId), null);
   }
+  let receivedSensitive = false;
   for (const url of metadata?.urls || []) {
     const normalized = TabCloserXMetadata.normalizeMediaUrl(url);
-    if (normalized) sensitiveUrls.add(normalized);
+    if (normalized) {
+      sensitiveUrls.add(normalized);
+      receivedSensitive = true;
+    }
   }
-  for (const tweetId of metadata?.tweetIds || []) sensitiveTweetIds.add(String(tweetId));
+  for (const tweetId of metadata?.tweetIds || []) {
+    sensitiveTweetIds.add(String(tweetId));
+    receivedSensitive = true;
+  }
   // Long sessions keep receiving labels; keep the newest few thousand.
   for (const labels of [sensitiveUrls, sensitiveTweetIds]) {
     while (labels.size > maxSensitiveLabels) labels.delete(labels.values().next().value);
   }
   requeueSafeRootsForDirectVideoSources(directVideoTweetIds);
-  const scan = mode !== 'off'
+  // Skip expensive whole-document rescans when a response carried zero
+  // sensitive labels (the common case on timelines).
+  const scan = mode !== 'off' && receivedSensitive
     ? scanKnownRootsForMetadata()
     : { rootsScanned: 0, matchedRoots: [] };
   const pageStatusId = statusIdFromHref(location.pathname);
@@ -2021,11 +2188,34 @@ browser.runtime.onMessage.addListener(message => {
   }
 });
 
+// Synchronously fail-closed inside the MutationObserver microtask if React
+// reuses a previously-safe cell for a different image/video, so the new media
+// can never paint unblurred before discovery runs.
+function guardRecycledSafeRoot(root) {
+  if (mode !== 'full' || root?.dataset?.tabcloserMediaState !== 'safe') return;
+  const previous = rootRecords.get(root);
+  if (!previous || rootFingerprint(root) === previous.fingerprint) return;
+  root.dataset.tabcloserMediaState = 'pending';
+  root.dataset.tabcloserMediaReason = 'pending';
+}
+
 new MutationObserver(mutations => {
   if (mode === 'off') return;
   for (const mutation of mutations) {
-    if (mutation.type === 'attributes') queueDiscovery(mediaRootFor(mutation.target));
-    else for (const node of mutation.addedNodes) if (node instanceof Element) queueDiscovery(node);
+    if (mutation.type === 'attributes') {
+      const root = mediaRootFor(mutation.target);
+      guardRecycledSafeRoot(root);
+      queueDiscovery(root);
+    } else {
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (mode === 'full' && !extensionOwnedElement(node)) {
+          const safeAncestor = node.closest('[data-tabcloser-media-state="safe"]');
+          if (safeAncestor) guardRecycledSafeRoot(safeAncestor);
+        }
+        queueDiscovery(node);
+      }
+    }
   }
 }).observe(document.documentElement, {
   childList: true,
@@ -2090,7 +2280,7 @@ const pageScriptObserver = new MutationObserver(mutations => {
       if (node.nodeName === 'SCRIPT' && !node.src) pageScripts.add(node);
     }
   }
-  if (pageScripts.size && pageScriptTimer == null) pageScriptTimer = setTimeout(flushPageScripts, 20);
+  if (pageScripts.size && pageScriptTimer == null) pageScriptTimer = setTimeout(flushPageScripts, 0);
 });
 pageScriptObserver.observe(document.documentElement, { childList: true, subtree: true });
 // The stream ends with the document; afterwards there is nothing to catch.
