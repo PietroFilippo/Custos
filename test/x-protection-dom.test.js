@@ -458,6 +458,43 @@ test('an invalid poster verdict does not permanently hide an unlabeled video', a
     harness.dom.window.close();
   }
 });
+test('a video whose poster could not be checked stays covered for two more tries, and is never remembered as safe', async () => {
+  const poster = 'https://pbs.twimg.com/amplify_video_thumb/226/img/poster.jpg';
+  const player = id => '<article><a href="/example/status/' + id + '/video/1"><div id="player-' + id + '" data-testid="videoComponent">' +
+    '<video poster="' + poster + '"></video></div></a></article>';
+  for (const [answers, outcome] of [[['error', 'protect'], 'protected'], [['lost', 'timeout', 'safe'], 'safe'], [['error', 'error', 'error'], 'safe']]) {
+    const left = answers.slice();
+    const states = [];
+    const h = await startCoordinator('<main>' + player('2244444447') + '</main>', {
+      url: 'https://x.com/home',
+      // The waits between tries are 2 and 8 s.
+      prepare(window) {
+        const setTimeout = window.setTimeout.bind(window);
+        window.setTimeout = (work, delay, ...rest) => setTimeout(work, delay >= 1000 ? 1 : delay, ...rest);
+        const watched = window.document.getElementById('player-2244444447');
+        new window.MutationObserver(() => states.push(watched.dataset.tabcloserMediaState)).observe(watched, { attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+      },
+      classify() {
+        const answer = left.shift() || 'protect';
+        if (answer === 'lost') throw new Error('background restarted');
+        return answer === 'protect' || answer === 'safe' ? { verdict: answer, reason: 'visual', adultScore: answer === 'protect' ? 0.95 : 0.01 } : { verdict: 'protect', reason: answer };
+      },
+    });
+    try {
+      await flush(h.window, 40);
+      const state = id => h.window.document.getElementById('player-' + id).dataset.tabcloserMediaState;
+      assert.equal(state('2244444447'), outcome, answers.join());
+      assert.equal(left.length, 0, 'every answer was asked for');
+      assert.equal(states.indexOf('safe'), outcome === 'safe' ? states.length - 1 : -1, 'nothing is shown before the last try: ' + states);
+      if (answers.join() === 'error,error,error') {
+        h.window.document.querySelector('main').insertAdjacentHTML('beforeend', player('2244444448'));
+        await flush(h.window, 20);
+        assert.equal(state('2244444448'), 'protected', 'the same poster elsewhere is checked, not trusted');
+      }
+    } finally { h.dom.window.close(); }
+  }
+});
+
 test('mounting a source-less video does not trigger frame classification', async () => {
   const harness = await startCoordinator(
     '<article><a href="/example/status/3333333333">' +

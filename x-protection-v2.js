@@ -1458,19 +1458,22 @@ async function classifyVideoPoster(video, keyPrefix, isActive) {
   try {
     result = await classifyUrl(poster, keyPrefix + '|poster|' + normalized);
   } catch {
-    ensureClassificationActive(isActive);
-    return { verdict: 'safe', reason: 'visual' };
+    result = { reason: 'error' };
   }
   ensureClassificationActive(isActive);
-  // Only what the classifier saw counts. A failed check must not recreate a
-  // permanent "hidden until verified" state.
-  return result?.reason === 'visual' ? result : { verdict: 'safe', reason: 'visual' };
+  // Only what the classifier saw counts as a verdict on the video.
+  if (result?.reason === 'visual') return result;
+  return { verdict: 'safe', reason: retryableReason.test(result?.reason) ? 'unchecked' : 'visual' };
 }
 
 // A failed classification (image mid-load, cold classifier, fetch hiccup) must
 // not censor forever: retry with backoff. Deterministic verdicts never retry.
 const retryDelaysMs = [2000, 8000];
 const retryableReason = /^(?:error|timeout)$/;
+
+function retriesLeft(root) {
+  return (rootRecords.get(root)?.retries || 0) < retryDelaysMs.length;
+}
 
 function scheduleRetry(root) {
   const record = rootRecords.get(root);
@@ -1649,6 +1652,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     let thumbnailVerdict = null;
     let highest = null;
     let fullVideoVerified = false;
+    let posterUnchecked = false;
     let videoUnavailableReason = '';
     let decisionRecorded = false;
     const recordDecision = (result, source) => {
@@ -1697,6 +1701,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         const result = await classifyVideoPoster(video, fingerprint, isActive);
         ensureClassificationActive(isActive);
         noteScore(result);
+        if (result.reason === 'unchecked') posterUnchecked = true;
         if (result.verdict !== 'safe') {
           thumbnailVerdict = result;
         }
@@ -1816,10 +1821,18 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         knownSensitiveTweet: !!rootStatusId && sensitiveTweetIds.has(rootStatusId),
       });
     }
+    // Neither the poster nor the frames of this video could be checked: it gets
+    // the two further tries of any failed check, covered meanwhile. After those
+    // it is shown, so that a check that keeps failing hides nothing for good.
+    const unchecked = posterUnchecked && !fullVideoVerified;
+    if (unchecked && retriesLeft(root)) {
+      protectUnsafeResult(root, 'error');
+      return;
+    }
     if (highest && !decisionRecorded) recordDecision(highest, isVideo ? 'video thumbnail' : 'image');
     // A release by mark is never cached as verified safe: removing the mark
-    // must bring the cover back.
-    releaseSafe(root, releasedByMark ? 'marked' : 'visual', !releasedByMark, fullVideoVerified);
+    // must bring the cover back. Nor is one that nothing was checked for.
+    releaseSafe(root, releasedByMark ? 'marked' : 'visual', !releasedByMark && !unchecked, fullVideoVerified);
   } catch (error) {
     if (isActive()) {
       protectUnsafeResult(root, /timeout/i.test(error?.message || '') ? 'timeout' : 'error');
