@@ -230,12 +230,22 @@ function configureFixtureVideo(window, video, source = '') {
   });
 }
 
+// Every <video> the coordinator creates (its hidden copy) plays this fixture.
+function probeFixture(window, source) {
+  const createElement = window.document.createElement.bind(window.document);
+  window.document.createElement = function createElementWithVideoProbe(tagName, options) {
+    const element = createElement(tagName, options);
+    if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, source);
+    return element;
+  };
+}
+
 function laterFrameClassifier(message) {
   if (message.kind === 'url') return { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
   const time = Number(message.mediaKey.match(/\|t=([\d.]+)$/)?.[1] || 0);
-  // A strong score (>= 2x threshold): decisive on its own.
+  // Sure (0.8 or more): decisive on its own.
   return time >= 5
-    ? { verdict: 'protect', reason: 'visual', adultScore: 0.5 }
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 }
     : { verdict: 'safe', reason: 'visual', adultScore: 0.02 };
 }
 
@@ -264,32 +274,36 @@ test('a generic status-link video tile in media search is released after poster 
   }
 });
 
-test('a safe poster-only X video thumbnail is released without waiting for a player', async () => {
-  const harness = await startCoordinator(
+// X normally delivers the address of a video's file before it draws the post,
+// but not always.
+async function lateAddressHarness(url, classify) {
+  const h = await startCoordinator(
     '<main><a id="poster-tile" href="/example/status/2233333333">' +
       '<img src="https://pbs.twimg.com/amplify_video_thumb/223/img/poster.jpg">' +
     '</a></main>',
-    { classify: () => ({ verdict: 'safe', reason: 'visual' }) },
+    { url, classify, prepare: window => probeFixture(window, 'https://video.twimg.com/amplify_video/223/vid/low.mp4') },
   );
+  const tile = h.window.document.getElementById('poster-tile');
+  assert.equal(tile.dataset.tabcloserMediaState, 'safe');
+  await sendDirectVideoMetadata(h, '2233333333', 'https://video.twimg.com/amplify_video/223/vid/low.mp4');
+  return { h, tile };
+}
 
+test('a safe poster-only X video thumbnail is released without waiting for a player', async () => {
+  const { h, tile } = await lateAddressHarness('https://x.com/home', () => ({ verdict: 'safe', reason: 'visual' }));
   try {
-    await harness.sendContentMessage({
-      type: 'xSensitiveMediaMetadata',
-      metadata: {
-        urls: [],
-        tweetIds: [],
-        videoSourcesByTweetId: {
-          '2233333333': 'https://video.twimg.com/amplify_video/223/vid/low.mp4',
-        },
-      },
-    });
-    const tile = harness.window.document.getElementById('poster-tile');
     assert.equal(tile.dataset.tabcloserMediaState, 'safe');
     assert.equal(tile.dataset.tabcloserMediaReason, 'visual');
-    assert.deepEqual(harness.classificationMessages.map(message => message.kind), ['url']);
-  } finally {
-    harness.dom.window.close();
-  }
+    assert.deepEqual(h.classificationMessages.map(message => message.kind), ['url']);
+  } finally { h.dom.window.close(); }
+});
+
+test('on the Media tab, a tile released on its thumbnail is checked again when its video address arrives', async () => {
+  const { h, tile } = await lateAddressHarness('https://x.com/search?q=test&f=media', laterFrameClassifier);
+  try {
+    assert.equal(tile.dataset.tabcloserMediaState, 'protected', 'the frames must be checked, not only the harmless thumbnail');
+    assert.ok(h.classificationMessages.some(message => message.kind === 'frame'));
+  } finally { h.dom.window.close(); }
 });
 
 test('a mature video poster still protects an otherwise unlabeled video', async () => {
@@ -339,18 +353,13 @@ test('a VPN-unlabeled blob video checks bounded detached frames without seeking 
           },
         });
 
-        const createElement = window.document.createElement.bind(window.document);
-        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-          const element = createElement(tagName, options);
-          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-          return element;
-        };
+        probeFixture(window, directSource);
       },
       classify(message) {
         if (message.kind === 'url') return { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
         const time = Number(message.mediaKey.match(/\|t=([\d.]+)$/)?.[1] || 0);
         return time >= 5
-          ? { verdict: 'protect', reason: 'visual', adultScore: 0.5 }
+          ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 }
           : { verdict: 'safe', reason: 'visual', adultScore: 0.02 };
       },
     },
@@ -986,12 +995,7 @@ test('a direct-video mature verdict persists for remounted media without a secon
       url: 'https://x.com/example/status/' + tweetId,
       sacredArt: true,
       prepare(window) {
-        const createElement = window.document.createElement.bind(window.document);
-        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-          const element = createElement(tagName, options);
-          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-          return element;
-        };
+        probeFixture(window, directSource);
       },
       classify: laterFrameClassifier,
     },
@@ -1059,12 +1063,7 @@ test('a direct-video safe verdict is not propagated as protected on remount', as
     {
       url: 'https://x.com/example/status/' + tweetId,
       prepare(window) {
-        const createElement = window.document.createElement.bind(window.document);
-        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-          const element = createElement(tagName, options);
-          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-          return element;
-        };
+        probeFixture(window, directSource);
       },
       classify: () => ({ verdict: 'safe', reason: 'visual' }),
     },
@@ -1116,12 +1115,7 @@ test('post text is replaced when the media viewer lives outside the tweet articl
       },
       prepare(window) {
         window.TabCloserQuotes = [{ text: 'Test quote', author: 'Test Author' }];
-        const createElement = window.document.createElement.bind(window.document);
-        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-          const element = createElement(tagName, options);
-          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-          return element;
-        };
+        probeFixture(window, directSource);
       },
       classify(message) {
         return message.kind === 'frame'
@@ -1156,14 +1150,13 @@ test('post text is replaced when the media viewer lives outside the tweet articl
   }
 });
 
-// Frames report an adultScore below the single-frame threshold (0.2 balanced)
-// but with a mean above 0.7 * threshold, or in the escalation band (>= 0.1).
-function scoredFrameClassifier(scoresByTime) {
+// The fixture video lasts 20 seconds: its base frames are at 3, 10 and 17 s,
+// and a suspicious look adds 6, 13 and 19 s.
+function scoredFrameClassifier(scoresByTime, thumbnail = 0.01) {
   return message => {
-    if (message.kind === 'url') return { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
     const time = Number(message.mediaKey.match(/\|t=([\d.]+)$/)?.[1] || 0);
-    const adultScore = scoresByTime[time] ?? 0;
-    return { verdict: adultScore >= 0.2 ? 'protect' : 'safe', reason: 'visual', adultScore };
+    const adultScore = message.kind === 'url' ? thumbnail : scoresByTime[time] ?? 0;
+    return { verdict: adultScore >= 0.5 ? 'protect' : 'safe', reason: 'visual', adultScore };
   };
 }
 
@@ -1178,12 +1171,7 @@ function directVideoHarness(tweetId, directSource, classify, sensitivity = 'bala
       url: 'https://x.com/example/status/' + tweetId,
       config: { labeled: { enabled: true }, model: { enabled: true, sensitivity } },
       prepare(window) {
-        const createElement = window.document.createElement.bind(window.document);
-        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-          const element = createElement(tagName, options);
-          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-          return element;
-        };
+        probeFixture(window, directSource);
       },
       classify,
     },
@@ -1204,11 +1192,11 @@ function directVideoVerdicts(harness) {
     .filter(entry => entry?.event === 'direct-video-verdict');
 }
 
-test('a false-positive thumbnail waits for video evidence, including a duplicate IMG poster', async () => {
+test('a flagged thumbnail that is not sure waits for the frames, including a duplicate IMG poster', async () => {
   const tweetId = '2101422716305744244';
   const source = 'https://video.twimg.com/amplify_video/2101422464118956032/vid/low.mp4';
   const h = await directVideoHarness(tweetId, source, message => message.kind === 'url'
-    ? { verdict: 'protect', reason: 'visual', adultScore: 0.830412 }
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.740412 }
     : { verdict: 'safe', reason: 'visual', adultScore: 0.01 });
   try {
     const root = h.window.document.getElementById('scored-video-root');
@@ -1217,7 +1205,27 @@ test('a false-positive thumbnail waits for video evidence, including a duplicate
     root.appendChild(img);
     await sendDirectVideoMetadata(h, tweetId, source);
     assert.equal(root.dataset.tabcloserMediaState, 'safe');
-    assert.ok(h.classificationMessages.some(message => message.kind === 'frame'));
+    assert.equal(h.classificationMessages.filter(message => message.kind === 'frame').length, 6,
+      'it takes the full second pass to clear a flagged thumbnail');
+  } finally { h.dom.window.close(); }
+});
+
+test('a sure thumbnail hides the video at once, without loading it, wherever the post shows up', async () => {
+  const tweetId = '2101422716305744245';
+  const source = 'https://video.twimg.com/amplify_video/2101422464118956033/vid/low.mp4';
+  const h = await directVideoHarness(tweetId, source, message => message.url?.includes('305555')
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.83 }
+    : { verdict: 'safe', reason: 'visual', adultScore: 0.01 });
+  try {
+    await sendDirectVideoMetadata(h, tweetId, source);
+    const root = h.window.document.getElementById('scored-video-root');
+    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.TabCloserXCoordinator.decisionFor(root).source, 'video thumbnail');
+    assert.equal(h.classificationMessages.some(message => message.kind === 'frame'), false);
+    h.window.document.body.innerHTML = '<main><a id="again" href="/example/status/' + tweetId + '/video/1">' +
+      '<img src="https://pbs.twimg.com/amplify_video_thumb/other/img/crop.jpg"></a></main>';
+    await flush(h.window, 12);
+    assert.equal(h.window.document.getElementById('again').dataset.tabcloserMediaState, 'protected');
   } finally { h.dom.window.close(); }
 });
 
@@ -1225,13 +1233,40 @@ test('a flagged thumbnail stays protected when frame classification is incomplet
   const tweetId = '2101422716305744244';
   const source = 'https://video.twimg.com/amplify_video/2101422464118956032/vid/low.mp4';
   const h = await directVideoHarness(tweetId, source, message => message.kind === 'url'
-    ? { verdict: 'protect', reason: 'visual', adultScore: 0.83 }
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.74 }
     : { verdict: 'protect', reason: 'error' });
   try {
     await sendDirectVideoMetadata(h, tweetId, source);
     const root = h.window.document.getElementById('scored-video-root');
     assert.equal(root.dataset.tabcloserMediaState, 'protected');
-    assert.equal(h.window.TabCloserXCoordinator.decisionFor(root).source, 'video thumbnail');
+    const decision = h.window.TabCloserXCoordinator.decisionFor(root);
+    assert.equal(decision.source, 'video thumbnail');
+    assert.match(decision.fallback, /Incomplete frame classification/);
+  } finally { h.dom.window.close(); }
+});
+
+test('a video check that could not finish is tried again, never remembered as safe', async () => {
+  const tweetId = '2101422716305744246';
+  const source = 'https://video.twimg.com/amplify_video/2101422464118956034/vid/low.mp4';
+  let working = false;
+  const h = await directVideoHarness(tweetId, source, message => {
+    if (message.kind === 'url') return { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
+    return working ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 } : { verdict: 'protect', reason: 'timeout' };
+  });
+  try {
+    await sendDirectVideoMetadata(h, tweetId, source);
+    assert.equal(h.window.document.getElementById('scored-video-root').dataset.tabcloserMediaState, 'safe',
+      'a classifier failure alone never hides a video');
+    working = true;
+    const article = h.window.document.querySelector('article');
+    article.replaceWith(article.cloneNode(true));
+    for (const node of h.window.document.querySelectorAll('[data-tabcloser-media-state]')) {
+      delete node.dataset.tabcloserMediaState;
+      delete node.dataset.tabcloserMediaReason;
+    }
+    await flush(h.window, 24);
+    assert.equal(h.window.document.getElementById('scored-video-root').dataset.tabcloserMediaState, 'protected',
+      'the next place the video shows up gets a complete check');
   } finally { h.dom.window.close(); }
 });
 
@@ -1276,7 +1311,7 @@ test('Why hidden exposes the actual image score and does not open the painting v
     h.window.document.querySelector('.tabcloser-media-actions button').dispatchEvent(click);
     assert.equal(click.defaultPrevented, true, 'the surrounding X link must not navigate');
     assert.equal(delegatedClicks, 0, 'X delegated handlers must not receive the control click');
-    assert.match(h.window.document.querySelector('.tabcloser-control-panel').textContent, /image.*0\.830.*0\.20/);
+    assert.match(h.window.document.querySelector('.tabcloser-control-panel').textContent, /image\. Score 0\.83, cutoff 0\.50 \(balanced\)/);
     assert.equal(h.window.document.querySelector('.tabcloser-lightbox'), null);
   } finally { h.dom.window.close(); }
 });
@@ -1361,103 +1396,57 @@ test('releasing while a reveal request is in flight never exposes content after 
   } finally { h.dom.window.close(); }
 });
 
-test('borderline frame scores aggregate to a mature verdict without extra sampling', async () => {
-  const tweetId = '3055555555555555555';
-  const directSource = 'https://video.twimg.com/amplify_video/305555/vid/low.mp4?tag=14';
-  // Base frames land at t=3, 10, 17 for a 20s fixture; each is below the
-  // 0.2 single-frame threshold, but three frames average 0.16 >= 0.14.
-  const harness = await directVideoHarness(tweetId, directSource,
-    scoredFrameClassifier({ 3: 0.16, 10: 0.16, 17: 0.16 }));
+async function decideFixtureVideo(tweetId, classify, sensitivity) {
+  const directSource = 'https://video.twimg.com/amplify_video/' + tweetId + '/vid/low.mp4?tag=14';
+  const h = await directVideoHarness(tweetId, directSource, classify, sensitivity);
+  await sendDirectVideoMetadata(h, tweetId, directSource);
+  const root = h.window.document.getElementById('scored-video-root');
+  return { h, root, state: root.dataset.tabcloserMediaState, verdict: directVideoVerdicts(h)[0] };
+}
 
+test('a frame over the cutoff hides the video as soon as a second look supports it', async () => {
+  const { h, root, state, verdict } = await decideFixtureVideo('3055555555555555555', scoredFrameClassifier({ 3: 0.3, 10: 0.6, 17: 0.6 }));
   try {
-    await sendDirectVideoMetadata(harness, tweetId, directSource);
-    const root = harness.window.document.getElementById('scored-video-root');
-    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    assert.equal(state, 'protected');
     assert.equal(root.dataset.tabcloserMediaReason, 'visual');
-    const [verdict] = directVideoVerdicts(harness);
-    assert.equal(verdict.aggregate, 'mean');
-    assert.equal(verdict.samplesChecked, 3, 'the mean rule needs three agreeing frames, never two');
-    assert.equal(verdict.promoted, true);
-  } finally {
-    harness.dom.window.close();
-  }
+    assert.equal(verdict.samplesChecked, 2, 'sampling stops once the verdict is clear');
+    assert.equal(verdict.adultScore, 0.6);
+  } finally { h.dom.window.close(); }
 });
 
-test('a marginal single frame with clean neighbors censors locally but is not promoted', async () => {
-  const tweetId = '3166666666666666666';
-  const directSource = 'https://video.twimg.com/amplify_video/316666/vid/low.mp4?tag=14';
-  // One frame at 0.25 (marginal: above 0.2, below the 0.4 strong bar); every
-  // other base and escalation frame is clean, so nothing corroborates it.
-  const harness = await directVideoHarness(tweetId, directSource,
-    scoredFrameClassifier({ 3: 0.25, 10: 0.02, 17: 0.02, 6: 0.02, 13: 0.02, 19: 0.02 }));
-
+test('the thumbnail counts as one of the looks at a video', async () => {
+  const { h, state, verdict } = await decideFixtureVideo('3177777777777777777', scoredFrameClassifier({ 10: 0.6 }, 0.3));
   try {
-    await sendDirectVideoMetadata(harness, tweetId, directSource);
-    const root = harness.window.document.getElementById('scored-video-root');
-    assert.equal(root.dataset.tabcloserMediaState, 'protected',
-      'the mounted player still fails closed on a marginal frame');
-    const [verdict] = directVideoVerdicts(harness);
-    assert.equal(verdict.aggregate, 'max-unconfirmed');
-    assert.equal(verdict.promoted, false);
-    assert.equal(verdict.samplesChecked, 6, 'a marginal hit must exhaust the escalation frames looking for corroboration');
-
-    // The session set must not know this tweet: a remounted grid tile gets a
-    // fresh look instead of inheriting the doubtful verdict.
-    harness.window.document.body.innerHTML =
-      '<main><a id="marginal-regrid-tile" href="/example/status/' + tweetId + '/video/1">' +
-        '<img src="https://pbs.twimg.com/amplify_video_thumb/316666/img/poster.jpg">' +
-      '</a></main>';
-    await flush(harness.window, 24);
-    const tile = harness.window.document.getElementById('marginal-regrid-tile');
-    assert.equal(tile.dataset.tabcloserMediaState, 'safe',
-      'an unconfirmed marginal verdict must not paint other surfaces of the tweet');
-  } finally {
-    harness.dom.window.close();
-  }
+    assert.equal(state, 'protected');
+    assert.equal(verdict.thumbnail, 0.3);
+    assert.equal(verdict.samplesChecked, 2);
+  } finally { h.dom.window.close(); }
 });
 
-test('a marginal frame corroborated by a second suspicious frame protects and promotes', async () => {
-  const tweetId = '3177777777777777777';
-  const directSource = 'https://video.twimg.com/amplify_video/317777/vid/low.mp4?tag=14';
-  // Frame one is marginal (0.25); frame two sits in the escalation band
-  // (0.12 >= 0.1), which is enough agreement to confirm the verdict.
-  const harness = await directVideoHarness(tweetId, directSource,
-    scoredFrameClassifier({ 3: 0.25, 10: 0.12, 17: 0.02 }));
-
+test('one borderline frame among clean ones does not hide a video, after a full second pass', async () => {
+  const { h, state, verdict } = await decideFixtureVideo('3166666666666666666', scoredFrameClassifier({ 3: 0.6 }));
   try {
-    await sendDirectVideoMetadata(harness, tweetId, directSource);
-    const root = harness.window.document.getElementById('scored-video-root');
-    assert.equal(root.dataset.tabcloserMediaState, 'protected');
-    const [verdict] = directVideoVerdicts(harness);
-    assert.equal(verdict.aggregate, 'confirmed');
-    assert.equal(verdict.promoted, true);
-    assert.equal(verdict.samplesChecked, 2, 'corroboration must stop sampling at the confirming frame');
-  } finally {
-    harness.dom.window.close();
-  }
+    assert.equal(state, 'safe');
+    assert.equal(verdict.samplesChecked, 6, 'a hit must exhaust the extra frames looking for support');
+  } finally { h.dom.window.close(); }
 });
 
-test('a borderline base pass escalates to extra frames and catches a late explicit frame', async () => {
-  const tweetId = '3066666666666666666';
-  const directSource = 'https://video.twimg.com/amplify_video/306666/vid/low.mp4?tag=14';
-  // Base frames (3, 10, 17) stay borderline-low: max 0.12 >= 0.1 escalation
-  // band but mean 0.117 < 0.14. The first escalation frame (t=6) is explicit.
-  const harness = await directVideoHarness(tweetId, directSource,
-    scoredFrameClassifier({ 3: 0.12, 10: 0.11, 17: 0.12, 6: 0.5 }));
-
+test('Strict hides a video on one look over its cutoff', async () => {
+  const { h, state, verdict } = await decideFixtureVideo('3166666666666666667', scoredFrameClassifier({ 3: 0.3 }), 'strict');
   try {
-    await sendDirectVideoMetadata(harness, tweetId, directSource);
-    const root = harness.window.document.getElementById('scored-video-root');
-    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    assert.equal(state, 'protected');
+    assert.equal(verdict.samplesChecked, 1);
+  } finally { h.dom.window.close(); }
+});
+
+test('a suspicious base pass earns extra frames and catches a late explicit one', async () => {
+  const { h, root, state, verdict } = await decideFixtureVideo('3066666666666666666', scoredFrameClassifier({ 3: 0.12, 10: 0.11, 17: 0.12, 6: 0.9 }));
+  try {
+    assert.equal(state, 'protected');
     assert.equal(root.dataset.tabcloserMediaReason, 'visual');
-    const frameCount = harness.classificationMessages.filter(message => message.kind === 'frame').length;
-    assert.equal(frameCount, 4, 'escalation must stop at the first explicit frame');
-    const [verdict] = directVideoVerdicts(harness);
-    assert.equal(verdict.aggregate, 'max');
+    assert.equal(h.classificationMessages.filter(message => message.kind === 'frame').length, 4, 'one sure look settles it');
     assert.equal(verdict.samplesChecked, 4);
-  } finally {
-    harness.dom.window.close();
-  }
+  } finally { h.dom.window.close(); }
 });
 
 function croppedVideoHarness(tweetId, directSource, videoWidth, videoHeight, classify) {
@@ -1488,13 +1477,13 @@ function croppedVideoHarness(tweetId, directSource, videoWidth, videoHeight, cla
   );
 }
 
-// Squashed frames score just above the crop gate (0.25 * 0.2 = 0.05
-// balanced), so the crop pass runs and catches what the squash missed.
+// Whole frames look suspicious, so their center is checked too
+// and shows what the squashed frame missed.
 function cropAwareClassifier(message) {
   if (message.kind === 'url') return { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
   return message.mediaKey.endsWith('|crop')
-    ? { verdict: 'protect', reason: 'visual', adultScore: 0.6 }
-    : { verdict: 'safe', reason: 'visual', adultScore: 0.06 };
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 }
+    : { verdict: 'safe', reason: 'visual', adultScore: 0.15 };
 }
 
 // Squashed frames read clearly innocent (below the crop gate); the crop pass
@@ -1564,7 +1553,7 @@ test('a square video never pays for a center-crop classification', async () => {
       .map(message => message.mediaKey);
     assert.equal(frameKeys.some(key => key.endsWith('|crop')), false,
       'square frames must skip the redundant crop');
-    assert.equal(frameKeys.length, 3);
+    assert.equal(frameKeys.length, 6);
   } finally {
     harness.dom.window.close();
   }
@@ -1707,8 +1696,8 @@ test('a painting is applied only after it decodes, never while partially loaded'
   }
 });
 
-// Captured scores, mapped to the fixture's sample times. Unobserved continuation
-// frames are synthetic clean frames, not claims about the original videos.
+// Score patterns of harmless videos an earlier model flagged, mapped to the
+// fixture's sample times. Frames nobody observed are filled in as clean.
 for (const [id, scores] of Object.entries({
   '2102013906692530650': [0.111, 0.756],
   '2101878224376762506': [0.456, 0.326],
@@ -1722,7 +1711,7 @@ for (const [id, scores] of Object.entries({
     const h = await directVideoHarness(id, source, message => {
       const time = Number(message.mediaKey?.match(/\|t=([\d.]+)/)?.[1]);
       const adultScore = message.kind === 'url' ? 0.01 : scores[times.indexOf(time)] || 0.01;
-      return { verdict: adultScore >= 0.3 ? 'protect' : 'safe', reason: 'visual', adultScore };
+      return { verdict: adultScore >= 0.75 ? 'protect' : 'safe', reason: 'visual', adultScore };
     }, 'lenient');
     try {
       await sendDirectVideoMetadata(h, id, source);
@@ -1755,12 +1744,14 @@ test('exhausted allowance disables all reveal entry points and explains the dail
   } finally { h.dom.window.close(); }
 });
 
-test('Lenient still protects repeated strong video evidence', async () => {
-  const id='909090', source='https://video.twimg.com/amplify_video/909090/vid/test.mp4';
-  const h=await directVideoHarness(id,source,scoredFrameClassifier({3:0.8,10:0.75,17:0.01}),'lenient');
-  try { await sendDirectVideoMetadata(h,id,source); assert.equal(h.window.document.getElementById('scored-video-root').dataset.tabcloserMediaState,'protected'); assert.equal(directVideoVerdicts(h)[0].aggregate,'strong-consensus'); }
-  finally { h.dom.window.close(); }
+test('Lenient hides a video when two whole-picture looks reach its cutoff', async () => {
+  const { h, state, verdict } = await decideFixtureVideo('909090', scoredFrameClassifier({ 3: 0.8, 10: 0.75 }), 'lenient');
+  try {
+    assert.equal(state, 'protected');
+    assert.equal(verdict.samplesChecked, 2);
+  } finally { h.dom.window.close(); }
 });
+
 test('manual text is independent of media and remains hidden across protection changes, remounts, and reveal end', async () => {
   const h=await startCoordinator(controlFixture, { interactions:true, config:{},
     prepare(w) { w.document.hasFocus=()=>true; Object.defineProperty(w.document, 'visibilityState', { value:'visible' }); },
@@ -1808,7 +1799,7 @@ test('blur is the default cover: no painting, and a click on the media explains 
     overlay.dispatchEvent(click);
     assert.equal(click.defaultPrevented, true, 'X must not open its photo modal');
     assert.equal(h.window.document.querySelector('.tabcloser-lightbox'), null);
-    assert.match(h.window.document.querySelector('.tabcloser-control-panel').textContent, /image.*0\.830/);
+    assert.match(h.window.document.querySelector('.tabcloser-control-panel').textContent, /image.*0\.83/);
   } finally { h.dom.window.close(); }
 });
 
@@ -1870,12 +1861,7 @@ function quotedGifHarness(html, classify) {
     config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, blockLike: true, replaceText: true },
     prepare(window) {
       window.TabCloserQuotes = [{ text: 'Test quote', author: 'Test Author' }];
-      const createElement = window.document.createElement.bind(window.document);
-      window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-        const element = createElement(tagName, options);
-        if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, 'https://video.twimg.com/tweet_video/GABC.mp4');
-        return element;
-      };
+      probeFixture(window, 'https://video.twimg.com/tweet_video/GABC.mp4');
     },
     classify,
   });
@@ -1883,7 +1869,7 @@ function quotedGifHarness(html, classify) {
 
 test('a quoted GIF thumbnail is a video thumbnail: its frames can release a false positive', async () => {
   const h = await quotedGifHarness(quotedGifFixture(), message => message.kind === 'url'
-    ? { verdict: 'protect', reason: 'visual', adultScore: 0.83 }
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.74 }
     : { verdict: 'safe', reason: 'visual', adultScore: 0.01 });
   try {
     const thumb = h.window.document.getElementById('gif-thumb');
@@ -1942,7 +1928,7 @@ test('a video is probed with the source matched to its own poster, not its post'
   const tweetId = '777001';
   const posterSource = 'https://video.twimg.com/amplify_video/2/vid/b.mp4';
   const h = await directVideoHarness(tweetId, posterSource, message => message.kind === 'url'
-    ? { verdict: 'protect', reason: 'visual', adultScore: 0.83 }
+    ? { verdict: 'protect', reason: 'visual', adultScore: 0.74 }
     : { verdict: 'safe', reason: 'visual', adultScore: 0.01 });
   try {
     await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: {},
@@ -2073,8 +2059,7 @@ test('the painting viewer credits the work and links to its museum', async () =>
   } finally { h.dom.window.close(); }
 });
 
-const borderlineVerdict = { verdict: 'protect', reason: 'visual', adultScore: 0.24,
-  scores: { Drawing: 0.05, Hentai: 0.01, Neutral: 0.5, Porn: 0.04, Sexy: 0.4 } };
+const borderlineVerdict = { verdict: 'protect', reason: 'visual', adultScore: 0.6, scores: { NSFL: 0, NSFW: 0.6, SFW: 0.4 } };
 const withCommon = window => window.eval(readFileSync(path.join(root, 'common.js'), 'utf8'));
 
 test('“Not sensitive” marks: two-step request, hidden while pending, released once active, re-covered on removal', async () => {
@@ -2124,7 +2109,7 @@ test('“Not sensitive” marks are not offered for confident detections, X labe
   };
   const allowed = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 2, safeMarksLeft: 2 };
   const confident = await startCoordinator(controlFixture, { interactions: true, prepare: withCommon, controlMessage: () => allowed,
-    classify: () => ({ ...borderlineVerdict, adultScore: 0.9, scores: { ...borderlineVerdict.scores, Porn: 0.85, Neutral: 0 } }) });
+    classify: () => ({ ...borderlineVerdict, adultScore: 0.95, scores: { NSFL: 0, NSFW: 0.95, SFW: 0.05 } }) });
   try {
     const text = await panelText(confident);
     assert.match(text, /too confident/);
@@ -2247,6 +2232,7 @@ test('a video hidden by the classifier can be marked, is released once the mark 
     assert.equal(sent.key, key.replace(/\.jpg$/, ''), 'image keys carry no file extension');
     assert.equal(sent.url, posterUrl);
     assert.equal(sent.videoSource, source, 'the background gets the video file to sample');
+    assert.equal(sent.video, true, 'and is told that this is a video, whatever its thumbnail’s address says');
     assert.equal(root().dataset.tabcloserMediaState, 'protected', 'a pending mark keeps the video hidden');
     await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: [{ key, active: true, activeAt: 1 }] } });
     await flush(h.window, 12);
@@ -2570,46 +2556,38 @@ test('recycling a verified-safe cell for a new image flips it pending before pai
   } finally { h.dom.window.close(); }
 });
 
-test('slow video probes never block image classification on the same page', async () => {
-  const html = '<main>' +
-    '<article><a href="/a/status/910"><time>1h</time></a><div id="vid-1" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/1/img/p.jpg"></video></div></article>' +
-    '<article><a href="/a/status/911"><time>1h</time></a><div id="vid-2" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/2/img/p.jpg"></video></div></article>' +
-    '<article><a href="/a/status/912"><time>1h</time></a><div id="img-1" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/fast.jpg"></div></article>' +
-    '</main>';
-  const h = await startCoordinator(html, {
-    classify: message => message.url?.includes('video_thumb')
-      ? new Promise(() => {}) // permanently stalled video poster
-      : { verdict: 'safe', reason: 'visual', adultScore: 0.01 },
+test('slow video checks never hold up pictures on the same page', async () => {
+  // More videos than the lane has places, none of whose frames ever finish.
+  const ids = Array.from({ length: 8 }, (_, index) => String(910 + index));
+  const source = id => 'https://video.twimg.com/amplify_video/' + id + '/vid/low.mp4';
+  const h = await startCoordinator('<main id="slot"></main>', {
+    url: 'https://x.com/home',
+    prepare: window => probeFixture(window, source('910')),
+    classify: message => message.kind === 'frame' ? new Promise(() => {}) : { verdict: 'safe', reason: 'visual', adultScore: 0.01 },
   });
   try {
-    await flush(h.window, 12);
-    assert.equal(h.window.document.getElementById('img-1').dataset.tabcloserMediaState, 'safe', 'image lane proceeds even when both video slots are busy');
-    assert.equal(h.window.document.getElementById('vid-1').dataset.tabcloserMediaState, 'pending');
-    assert.equal(h.window.document.getElementById('vid-2').dataset.tabcloserMediaState, 'pending');
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: Object.fromEntries(ids.map(id => [id, source(id)])) } });
+    h.window.document.getElementById('slot').innerHTML = ids.map(id => '<article><a href="/a/status/' + id + '"><time>1h</time></a>' +
+      '<div class="slow" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/p.jpg"></video></div></article>').join('') +
+      '<article><a href="/a/status/930"><time>1h</time></a><div id="img-1" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/fast.jpg"></div></article>';
+    await flush(h.window, 24);
+    assert.equal(h.window.document.getElementById('img-1').dataset.tabcloserMediaState, 'safe', 'a picture is checked while every video waits');
+    for (const video of h.window.document.querySelectorAll('.slow')) assert.equal(video.dataset.tabcloserMediaState, 'pending', 'a video stays covered until its frames are checked');
+    assert.equal(h.window.document.querySelectorAll('.tabcloser-video-probe').length, 2, 'two videos are loaded at a time');
   } finally { h.dom.window.close(); }
 });
 
-test('when direct video source is already known, probe runs without a redundant poster request', async () => {
+test('a video whose file is known gets one thumbnail check, then three frames', async () => {
   const tweetId = '3999000000000000001';
   const directSource = 'https://video.twimg.com/amplify_video/399900/vid/low.mp4';
-  const html = '<main id="slot"></main>';
-  const h = await startCoordinator(html, {
+  const h = await startCoordinator('<main id="slot"></main>', {
     url: 'https://x.com/home',
-    prepare(window) {
-      const createElement = window.document.createElement.bind(window.document);
-      window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-        const element = createElement(tagName, options);
-        if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-        return element;
-      };
-    },
+    prepare: window => probeFixture(window, directSource),
     classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
   });
   try {
-    await h.sendContentMessage({
-      type: 'xSensitiveMediaMetadata',
-      metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { [tweetId]: directSource } },
-    });
+    await sendDirectVideoMetadata(h, tweetId, directSource);
     h.window.document.getElementById('slot').innerHTML =
       '<article><a href="/example/status/' + tweetId + '/video/1">' +
         '<div id="fast-video-root" data-testid="videoComponent">' +
@@ -2618,8 +2596,7 @@ test('when direct video source is already known, probe runs without a redundant 
       '</a></article>';
     await flush(h.window, 24);
     assert.equal(h.window.document.getElementById('fast-video-root').dataset.tabcloserMediaState, 'safe');
-    assert.equal(h.classificationMessages.some(message => message.kind === 'url'), false, 'known direct video skips redundant poster check');
-    assert.equal(h.classificationMessages.filter(message => message.kind === 'frame').length, 3);
+    assert.deepEqual(h.classificationMessages.map(message => message.kind), ['url', 'frame', 'frame', 'frame']);
   } finally { h.dom.window.close(); }
 });
 
@@ -2632,12 +2609,7 @@ test('a thumbnail-only safe release never exempts the opened <video> player from
     {
       url: 'https://x.com/home',
       prepare(window) {
-        const createElement = window.document.createElement.bind(window.document);
-        window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-          const element = createElement(tagName, options);
-          if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-          return element;
-        };
+        probeFixture(window, directSource);
       },
       classify: message => message.kind === 'url'
         ? { verdict: 'safe', reason: 'visual', adultScore: 0.02 }
@@ -2674,12 +2646,7 @@ test('on the Media tab, late-2026 sibling-link video tiles probe already-known M
   const h = await startCoordinator('<main id="grid"></main>', {
     url: 'https://x.com/search?q=test&f=media',
     prepare(window) {
-      const createElement = window.document.createElement.bind(window.document);
-      window.document.createElement = function createElementWithVideoProbe(tagName, options) {
-        const element = createElement(tagName, options);
-        if (String(tagName).toLowerCase() === 'video') configureFixtureVideo(window, element, directSource);
-        return element;
-      };
+      probeFixture(window, directSource);
     },
     classify: message => message.kind === 'url'
       ? { verdict: 'safe', reason: 'visual', adultScore: 0.03 }
@@ -2704,6 +2671,115 @@ test('on the Media tab, late-2026 sibling-link video tiles probe already-known M
     assert.ok(h.classificationMessages.some(m => m.kind === 'frame'));
   } finally { h.dom.window.close(); }
 });
+
+// A thumbnail its author chose is stored under /media/, like any photo, so its
+// address does not say that it belongs to a video.
+const customThumbnail = 'https://pbs.twimg.com/media/ChosenByAuthor.jpg';
+const flaggedFramesOnly = message => message.kind === 'url'
+  ? { verdict: 'safe', reason: 'visual', adultScore: 0.01 }
+  : { verdict: 'protect', reason: 'visual', adultScore: 0.92 };
+const customTile = tweetId => '<div id="tile" class="tile">' +
+  '<div inert><img src="' + customThumbnail + '"></div>' +
+  '<a class="absolute inset-0 z-10" href="/someone/status/' + tweetId + '/video/1"></a><span>01:57</span></div>';
+
+test('a Media-tab video with a thumbnail its author chose has its frames checked like any other', async () => {
+  const tweetId = '4222000000000000010';
+  const source = 'https://video.twimg.com/amplify_video/422210/vid/low.mp4';
+  const h = await startCoordinator('<main id="grid"></main>', {
+    url: 'https://x.com/someone/media',
+    prepare: window => probeFixture(window, source),
+    classify: flaggedFramesOnly,
+  });
+  try {
+    await sendDirectVideoMetadata(h, tweetId, source);
+    h.window.document.getElementById('grid').innerHTML = customTile(tweetId);
+    await flush(h.window, 24);
+    const tile = h.window.document.getElementById('tile');
+    assert.equal(tile.dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.TabCloserXCoordinator.decisionFor(tile).source, 'video frames');
+  } finally { h.dom.window.close(); }
+});
+
+for (const [known, url] of [['only by its link', 'https://x.com/someone/media'], ['only by X’s data', 'https://x.com/home']]) {
+  test('opening a video never reuses a check of the thumbnail its author chose (a video known ' + known + ')', async () => {
+    const tweetId = '4222000000000000011';
+    const source = 'https://video.twimg.com/amplify_video/422211/vid/low.mp4';
+    const byLink = url.endsWith('/media');
+    const h = await startCoordinator(byLink ? '<main>' + customTile(tweetId) + '</main>'
+      : '<main><article><a href="/someone/status/' + tweetId + '"><time>1h</time></a><div id="tile" data-testid="tweetPhoto"><img src="' + customThumbnail + '"></div></article></main>', {
+      url, prepare: window => probeFixture(window, source), classify: flaggedFramesOnly,
+    });
+    try {
+      assert.equal(h.window.document.getElementById('tile').dataset.tabcloserMediaState, 'safe', 'no video address yet: judged on its thumbnail');
+      const states = [];
+      const opened = h.window.document.createElement('div');
+      opened.innerHTML = '<article><a href="/someone/status/' + tweetId + '"><time>1h</time></a>' +
+        '<div id="opened" data-testid="videoComponent"><video poster="' + customThumbnail + '"></video></div></article>';
+      const player = opened.querySelector('#opened');
+      new h.window.MutationObserver(() => states.push(player.dataset.tabcloserMediaState)).observe(player, { attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+      h.window.document.body.appendChild(opened);
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+        videoSourcesByPoster: { [customThumbnail]: { url: source, tweetId } } } });
+      await flush(h.window, 24);
+      assert.equal(player.dataset.tabcloserMediaState, 'protected');
+      assert.ok(!states.includes('safe'), 'never shown before its frames are checked');
+    } finally { h.dom.window.close(); }
+  });
+}
+
+test('a tile shown before X’s data named it a video is checked again once its address arrives', async () => {
+  const tweetId = '4222000000000000012';
+  const source = 'https://video.twimg.com/amplify_video/422212/vid/low.mp4';
+  const h = await startCoordinator('<main><a id="tile" href="/someone/status/' + tweetId + '"><img src="' + customThumbnail + '"></a></main>', {
+    url: 'https://x.com/search?q=test&f=media', prepare: window => probeFixture(window, source), classify: flaggedFramesOnly,
+  });
+  try {
+    const tile = h.window.document.getElementById('tile');
+    assert.equal(tile.dataset.tabcloserMediaState, 'safe');
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+      videoSourcesByPoster: { [customThumbnail]: { url: source, tweetId } } } });
+    await flush(h.window, 24);
+    assert.equal(tile.dataset.tabcloserMediaState, 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+test('a photo next to a video in the same post is still judged as a photo', async () => {
+  const tweetId = '4222000000000000013';
+  const source = 'https://video.twimg.com/amplify_video/422213/vid/low.mp4';
+  const cell = (id, image, link) => '<div id="' + id + '"><div inert><img src="' + image + '"></div><a href="/someone/status/' + tweetId + link + '"></a></div>';
+  const h = await startCoordinator('<main id="grid"></main>', {
+    url: 'https://x.com/someone/media', prepare: window => probeFixture(window, source), classify: flaggedFramesOnly,
+  });
+  try {
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+      videoSourcesByPoster: { [customThumbnail]: { url: source, tweetId } } } });
+    h.window.document.getElementById('grid').innerHTML = cell('photo', 'https://pbs.twimg.com/media/Holiday.jpg', '/photo/1');
+    await flush(h.window, 24);
+    const photo = h.window.document.getElementById('photo');
+    assert.equal(h.window.TabCloserXCoordinator.isVideoRoot(photo), false);
+    assert.equal(photo.dataset.tabcloserMediaState, 'safe');
+    assert.deepEqual(h.classificationMessages.map(message => message.kind), ['url']);
+    h.window.document.getElementById('grid').insertAdjacentHTML('beforeend', cell('video', customThumbnail, '/video/2'));
+    await flush(h.window, 24);
+    assert.equal(h.window.document.getElementById('video').dataset.tabcloserMediaState, 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+for (const address of ['/hashtag/test?src=hashtag_click&f=media', '/i/communities/1500000000000000000/media']) {
+  test('the Media tab of ' + address.split('/')[1].replace('i', 'a community') + ' pages checks video frames too', async () => {
+    const tweetId = '4222000000000000014';
+    const source = 'https://video.twimg.com/amplify_video/422214/vid/low.mp4';
+    const h = await startCoordinator('<main id="grid"></main>', {
+      url: 'https://x.com' + address, prepare: window => probeFixture(window, source), classify: flaggedFramesOnly,
+    });
+    try {
+      await sendDirectVideoMetadata(h, tweetId, source);
+      h.window.document.getElementById('grid').innerHTML = customTile(tweetId);
+      await flush(h.window, 24);
+      assert.equal(h.window.document.getElementById('tile').dataset.tabcloserMediaState, 'protected');
+    } finally { h.dom.window.close(); }
+  });
+}
 
 test('late-2026 sibling-link native content-warning tiles are covered and click-blocked without affecting normal posts', async () => {
   const h = await startCoordinator(

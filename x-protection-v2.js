@@ -1,6 +1,6 @@
 // X media coordinator. Modes: 'off'; 'labeled' hides only media X itself
-// marks mature; 'full' additionally classifies images, video posters, and up
-// to three frames from a detached low-bandwidth video probe. The visible X
+// marks mature; 'full' additionally classifies images, video thumbnails, and
+// three to six frames from a detached low-bandwidth video probe. The visible X
 // player is never used, decoded, or seeked by Custos.
 const xProtectionCoordinatorVersion = 'media-controls-v2';
 let mode = 'off';
@@ -9,10 +9,9 @@ let protectionKey = null;
 let operationId = 0;
 const sensitiveUrls = new Set();
 const sensitiveTweetIds = new Set();
-// Session-level visual verdicts: tweet IDs whose direct-video probe returned
-// a confirmed mature verdict. Remounted media (Media tab grid, re-rendered
-// detail view) is protected from this set without re-probing the video.
-// Safe verdicts are never stored here; only 'protect' promotes.
+// Session-level visual verdicts: tweet IDs whose video the classifier hid.
+// Remounted media (Media tab grid, re-rendered detail view) is protected from
+// this set without checking the video again. Safe verdicts are never stored.
 const visuallyProtectedTweetIds = new Set();
 const directVideoSourcesByTweetId = new Map();
 // Per-video sources keyed by the normalized poster the page also renders.
@@ -44,6 +43,9 @@ const mediaElementSelector = 'img[src], video, source[src]';
 // these paths have stayed the same.
 const postMediaPathPattern = /^\/(?:media|tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|card_img)\//;
 const postMediaCandidateSelector = 'img[src*="/media/"], img[src*="_video_thumb/"], img[src*="/card_img/"], video';
+// Thumbnails X cuts from a video have paths of their own. One its author chose
+// is stored under /media/, like any photo: see isVideoRoot.
+const videoThumbnailPattern = /\/(?:amplify|ext_tw|tweet)_video_thumb\//;
 // Post text: the earlier client's test ID, or the language-tagged text block
 // both clients render (X tags post text with its detected language). A var,
 // so x-interactions.js and x-profile-protection.js share it.
@@ -110,20 +112,28 @@ function statusIdFor(node) {
       if (innerIds.size > 1) break;
     }
     if (innerIds.size === 1) return [...innerIds][0];
-    let current = node;
-    for (let depth = 0; current && depth < 3; depth += 1, current = current.parentElement) {
-      const parent = current.parentElement;
-      if (!parent || parent.matches?.(mediaCellBoundarySelector)) break;
-      const siblingLink = [...parent.children].find(child =>
-        child !== current &&
-        child.matches?.(mediaLinkSelector) &&
-        !child.querySelector('img, video')
-      );
-      const siblingId = siblingLink ? statusIdFromHref(siblingLink.getAttribute('href') || '') : null;
-      if (siblingId) return siblingId;
-    }
+    const overlayLink = linkLaidOver(node);
+    if (overlayLink) return statusIdFromHref(overlayLink.getAttribute('href'));
   }
   return statusIdFromHref(location.pathname);
+}
+
+// The empty photo or video link X's late-2026 client lays over a media item, as
+// a sibling of the item's wrapper up to three levels out.
+function linkLaidOver(node) {
+  let current = node;
+  for (let depth = 0; depth < 3; depth += 1, current = current.parentElement) {
+    const parent = current.parentElement;
+    if (!parent || parent.matches(mediaCellBoundarySelector)) return null;
+    const link = [...parent.children].find(child =>
+      child !== current &&
+      child.matches(mediaLinkSelector) &&
+      !child.querySelector('img, video') &&
+      statusIdFromHref(child.getAttribute('href'))
+    );
+    if (link) return link;
+  }
+  return null;
 }
 
 // X's media-search grid can replace the entire preview with a native mature
@@ -163,8 +173,9 @@ function refreshMediaPageFlags() {
     mediaSearchHref = location.href;
     try {
       const page = new URL(location.href);
-      mediaSearchPage = page.pathname === '/search' && page.searchParams.get('f') === 'media';
-      mediaGridPage = mediaSearchPage || /^\/[A-Za-z0-9_]{1,15}\/media\/?$/i.test(page.pathname);
+      mediaSearchPage = /^\/(?:search|hashtag\/[^/]+)\/?$/i.test(page.pathname) && page.searchParams.get('f') === 'media';
+      // The Media tab of an account, a community, or a list.
+      mediaGridPage = mediaSearchPage || /^\/(?:[A-Za-z0-9_]{1,15}|i\/(?:communities|lists)\/\d+)\/media\/?$/i.test(page.pathname);
     } catch {
       mediaSearchPage = false;
       mediaGridPage = false;
@@ -425,16 +436,13 @@ function stableMediaVerificationKey(root) {
   return tweetId + '|' + normalized;
 }
 
-// Separate thumbnail-only safe keys from full video-probe safe keys so a
-// poster-only Media-tab or quote-card tile can never exempt an opened <video>
-// player from real MP4 frame probing.
+// A picture found safe and a video found safe are remembered apart. A photo and
+// a video's thumbnail can look the same from here, so a check of the picture
+// alone never exempts an opened player from having its frames looked at.
 function rememberVerifiedSafeMedia(root, fullVideoVerified = false) {
   const key = stableMediaVerificationKey(root);
   if (!key) return;
-  const isVideo = isVideoRoot(root);
-  const entries = !isVideo || fullVideoVerified
-    ? ['video|' + key, 'thumb|' + key]
-    : ['thumb|' + key];
+  const entries = fullVideoVerified ? ['video|' + key, 'thumb|' + key] : ['thumb|' + key];
   for (const entry of entries) {
     verifiedSafeMediaKeys.delete(entry);
     verifiedSafeMediaKeys.add(entry);
@@ -482,6 +490,15 @@ function rememberVisuallyProtectedTweet(tweetId) {
   while (visuallyProtectedTweetIds.size > 500) {
     visuallyProtectedTweetIds.delete(visuallyProtectedTweetIds.values().next().value);
   }
+}
+
+// A mature verdict on a video holds for every place its post shows up.
+function rememberVisuallyProtectedVideo(root) {
+  const tweetId = statusIdFor(root);
+  if (!tweetId) return;
+  videoDecisionsByTweetId.set(tweetId, rootDecisions.get(root));
+  trimOldestMapEntries(videoDecisionsByTweetId);
+  rememberVisuallyProtectedTweet(tweetId);
 }
 
 function visualVerdictProtects(root) {
@@ -1178,11 +1195,31 @@ function waitForDirectVideoSource(tweetId, timeoutMs = 1500) {
   });
 }
 
+// The still that stands for a video: its player's poster, or the thumbnail the
+// page shows in its place.
 function posterKeyFor(root) {
-  const poster = mediaElementsWithin(root, 'video').map(video => video.poster).find(Boolean) ||
-    mediaElementsWithin(root, 'img[src]').map(image => image.currentSrc || image.src)
-      .find(src => /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(src));
-  return poster ? TabCloserXMetadata.normalizeMediaUrl(poster) : null;
+  const poster = mediaElementsWithin(root, 'video').map(video => video.poster).find(Boolean);
+  if (poster) return TabCloserXMetadata.normalizeMediaUrl(poster);
+  return mediaElementsWithin(root, 'img[src]').map(image => TabCloserXMetadata.normalizeMediaUrl(image.currentSrc || image.src))
+    .find(isVideoStill) || null;
+}
+
+function isVideoStill(key) {
+  return !!key && (videoThumbnailPattern.test(key) || directVideoSourcesByPoster.has(key));
+}
+
+// X's own link to a media item, ending in /photo/1 or /video/1: around it,
+// inside its cell, or laid over it.
+function mediaLinkFor(root) {
+  return root.closest(mediaLinkSelector) || root.querySelector(mediaLinkSelector) || linkLaidOver(root);
+}
+
+// A player, or a still that stands for a video or GIF. The address of a
+// thumbnail its author chose does not tell; X's data or the link does.
+function isVideoRoot(root) {
+  return mediaElementsWithin(root, 'video').length > 0 ||
+    sourceValues(root).some(value => isVideoStill(TabCloserXMetadata.normalizeMediaUrl(value))) ||
+    /\/video\/\d+/.test(mediaLinkFor(root)?.getAttribute('href') || '');
 }
 
 async function directVideoSourceForRoot(root, waitForDetail) {
@@ -1209,26 +1246,9 @@ function detachedVideoSampleTimes(duration, fractions) {
 }
 
 const baseSampleFractions = [0.15, 0.5, 0.85];
-// Extra frames are only sampled when the base pass scored in the borderline
-// band, so unremarkable videos keep the original three-frame cost.
-const escalationSampleFractions = [0.3, 0.65, 0.95];
-// Several frames each just under the single-frame threshold are strong
-// evidence: protect when the mean crosses this fraction of the threshold.
-const meanThresholdFraction = 0.7;
-const escalationBandFraction = 0.5;
-// The center-crop pass zooms the subject, which recovers adult frames the
-// squashed pass under-scores — but on innocent vertical videos of people it
-// over-scores skin/face closeups. Only frames whose squashed score already
-// shows suspicion earn the crop pass.
-const cropGateFraction = 0.25;
-// A single frame at 2x the threshold protects on its own; a marginal frame
-// (between 1x and 2x) is one noisy sample away from a false positive and
-// needs a second frame in the escalation band to corroborate it.
-const strongProtectFraction = 2;
-
-function boundedDetachedVideoSampleTimes(duration) {
-  return detachedVideoSampleTimes(duration, baseSampleFractions);
-}
+// Extra frames are sampled only when the thumbnail or a frame looked
+// suspicious, so unremarkable videos keep the three-frame cost.
+const extraSampleFractions = [0.3, 0.65, 0.95];
 
 function disposeDetachedVideoProbe(probe) {
   if (!probe) return;
@@ -1257,7 +1277,9 @@ async function seekDetachedVideoProbe(probe, time) {
   if (probe.readyState < 2) await waitForEvent(probe, 'loadeddata', 'error', 3000);
 }
 
-async function sampleDetachedVideoSource(source, control) {
+// Looks at frames of a hidden copy of the video until the verdict is clear.
+// TabCloserXVerdict.decideVideo weighs the frames and the thumbnail together.
+async function sampleDetachedVideoSource(source, control, thumbnail) {
   const probe = document.createElement('video');
   control.probe = probe;
   probe.className = 'tabcloser-video-probe';
@@ -1271,126 +1293,67 @@ async function sampleDetachedVideoSource(source, control) {
   document.documentElement.appendChild(probe);
   try {
     if (probe.readyState < 1) await waitForEvent(probe, 'loadedmetadata', 'error', 4000);
-    const baseTimes = boundedDetachedVideoSampleTimes(probe.duration);
+    const baseTimes = detachedVideoSampleTimes(probe.duration, baseSampleFractions);
     if (!baseTimes.length) throw new Error('detached video duration unavailable');
     const mediaKey = TabCloserXMetadata.normalizeMediaUrl(source) || source;
-    const threshold = TabCloserXVerdict.presetValues(settings.sensitivity).threshold;
-    const meanThreshold = threshold * meanThresholdFraction;
-    const escalationBand = threshold * escalationBandFraction;
-    const cropGate = threshold * cropGateFraction;
-    const strongThreshold = threshold * strongProtectFraction;
-    // Lenient videos need two strong full-frame signals. A crop, one spike,
-    // or several weak scores are not independent evidence of mature content.
-    const lenientVideo = settings.sensitivity === 'lenient';
-    const scores = [];
-    const frameDetails = [];
+    const frames = [];
     let incomplete = false;
-    let marginalProtect = null;
-    let strongFullFrames = 0;
+    const decide = () => TabCloserXVerdict.decideVideo({ thumbnail, frames }, settings.sensitivity);
 
-    const round = value => Math.round(value * 1000) / 1000;
-    const aggregates = () => ({
-      maxAdultScore: round(scores.length ? Math.max(...scores) : 0),
-      meanAdultScore: round(scores.length ? scores.reduce((sum, value) => sum + value, 0) / scores.length : 0),
-    });
+    const scoreOf = async (imageData, frameKey) => {
+      const result = await browser.runtime.sendMessage({
+        type: 'classifyXMedia',
+        kind: 'frame',
+        mediaKey: frameKey,
+        pixels: imageData.data,
+        width: imageData.width,
+        height: imageData.height,
+      });
+      if (result?.reason === 'visual' && Number.isFinite(result.adultScore)) return result.adultScore;
+      incomplete = true;
+      return 0;
+    };
 
-    const classifyPixels = (imageData, frameKey) => browser.runtime.sendMessage({
-      type: 'classifyXMedia',
-      kind: 'frame',
-      mediaKey: frameKey,
-      pixels: imageData.data,
-      width: imageData.width,
-      height: imageData.height,
-    });
-    const matureVerdict = result => result?.verdict === 'protect' && result.reason === 'visual';
-    const scoreOf = result => (Number.isFinite(result?.adultScore) ? result.adultScore : 0);
-
-    const classifyFrames = async times => {
-      if (!times.length) return null;
+    const checkFrames = async times => {
+      if (!times.length) return;
       if (!probe.isConnected) throw new Error('detached video probe canceled');
       await seekDetachedVideoProbe(probe, times[0]);
       for (let index = 0; index < times.length; index += 1) {
-        const time = times[index];
         if (!probe.isConnected) throw new Error('detached video probe canceled');
-        const frameKey = 'direct-video|' + mediaKey + '|t=' + time;
-        // Capture full frame (and optional center crop locally, <0.2 ms) BEFORE
-        // overlapping the seek for times[index + 1] with remote inference.
-        const squashData = pixelsFromDrawable(probe);
-        const cropData = !lenientVideo ? centerCropPixelsFromDrawable(probe) : null;
-        const resultPromise = classifyPixels(squashData, frameKey);
-        const nextSeekPromise = index + 1 < times.length
+        const frameKey = 'direct-video|' + mediaKey + '|t=' + times[index];
+        // Both pictures are copied (under 0.2 ms) before the seek to the next
+        // frame, which then runs while this frame is being classified.
+        const whole = pixelsFromDrawable(probe);
+        const center = centerCropPixelsFromDrawable(probe);
+        const nextSeek = index + 1 < times.length
           ? seekDetachedVideoProbe(probe, times[index + 1]).then(() => null, error => error)
           : null;
-        let result = await resultPromise;
-        if (result?.reason !== 'visual' || !Number.isFinite(result.adultScore)) incomplete = true;
-        const squashScore = scoreOf(result);
-        if (squashScore >= strongThreshold && matureVerdict(result)) strongFullFrames += 1;
-        let frameScore = squashScore;
-        let cropScore = null;
-        if (!lenientVideo && !matureVerdict(result) && squashScore >= cropGate && cropData) {
-          const cropResult = await classifyPixels(cropData, frameKey + '|crop');
-          if (cropResult?.reason !== 'visual' || !Number.isFinite(cropResult.adultScore)) incomplete = true;
-          cropScore = scoreOf(cropResult);
-          frameScore = Math.max(frameScore, cropScore);
-          if (matureVerdict(cropResult)) result = cropResult;
+        const frame = { t: times[index], full: await scoreOf(whole, frameKey), crop: null };
+        if (center && TabCloserXVerdict.needsCenterLook(frame.full, settings.sensitivity)) {
+          frame.crop = await scoreOf(center, frameKey + '|crop');
         }
-        scores.push(frameScore);
-        frameDetails.push({
-          t: time,
-          squash: round(squashScore),
-          crop: cropScore == null ? null : round(cropScore),
-        });
-        const decided = fields => ({ samplesChecked: scores.length, promote: true, frames: frameDetails, ...aggregates(), ...fields });
-        if (lenientVideo) {
-          if (strongFullFrames >= 2) {
-            return { ...result, verdict: 'protect', reason: 'visual', ...decided({ aggregate: 'strong-consensus' }) };
-          }
-        } else {
-          if (matureVerdict(result)) {
-            // A single strong frame is decisive; a marginal one waits for a
-            // second suspicious frame before it may protect.
-            if (frameScore >= strongThreshold) return { ...result, ...decided({ aggregate: 'max' }) };
-            marginalProtect = marginalProtect || result;
-          }
-          if (marginalProtect && scores.filter(score => score >= escalationBand).length >= 2) {
-            return { ...marginalProtect, ...decided({ aggregate: 'confirmed' }) };
-          }
-          const { meanAdultScore } = aggregates();
-          if (scores.length >= 3 && meanAdultScore >= meanThreshold) {
-            return { verdict: 'protect', reason: 'visual', ...decided({ aggregate: 'mean' }) };
-          }
-        }
-        if (nextSeekPromise) {
-          const seekError = await nextSeekPromise;
-          if (seekError) throw seekError;
-        }
+        frames.push(frame);
+        if (decide().verdict !== 'safe') return;
+        const seekError = await nextSeek;
+        if (seekError) throw seekError;
       }
-      return null;
     };
 
-    const baseVerdict = await classifyFrames(baseTimes);
-    if (baseVerdict) return baseVerdict;
-    if (scores.length && Math.max(...scores) >= escalationBand) {
+    await checkFrames(baseTimes);
+    let decision = decide();
+    if (decision.verdict === 'safe' && decision.suspicious) {
       control.extendDeadline?.(6000);
-      const extraTimes = detachedVideoSampleTimes(probe.duration, escalationSampleFractions)
-        .filter(time => !baseTimes.includes(time));
-      const escalatedVerdict = await classifyFrames(extraTimes);
-      if (escalatedVerdict) return escalatedVerdict;
+      await checkFrames(detachedVideoSampleTimes(probe.duration, extraSampleFractions).filter(time => !baseTimes.includes(time)));
+      decision = decide();
     }
-    if (marginalProtect && !lenientVideo) {
-      // Every other frame stayed clean: likely one noisy sample. Censor the
-      // mounted player (fail-closed) but do not promote the verdict to the
-      // session set, so other surfaces of this tweet get a fresh look.
-      return {
-        ...marginalProtect,
-        samplesChecked: scores.length,
-        aggregate: 'max-unconfirmed',
-        promote: false,
-        frames: frameDetails,
-        ...aggregates(),
-      };
-    }
-    return { verdict: 'safe', reason: incomplete ? 'probe-unavailable' : 'visual', probeError: incomplete ? 'Incomplete frame classification' : null, samplesChecked: scores.length, frames: frameDetails, ...aggregates() };
+    const unchecked = incomplete && decision.verdict === 'safe';
+    return {
+      ...decision,
+      reason: unchecked ? 'probe-unavailable' : 'visual',
+      probeError: unchecked ? 'Incomplete frame classification' : null,
+      frames,
+      samplesChecked: frames.length,
+    };
   } catch (error) {
     throw new Error(probe.error?.message || error?.message || 'Video check failed');
   } finally {
@@ -1398,14 +1361,42 @@ async function sampleDetachedVideoSource(source, control) {
   }
 }
 
-function classifyDirectVideoSource(source) {
+// Each probe streams parts of a video file, so only a few run at a time. The
+// rest wait here, nearest to the viewport first.
+const maxConcurrentVideoProbes = 2;
+const waitingVideoProbes = [];
+let activeVideoProbes = 0;
+
+function startWaitingVideoProbes() {
+  while (activeVideoProbes < maxConcurrentVideoProbes && waitingVideoProbes.length) {
+    const { work, resolve, reject } = waitingVideoProbes.shift();
+    activeVideoProbes += 1;
+    Promise.resolve().then(work).then(resolve, reject).finally(() => {
+      activeVideoProbes -= 1;
+      startWaitingVideoProbes();
+    });
+  }
+}
+
+function withVideoProbeSlot(root, work) {
+  return new Promise((resolve, reject) => {
+    const entry = { work, resolve, reject };
+    if (isNearViewport(root.getBoundingClientRect())) waitingVideoProbes.unshift(entry);
+    else waitingVideoProbes.push(entry);
+    startWaitingVideoProbes();
+  });
+}
+
+// `thumbnail` is the video's own thumbnail score, when it has been checked.
+function classifyDirectVideoSource(source, thumbnail) {
   const normalized = TabCloserXMetadata.normalizeMediaUrl(source) || source;
   const cacheKey = settings.sensitivity + '|' + normalized;
   const cached = directVideoVerdictCache.get(cacheKey);
   if (cached) {
     directVideoVerdictCache.delete(cacheKey);
     directVideoVerdictCache.set(cacheKey, cached);
-    return Promise.resolve(cached);
+    if (cached.verdict !== 'safe') return Promise.resolve(cached);
+    return Promise.resolve({ ...cached, ...TabCloserXVerdict.decideVideo({ thumbnail, frames: cached.frames }, settings.sensitivity) });
   }
   const existing = directVideoProbeInFlight.get(cacheKey);
   if (existing) return existing;
@@ -1421,7 +1412,7 @@ function classifyDirectVideoSource(source) {
       }, delayMs);
     };
     arm(8000);
-    // Borderline escalation samples extra frames; it earns a bounded one-time
+    // A suspicious video has extra frames sampled; it earns a bounded one-time
     // deadline extension instead of raising the cap for every video.
     control.extendDeadline = extraMs => {
       if (timeout == null) return;
@@ -1429,8 +1420,10 @@ function classifyDirectVideoSource(source) {
       arm(extraMs);
     };
   });
-  const job = Promise.race([sampleDetachedVideoSource(source, control), timedOut])
+  const job = Promise.race([sampleDetachedVideoSource(source, control, thumbnail), timedOut])
     .then(result => {
+      // A check that could not finish is tried again by the next surface.
+      if (result.reason !== 'visual') return result;
       directVideoVerdictCache.delete(cacheKey);
       directVideoVerdictCache.set(cacheKey, result);
       trimOldestMapEntries(directVideoVerdictCache);
@@ -1459,12 +1452,9 @@ async function classifyVideoPoster(video, keyPrefix, isActive) {
     return { verdict: 'safe', reason: 'visual' };
   }
   ensureClassificationActive(isActive);
-  // Poster inference is a best-effort fallback behind X's post metadata. Only
-  // a confirmed visual verdict may block a video; classifier failures must not
-  // recreate a permanent "hidden until verified" state.
-  return result?.verdict === 'protect' && result.reason === 'visual'
-    ? result
-    : { verdict: 'safe', reason: 'visual' };
+  // Only what the classifier saw counts. A failed check must not recreate a
+  // permanent "hidden until verified" state.
+  return result?.reason === 'visual' ? result : { verdict: 'safe', reason: 'visual' };
 }
 
 // A failed classification (image mid-load, cold classifier, fetch hiccup) must
@@ -1616,7 +1606,9 @@ function protectUnsafeResult(root, reason) {
   if (retryableReason.test(reason)) scheduleRetry(root);
 }
 
-async function classifyRoot(root, fingerprint, token) {
+// `leaveLane` gives up the caller's place in the classification lane; the
+// slow frame check of a video waits in a line of its own.
+async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
   const isActive = () => mode === 'full' && root.isConnected && rootRecords.get(root)?.token === token &&
     !globalThis.TabCloserXInteractions?.manuallyHidden(root);
   try {
@@ -1641,17 +1633,24 @@ async function classifyRoot(root, fingerprint, token) {
 
     // GIFs are videos too: timeline quote cards show only their tweet_video_thumb
     // image, and a noisy thumbnail must be overrulable by the GIF's frames.
-    const isVideo = videos.length > 0 || images.some(image => /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(image.src));
+    const isVideo = isVideoRoot(root);
     const markedSafe = !isVideo && marked;
     let releasedByMark = false;
     let thumbnailVerdict = null;
-    let thumbnailMaxScore = 0;
+    let highest = null;
     let fullVideoVerified = false;
     let videoUnavailableReason = '';
-    const recordDecision = (result, source) => rootDecisions.set(root, {
-      source, ...result, sensitivity: settings.sensitivity,
-      threshold: TabCloserXVerdict.presetValues(settings.sensitivity).threshold,
-    });
+    let decisionRecorded = false;
+    const recordDecision = (result, source) => {
+      decisionRecorded = true;
+      rootDecisions.set(root, {
+        source, ...result, sensitivity: settings.sensitivity,
+        threshold: TabCloserXVerdict.presetValues(settings.sensitivity).threshold,
+      });
+    };
+    const noteScore = result => {
+      if (Number.isFinite(result.adultScore) && !(highest?.adultScore >= result.adultScore)) highest = result;
+    };
     const classifiedUrls = new Set();
     const classifyPostersAndImages = async imageList => {
       for (const image of imageList) {
@@ -1662,9 +1661,7 @@ async function classifyRoot(root, fingerprint, token) {
         if (normalized) classifiedUrls.add(normalized);
         const result = await classifyImage(image, fingerprint);
         ensureClassificationActive(isActive);
-        if (Number.isFinite(result.adultScore) && result.adultScore > thumbnailMaxScore) {
-          thumbnailMaxScore = result.adultScore;
-        }
+        noteScore(result);
         if (result.verdict !== 'safe') {
           if (isVideo && result.reason === 'visual') {
             thumbnailVerdict = result;
@@ -1689,57 +1686,48 @@ async function classifyRoot(root, fingerprint, token) {
         if (posterKey) classifiedUrls.add(posterKey);
         const result = await classifyVideoPoster(video, fingerprint, isActive);
         ensureClassificationActive(isActive);
+        noteScore(result);
         if (result.verdict !== 'safe') {
           thumbnailVerdict = result;
         }
       }
     };
 
-    // Fast path for videos whose direct MP4 source is already known: probe the
-    // video frames immediately instead of downloading and classifying a poster
-    // that a successful probe would discard anyway. Covers both real <video>
-    // players and Media-tab video tiles (whose GraphQL response already gave us
-    // their direct MP4 URL). If the probe fails or is incomplete, fall back to
-    // classifying the thumbnail/poster lazily.
-    const videoPosterKeys = new Set(videos.map(v => v.poster && TabCloserXMetadata.normalizeMediaUrl(v.poster)).filter(Boolean));
-    const hasOnlyVideoImages = (videos.length > 0 || (isMediaGridPage() && isVideo)) && images.every(image => {
-      const src = image.currentSrc || image.src || '';
-      return /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(src) ||
-        (src && videoPosterKeys.has(TabCloserXMetadata.normalizeMediaUrl(src)));
-    });
-    const immediateDirectVideo = !marked && hasOnlyVideoImages
-      ? (directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root)) || null)
-      : null;
-
-    if (!immediateDirectVideo) {
-      if (await classifyPostersAndImages(images)) return;
-      if (metadataProtects(root)) {
-        protectGroup(root, 'metadata');
-        return;
-      }
-      // A marked video or GIF is not sampled again: the background already
-      // checked its frames when the mark was made.
-      await classifyVideoPosters();
+    // The thumbnail of a video gets the first look: it takes one quick check,
+    // and it is what the page shows. If that settles it, the video is hidden
+    // without loading any of it. A thumbnail that is flagged but not sure
+    // stays covered until the frames support or clear it.
+    if (await classifyPostersAndImages(images)) return;
+    if (metadataProtects(root)) {
+      protectGroup(root, 'metadata');
+      return;
+    }
+    // A marked video or GIF is not sampled again: the background already
+    // checked its frames when the mark was made.
+    await classifyVideoPosters();
+    const thumbnail = isVideo ? highest?.adultScore : undefined;
+    if (thumbnailVerdict && !marked && TabCloserXVerdict.decideVideo({ thumbnail, frames: [] }, settings.sensitivity).verdict !== 'safe') {
+      recordDecision(thumbnailVerdict, 'video thumbnail');
+      rememberVisuallyProtectedVideo(root);
+      protectUnsafeResult(root, 'visual');
+      spreadToSiblings(root);
+      return;
     }
 
-    const suspiciousThumbnail = isVideo && videos.length === 0 &&
-      thumbnailMaxScore >= TabCloserXVerdict.presetValues(settings.sensitivity).threshold * 0.35;
-    const directVideoSource = immediateDirectVideo || (!marked && isVideo && (videos.length > 0 || thumbnailVerdict || isMediaGridPage() || suspiciousThumbnail)
-      ? await directVideoSourceForRoot(root, videos.length > 0 || !!thumbnailVerdict)
-      : null);
+    const wantsFrames = !marked && isVideo &&
+      (videos.length > 0 || isMediaGridPage() || thumbnail >= TabCloserXVerdict.SUSPICIOUS_SCORE);
+    const directVideoSource = wantsFrames ? await directVideoSourceForRoot(root, videos.length > 0 || !!thumbnailVerdict) : null;
     ensureClassificationActive(isActive);
     if (directVideoSource) {
-      const result = await classifyDirectVideoSource(directVideoSource);
+      leaveLane();
+      const result = await withVideoProbeSlot(root, () => {
+        ensureClassificationActive(isActive);
+        return classifyDirectVideoSource(directVideoSource, thumbnail);
+      });
       ensureClassificationActive(isActive);
-      if (immediateDirectVideo && result.verdict === 'safe' && !(result.reason === 'visual' && result.samplesChecked >= 3)) {
-        // Direct probe failed/incomplete on fast path: lazily classify the
-        // thumbnail/poster now so a flagged poster still protects the video.
-        if (await classifyPostersAndImages(images)) return;
-        await classifyVideoPosters();
-      }
-      recordDecision({ ...result, thumbnailScore: thumbnailVerdict?.adultScore }, 'video frames');
+      recordDecision({ ...result, thumbnailScore: thumbnail }, 'video frames');
       xMetadataDebug('direct-video-verdict', {
-        diagnosticVersion: 'video-consensus-v2',
+        diagnosticVersion: 'video-looks-v3',
         sensitivity: settings.sensitivity,
         threshold: TabCloserXVerdict.presetValues(settings.sensitivity).threshold,
         statusId: statusIdFor(root),
@@ -1747,23 +1735,17 @@ async function classifyRoot(root, fingerprint, token) {
         reason: result.reason,
         probeError: result.probeError || null,
         samplesChecked: result.samplesChecked || 0,
-        aggregate: result.aggregate || null,
-        maxAdultScore: result.maxAdultScore ?? null,
-        meanAdultScore: result.meanAdultScore ?? null,
-        promoted: result.verdict !== 'safe' && result.promote !== false,
+        adultScore: result.adultScore ?? null,
+        thumbnail: thumbnail ?? null,
         frames: result.frames || null,
       });
       if (result.verdict !== 'safe') {
         // Direct-video verdicts are tweet-level: remember the ID so remounted
         // media (Media tab thumbnail, re-rendered detail view) is protected
         // without a second probe, and protect the whole tweet layer so the
-        // post text is replaced along with the media. Unconfirmed marginal
-        // verdicts stay local to this mount: they censor here but never enter
-        // the session set.
+        // post text is replaced along with the media.
         if (result.reason === 'visual') {
-          videoDecisionsByTweetId.set(statusIdFor(root), rootDecisions.get(root));
-          trimOldestMapEntries(videoDecisionsByTweetId);
-          if (result.promote !== false) rememberVisuallyProtectedTweet(statusIdFor(root));
+          rememberVisuallyProtectedVideo(root);
           protectGroup(root, 'visual');
         } else {
           protectUnsafeResult(root, result.reason || 'visual');
@@ -1820,6 +1802,7 @@ async function classifyRoot(root, fingerprint, token) {
         knownSensitiveTweet: !!rootStatusId && sensitiveTweetIds.has(rootStatusId),
       });
     }
+    if (highest && !decisionRecorded) recordDecision(highest, isVideo ? 'video thumbnail' : 'image');
     // A release by mark is never cached as verified safe: removing the mark
     // must bring the cover back.
     releaseSafe(root, releasedByMark ? 'marked' : 'visual', !releasedByMark, fullVideoVerified);
@@ -1830,15 +1813,12 @@ async function classifyRoot(root, fingerprint, token) {
   }
 }
 
-// Separate concurrency lanes prevent slow MP4 video probes (1-8 s) from
-// starving fast photo classifications (30-80 ms), while higher image concurrency
-// feeds the worker's micro-batcher and background fetch pool.
-const imageClassificationQueue = [];
-const videoClassificationQueue = [];
-const maxConcurrentImageClassifications = 6;
-const maxConcurrentVideoClassifications = 2;
-let activeImageClassifications = 0;
-let activeVideoClassifications = 0;
+// Every picture on the page, video thumbnails included, goes through one lane
+// of quick checks (30-80 ms each). The frame checks of videos take seconds and
+// wait in a line of their own (withVideoProbeSlot), so they never hold it up.
+const classificationQueue = [];
+const maxConcurrentClassifications = 6;
+let activeClassifications = 0;
 let drainScheduled = false;
 
 function scheduleDrainClassificationQueue() {
@@ -1850,39 +1830,35 @@ function scheduleDrainClassificationQueue() {
   });
 }
 
-function drainLane(queue, isVideo) {
-  const max = isVideo ? maxConcurrentVideoClassifications : maxConcurrentImageClassifications;
-  while (mode === 'full' && (isVideo ? activeVideoClassifications : activeImageClassifications) < max && queue.length) {
-    const task = queue.shift();
+function drainClassificationQueue() {
+  while (mode === 'full' && activeClassifications < maxConcurrentClassifications && classificationQueue.length) {
+    const task = classificationQueue.shift();
     const record = rootRecords.get(task.root);
     if (!task.root.isConnected || record?.token !== task.token || record.status !== 'pending') continue;
     record.status = 'classifying';
-    if (isVideo) activeVideoClassifications += 1;
-    else activeImageClassifications += 1;
-    classifyRoot(task.root, task.fingerprint, task.token).finally(() => {
-      if (isVideo) activeVideoClassifications -= 1;
-      else activeImageClassifications -= 1;
-      if (heldRoots.size) settleHeldRoots();
+    activeClassifications += 1;
+    let inLane = true;
+    const leaveLane = () => {
+      if (!inLane) return;
+      inLane = false;
+      activeClassifications -= 1;
       scheduleDrainClassificationQueue();
+    };
+    classifyRoot(task.root, task.fingerprint, task.token, leaveLane).finally(() => {
+      leaveLane();
+      if (heldRoots.size) settleHeldRoots();
     });
   }
 }
 
-function drainClassificationQueue() {
-  drainLane(imageClassificationQueue, false);
-  drainLane(videoClassificationQueue, true);
-}
-
 function queueRootClassification(root, record, priority = false) {
-  const queue = isVideoRoot(root) ? videoClassificationQueue : imageClassificationQueue;
   const task = { root, fingerprint: record.fingerprint, token: record.token };
-  if (priority) queue.unshift(task);
-  else queue.push(task);
+  if (priority) classificationQueue.unshift(task);
+  else classificationQueue.push(task);
   drainClassificationQueue();
 }
 
-function isNearViewport(entry) {
-  const rect = entry?.boundingClientRect;
+function isNearViewport(rect) {
   if (!rect || (!rect.width && !rect.height)) return false;
   return rect.bottom >= -150 && rect.top <= (globalThis.innerHeight || 900) + 150;
 }
@@ -1890,7 +1866,7 @@ function isNearViewport(entry) {
 const intersectionObserver = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (!entry.isIntersecting || mode !== 'full') continue;
-    const priority = isNearViewport(entry);
+    const priority = isNearViewport(entry.boundingClientRect);
     // X shows a post's photos as a carousel that clips all but the first, so
     // they never intersect until swiped to, and each would show the pending
     // blur first. The post's other media is checked along with the one in view.
@@ -2095,7 +2071,7 @@ function setProtection(config) {
   mode = nextMode;
   document.documentElement.dataset.tabcloserXProtection = mode;
   xMetadataDebug('protection-state', {
-    diagnosticVersion: 'video-consensus-v2',
+    diagnosticVersion: 'video-looks-v3',
     sensitivity: settings.sensitivity,
     mode,
     labeledEnabled,
@@ -2104,8 +2080,7 @@ function setProtection(config) {
   operationId += 1;
   intersectionObserver.disconnect();
   observedRoots.clear();
-  imageClassificationQueue.length = 0;
-  videoClassificationQueue.length = 0;
+  classificationQueue.length = 0;
   discoveryQueue.clear();
   discoveryScheduled = false;
   verifiedSafeMediaKeys.clear();
@@ -2130,13 +2105,19 @@ function requeueSafeRootsForDirectVideoSources(tweetIds) {
   });
   for (const root of roots) {
     const tweetId = statusIdFor(root);
-    if (!mediaElementsWithin(root, 'video').length && rootDecisions.get(root)?.source !== 'video thumbnail') continue;
     if (!tweetId || !tweetIds.has(tweetId)) continue;
+    const record = rootRecords.get(root);
+    // Released on its thumbnail alone: a player, and a Media-tab tile, now get
+    // their frames checked. Hidden on a thumbnail that did not settle it: the
+    // frames may still clear it.
+    const released = record?.status === 'safe' || root.dataset.tabcloserMediaState === 'safe';
+    const recheck = released
+      ? mediaElementsWithin(root, 'video').length > 0 || (isMediaGridPage() && isVideoRoot(root))
+      : !!rootDecisions.get(root)?.fallback;
+    if (!recheck) continue;
     const verificationKey = stableMediaVerificationKey(root);
     // Already verified by a complete MP4 frame probe: no need to re-probe.
     if (verificationKey && verifiedSafeMediaKeys.has('video|' + verificationKey)) continue;
-    const record = rootRecords.get(root);
-    if (root.dataset.tabcloserMediaState !== 'safe' && record?.status !== 'safe' && rootDecisions.get(root)?.source !== 'video thumbnail') continue;
     if (verificationKey) {
       verifiedSafeMediaKeys.delete('thumb|' + verificationKey);
       verifiedSafeMediaKeys.delete('video|' + verificationKey);
@@ -2145,6 +2126,7 @@ function requeueSafeRootsForDirectVideoSources(tweetIds) {
     discoverRoot(root);
   }
 }
+
 function addSensitiveMetadata(metadata) {
   const directVideoTweetIds = new Set();
   for (const [tweetId, source] of Object.entries(metadata?.videoSourcesByTweetId || {})) {
@@ -2383,10 +2365,6 @@ window.addEventListener('load', () => setTimeout(() => {
   pageScriptObserver.disconnect();
   if (pageScripts.size) flushPageScripts();
 }, 5000), { once: true });
-
-function isVideoRoot(root) {
-  return mediaElementsWithin(root, 'video').length > 0 || sourceValues(root).some(value => /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(value || ''));
-}
 
 // When a mark takes effect or is removed, its media is checked again. A video
 // mark also lifts the verdict that video gave its whole post, so every media

@@ -183,6 +183,33 @@ test('a sensitive profile interstitial protects the author media tweet, other in
     { urls: [], tweetIds: [] });
 });
 
+test('a re-shared video counts as labeled when X flags the account it came from', () => {
+  const post = sourceUser => ({
+    data: { result: {
+      __typename: 'Tweet',
+      rest_id: '300',
+      core: { user_results: { result: { __typename: 'User', rest_id: '1', profile_metadata: { profile_interstitial_type: '' } } } },
+      legacy: { possibly_sensitive: false, full_text: 'shared' },
+      media_entities2: [{
+        media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/200/pu/img/poster.jpg',
+        additional_media_info: { source_user: { user_results: { result: { __typename: 'User', rest_id: '2', ...sourceUser } } } },
+        video_info: { variants: [] },
+      }],
+    } },
+  });
+  for (const flagged of [
+    { profile_metadata: { profile_interstitial_type: 'sensitive_media' } },
+    { legacy: { profile_interstitial_type: 'sensitive_media' } },
+    { legacy: { possibly_sensitive: true } },
+  ]) {
+    assert.deepEqual(extractSensitiveMedia(post(flagged)), {
+      urls: ['https://pbs.twimg.com/ext_tw_video_thumb/200/pu/img/poster'],
+      tweetIds: ['300'],
+    });
+  }
+  assert.deepEqual(extractSensitiveMedia(post({ profile_metadata: { profile_interstitial_type: '' } })), { urls: [], tweetIds: [] });
+});
+
 test('returns no signal for unlabeled mature-looking media metadata', () => {
   const payload = { rest_id: '9', legacy: { entities: { media: [{ media_url_https: 'https://pbs.twimg.com/media/unlabeled.jpg' }] } } };
   assert.deepEqual(extractSensitiveMedia(payload), { urls: [], tweetIds: [] });

@@ -33,7 +33,7 @@ function fakeVideo() {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, startNow = 100000, sessionFocus = null } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, startNow = 100000, sessionFocus = null, visibleXTab = null } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -44,6 +44,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
   const tabs = initialTabs || [{ id: 1, url, windowId: 1 }];
   const events = {}, timers = new Map(), alarms = new Map(), removed = [], updates = [], tabMessages = [], filters = [], menuUpdates = [];
   let menuRefreshes = 0;
+  let warmUps = 0;
   const event = name => ({ addListener(fn, filter) { events[name === 'request' && filter?.types?.includes('main_frame') ? 'adultRequest' : name] = fn; } });
   const context = vm.createContext({
     console, URL, TextDecoder, Uint8ClampedArray, ArrayBuffer,
@@ -59,7 +60,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       if (adultListFails) throw new Error('List unavailable');
       return { domains: new Set(['adult.example']), metadata: { count: 1, retrievedAt: '2026-09-22' } };
     } },
-    TabCloserClassifier: { warmUp() {}, classifyImageData: async () => classify() },
+    TabCloserClassifier: { warmUp() { warmUps += 1; }, classifyImageData: async () => classify() },
     // Image loading for classification: a fake X image that decodes to blank pixels.
     AbortController,
     fetch: async target => ({ ok: true, url: target, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) }),
@@ -79,7 +80,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       runtime: { getURL: value => 'moz-extension://test/' + value, onMessage: event('message') },
       windows: { getLastFocused: async () => ({ id: 1, focused }), onFocusChanged: event('windowFocus') },
       tabs: {
-        query: async query => query.url ? [] : query.active
+        query: async query => query.url ? (query.active && visibleXTab ? [visibleXTab] : []) : query.active
           ? tabs.filter(tab => tab.id === activeId) : tabs.slice(),
         sendMessage: async (tabId, message) => { tabMessages.push({ tabId, message }); return tabReply ? tabReply(message) : {}; },
         update: async (id, change) => {
@@ -124,6 +125,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
   return {
     events, timers, alarms, removed, updates, send, state, tabMessages, filters, menuUpdates,
     menuRefreshes: () => menuRefreshes,
+    warmUps: () => warmUps,
     saved: () => saved,
     sessionSaved: () => sessionSaved,
     advance(seconds) { now += seconds * 1000; mono += seconds * 1000; },
@@ -444,6 +446,9 @@ test('time per post is 3-5 s and the daily allowance at most 50 s; both reach th
 });
 
 const xSender = { tab: { id: 1, url: 'https://x.com/home' } };
+// What the classifier answers for a picture with this adult score.
+const scored = (adult, sensitivity = 'balanced') => require('../x-verdict.js').decidePredictions(
+  [{ className: 'NSFL', probability: 0 }, { className: 'NSFW', probability: adult }, { className: 'SFW', probability: 1 - adult }], sensitivity);
 
 test('enum values from Object.prototype never pass validation or lock checks', async () => {
   const locked = await start({ xProtection: { labeled: { enabled: true, lockUntil: 900000 }, model: { enabled: true, sensitivity: 'strict', lockUntil: 900000 },
@@ -525,13 +530,7 @@ test('moving the system clock forward does not end locks once a server time is k
 });
 
 test('“Not sensitive” marks: borderline classifier images only, effective a day later, capped, and lock-aware', async () => {
-  const scores = values => ({ Drawing: 0.05, Hentai: 0.01, Neutral: 0.5, Porn: 0.04, Sexy: 0.4, ...values });
-  const verdicts = {
-    a: { verdict: 'protect', reason: 'visual', adultScore: 0.24, scores: scores({}) },
-    b: { verdict: 'protect', reason: 'visual', adultScore: 0.9, scores: scores({ Porn: 0.85, Neutral: 0 }) },
-    c: { verdict: 'safe', reason: 'visual', adultScore: 0.05, scores: scores({ Sexy: 0.02, Neutral: 0.88 }) },
-    d: { verdict: 'protect', reason: 'visual', adultScore: 0.24, scores: scores({}) },
-  };
+  const verdicts = { a: scored(0.6), b: scored(0.95), c: scored(0.05), d: scored(0.6) };
   let current = 'a';
   const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true } }, classify: () => verdicts[current] });
   const key = id => '123|https://pbs.twimg.com/media/' + id;
@@ -574,10 +573,7 @@ test('“Not sensitive” marks: borderline classifier images only, effective a 
 });
 
 test('“Not sensitive” marks on videos: the background re-scores the thumbnail and samples frames across the video itself', async () => {
-  const scores = values => ({ Drawing: 0.05, Hentai: 0.01, Neutral: 0.5, Porn: 0.04, Sexy: 0.4, ...values });
-  const borderline = { verdict: 'protect', reason: 'visual', adultScore: 0.24, scores: scores({}) };
-  const clean = { verdict: 'safe', reason: 'visual', adultScore: 0.02, scores: scores({ Sexy: 0.02, Neutral: 0.9 }) };
-  const confident = { verdict: 'protect', reason: 'visual', adultScore: 0.9, scores: scores({ Porn: 0.86, Neutral: 0 }) };
+  const borderline = scored(0.6), clean = scored(0.02), confident = scored(0.95);
   let queue = [];
   let calls = 0;
   const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true }, safeMarksPerDay: 3 },
@@ -596,6 +592,12 @@ test('“Not sensitive” marks on videos: the background re-scores the thumbnai
   assert.match((await mark('3')).error, /Part of this video is too confident/, 'one confident frame refuses the mark');
   queue = [confident];
   assert.match((await mark('4')).error, /too confident/, 'a confident thumbnail refuses the mark');
+  // A thumbnail its author chose has a photo's address; the page says it stands for a video.
+  const chosen = 'https://pbs.twimg.com/media/Chosen';
+  const markChosen = videoSource => h.send({ type: 'xControlMarkSafe', key: '500|' + chosen, url: chosen + '?format=jpg', video: true, videoSource }, xSender);
+  assert.match((await markChosen(null)).error, /could not find this video/, 'its picture alone is not enough');
+  queue = [borderline, clean, clean, clean, confident];
+  assert.match((await markChosen('https://video.twimg.com/amplify_video/5/vid/a.mp4')).error, /Part of this video is too confident/, 'its frames are checked');
   const controls = await h.send({ type: 'xControlGet' }, xSender);
   assert.deepEqual(controls.safeMarks.map(entry => entry.key), ['500|' + poster('2').replace(/\.jpg$/, '')], 'stored keys carry no image extension');
 });
@@ -653,12 +655,11 @@ test('X 2026: server-rendered page data is answered in the reply, even before Fi
 
 test('URL score caching avoids duplicate inference across DOM fingerprints and sensitivity changes, while fresh marks still re-score', async () => {
   let calls = 0;
-  const scores = { Drawing: 0.05, Hentai: 0.01, Neutral: 0.72, Porn: 0.1, Sexy: 0.12 };
   const h = await start({
     xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, safeMarksPerDay: 2 },
     classify: () => {
       calls += 1;
-      return { verdict: 'safe', reason: 'visual', adultScore: 0.16, scores };
+      return scored(0.4);
     },
   });
   const url = 'https://pbs.twimg.com/media/SHARED123?format=jpg&name=large';
@@ -693,11 +694,8 @@ test('SafeSearch rejects duplicate query parameters and case/trailing-slash bypa
 
 test('gated aspect-preserving center crop catches suspicious non-square stills without slowing clean images', async () => {
   const queue = [
-    // 1. Clean tall image (adultScore 0.02 < 0.2 * 0.35 = 0.07): no crop pass
-    { verdict: 'safe', reason: 'visual', adultScore: 0.02, scores: { Drawing: 0.02, Hentai: 0.01, Neutral: 0.94, Porn: 0.01, Sexy: 0.02 } },
-    // 2. Suspicious tall image (adultScore 0.14 >= 0.07): triggers center crop which flags protect
-    { verdict: 'safe', reason: 'visual', adultScore: 0.14, scores: { Drawing: 0.05, Hentai: 0.01, Neutral: 0.72, Porn: 0.09, Sexy: 0.1 } },
-    { verdict: 'protect', reason: 'visual', adultScore: 0.74, scores: { Drawing: 0.01, Hentai: 0.01, Neutral: 0.22, Porn: 0.72, Sexy: 0.04 } },
+    scored(0.02), // a clean tall image: no second pass
+    scored(0.3), scored(0.74), // a suspicious one: its centre is checked, and flagged
   ];
   let calls = 0;
   const h = await start({
@@ -794,4 +792,12 @@ test('trusted time resists backward clock shifts, poisoned Date headers, and rec
     url: 'https://x.com/home',
   });
   assert.equal((await restarted.state()).accumSec['x.com'], 15, 'restored session focus must credit elapsed seconds');
+});
+
+test('waking up prepares the classifier only for an X page in view', async () => {
+  const model = { model: { enabled: true, sensitivity: 'balanced' } };
+  const visibleXTab = { id: 1, url: 'https://x.com/home', active: true };
+  assert.equal((await start({ xProtection: model, visibleXTab })).warmUps(), 1);
+  assert.equal((await start({ xProtection: model })).warmUps(), 0, 'the first picture starts it otherwise');
+  assert.equal((await start({ visibleXTab })).warmUps(), 0, 'never while the classifier is off');
 });

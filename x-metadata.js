@@ -27,7 +27,9 @@
   function containsSensitivityMarker(value, depth = 0, seen = new Set()) {
     if (!value || typeof value !== 'object' || depth > 8 || seen.has(value)) return false;
     seen.add(value);
-    if (hasDirectSensitivityMarker(value) ||
+    // A re-shared video ("From …") names the account it came from; that
+    // account's own flag counts the same as the poster's.
+    if (hasDirectSensitivityMarker(value) || hasSensitiveProfileInterstitial(value) ||
         value.interstitial_action === 'AgeVerificationPrompt') return true;
     return Object.values(value).some(child => containsSensitivityMarker(child, depth + 1, seen));
   }

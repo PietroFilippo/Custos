@@ -373,6 +373,14 @@ async function ensureExistingXTabsProtected() {
   await Promise.all(tabs.map(ensureXContentScriptInTab));
 }
 
+// This page starts again after every idle half minute, mostly for tabs that
+// are not X. Only an X page in view will need the classifier right away;
+// otherwise the first picture starts it.
+async function warmUpForVisibleXTab() {
+  if (!state.xProtection.model.enabled) return;
+  const visible = await browser.tabs.query({ active: true, url: xTabUrlPatterns }).catch(() => []);
+  if (visible.length) TabCloserClassifier.warmUp();
+}
 
 // === Lookups ===
 function findRule(host) {
@@ -942,7 +950,7 @@ browser.webRequest.onBeforeRequest.addListener(
 
 // === Local X / Twitter mature-media classification ===
 const xClassifierCache = new TabCloserXMediaUtils.LruCache(2000);
-// Raw 5-class scores keyed by MODEL_VERSION + normalized URL: independent of
+// Raw model scores keyed by MODEL_VERSION + normalized URL: independent of
 // DOM fingerprint, image/poster tag, and sensitivity preset so remounts,
 // quote cards, and preset changes never re-fetch or re-run inference.
 const xClassifierScoreCache = new TabCloserXMediaUtils.LruCache(2000);
@@ -1113,33 +1121,26 @@ function imageDataFromFrameMessage(msg) {
 }
 
 function decisionResultFromScores(scores, sensitivity) {
-  const preset = TabCloserXVerdict.presetValues(sensitivity);
   const predictions = Object.entries(scores).map(([className, probability]) => ({ className, probability }));
-  const decided = TabCloserXVerdict.decidePredictions(predictions, preset.threshold, preset.sexyWeight, preset.hentaiSolo);
+  const decided = TabCloserXVerdict.decidePredictions(predictions, sensitivity);
   return {
     verdict: decided.verdict,
     reason: decided.reason,
     adultScore: Number.isFinite(decided.adultScore) ? decided.adultScore : null,
     scores: decided.scores,
     sensitivity,
-    threshold: preset.threshold,
+    threshold: TabCloserXVerdict.presetValues(sensitivity).threshold,
     modelVersion: TabCloserXVerdict.MODEL_VERSION,
   };
 }
 
-function classifyImageWithTimeout(imageData, sensitivity) {
-  return enqueueXClassification(() => Promise.race([
-    TabCloserClassifier.classifyImageData(imageData, sensitivity),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('classification timeout')), 10000)),
-  ]));
+function classifyPixels(imageData, sensitivity) {
+  return enqueueXClassification(() => TabCloserClassifier.classifyImageData(imageData, sensitivity));
 }
 
 function shouldRunGatedCenterCrop(classified, sensitivity, isFreshMark) {
   if (classified?.reason !== 'visual') return false;
-  if (isFreshMark) return true;
-  if (sensitivity === 'lenient' || classified.verdict !== 'safe') return false;
-  const preset = TabCloserXVerdict.presetValues(sensitivity);
-  return (Number(classified.adultScore) || 0) >= preset.threshold * 0.35;
+  return isFreshMark || TabCloserXVerdict.needsCenterLook(classified.adultScore, sensitivity);
 }
 
 async function classifyXMedia(msg, sender) {
@@ -1200,11 +1201,11 @@ async function classifyXMedia(msg, sender) {
       const loaded = msg.kind === 'url'
         ? await enqueueXMediaLoad(() => imageDataFromXUrl(msg.url))
         : { imageData: imageDataFromFrameMessage(msg), cropImageData: null };
-      let classified = await classifyImageWithTimeout(loaded.imageData, sensitivity);
+      let classified = await classifyPixels(loaded.imageData, sensitivity);
       let ranCrop = false;
       if (loaded.cropImageData && shouldRunGatedCenterCrop(classified, sensitivity, isFreshMark)) {
         ranCrop = true;
-        const cropClassified = await classifyImageWithTimeout(loaded.cropImageData, sensitivity);
+        const cropClassified = await classifyPixels(loaded.cropImageData, sensitivity);
         const pickCrop = cropClassified.reason === 'visual' && (
           (isFreshMark && TabCloserXVerdict.markEligible(classified.scores) && !TabCloserXVerdict.markEligible(cropClassified.scores)) ||
           (cropClassified.verdict === 'protect' && classified.verdict !== 'protect') ||
@@ -1352,7 +1353,7 @@ async function sampleVideoForMark(source) {
       }
       for (const crop of [false, true]) {
         const pixels = videoFramePixels(video, crop);
-        if (pixels) results.push(await enqueueXClassification(() => TabCloserClassifier.classifyImageData(pixels, state.xProtection.model.sensitivity)));
+        if (pixels) results.push(await classifyPixels(pixels, state.xProtection.model.sensitivity));
       }
     }
     return { results, expectedFrames: times.length };
@@ -1376,7 +1377,9 @@ async function verifySafeMark(msg, sender) {
   try { url = new URL(msg.url); } catch { return noIdentity; }
   if (url.protocol !== 'https:' || url.hostname !== 'pbs.twimg.com' ||
       TabCloserXMetadata.normalizeMediaUrl(url.href) !== key.slice(key.indexOf('|') + 1)) return noIdentity;
-  const isVideo = /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(url.pathname);
+  // A thumbnail its author chose has a photo's address, so the page says when
+  // it stands for a video. Saying so only adds checks.
+  const isVideo = msg.video === true || /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(url.pathname);
   let videoSource = null;
   if (isVideo) {
     try { videoSource = new URL(msg.videoSource); } catch {}
@@ -1844,8 +1847,8 @@ stateReadyPromise = (async () => {
 bootPromise = (async () => {
   try {
     await stateReadyPromise;
+    warmUpForVisibleXTab();
     if (state.adultSites.enabled) await loadAdultList();
-    if (state.xProtection.model.enabled) TabCloserClassifier.warmUp();
     await ensureExistingXTabsProtected();
     await scheduleSafeMarkAlarm();
     await enforceAdultSites();

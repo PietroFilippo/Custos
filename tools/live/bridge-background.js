@@ -49,7 +49,7 @@
       record('logs', { level, time: Date.now(), text: args.map(arg => {
         if (typeof arg === 'string') return arg;
         try { return JSON.stringify(arg); } catch { return String(arg); }
-      }).join(' ').slice(0, 1000) });
+      }).join(' ').slice(0, 6000) });
       original(...args);
     };
   }

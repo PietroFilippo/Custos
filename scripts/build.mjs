@@ -5,7 +5,6 @@ import jpeg from 'jpeg-js';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-import { MobileNetV2MidModel } from 'nsfwjs/models/mobilenet_v2_mid';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const staticFiles = [
@@ -20,19 +19,6 @@ const staticFiles = [
   'x-media-utils.js', 'x-metadata.js', 'x-protection-v2.js', 'x-protection-v3.css', 'x-verdict.js',
   'x-user-controls.js', 'x-interactions.js', 'x-profile-protection.js',
 ];
-async function writeModelAssets() {
-  const modelDir = path.join(dist, 'models', 'mobilenet_v2_mid');
-  await mkdir(modelDir, { recursive: true });
-  const modelJson = (await MobileNetV2MidModel.modelJson()).default;
-  await writeFile(path.join(modelDir, 'model.json'), JSON.stringify(modelJson));
-  const paths = modelJson.weightsManifest.flatMap(group => group.paths);
-  for (let index = 0; index < MobileNetV2MidModel.weightBundles.length; index += 1) {
-    const base64 = (await MobileNetV2MidModel.weightBundles[index]()).default;
-    await writeFile(path.join(modelDir, paths[index]), Buffer.from(base64, 'base64'));
-  }
-}
-
-
 const textFilePattern = /(?:^|[\\/])(?:LICENSE|[^\\/]+\.(?:js|mjs|cjs|css|html|json|md|txt|svg))$/i;
 
 async function copyNormalized(src, dest, filter) {
@@ -70,6 +56,9 @@ await copyNormalized(path.join(root, 'licenses'), path.join(dist, 'licenses'));
 // instead of copying 67 MB of raw sources only to overwrite them immediately.
 await copyNormalized(path.join(root, 'assets'), path.join(dist, 'assets'),
   src => !/assets[\\/]+sacred-art[\\/]+.+\.jpe?g$/i.test(src));
+// The classifier's model; model/README.md says where it comes from.
+await mkdir(path.join(dist, 'model'), { recursive: true });
+for (const file of ['model.json', 'weights.bin']) await cp(path.join(root, 'model', file), path.join(dist, 'model', file));
 // WebAssembly fallback for the classifier when WebGL is unavailable. The
 // threaded build needs cross-origin isolation, which extension workers lack,
 // so only the plain and SIMD binaries ship.
@@ -182,7 +171,6 @@ for (const file of artFiles.filter(name => /\.jpe?g$/i.test(name))) {
 console.log(`Paintings: ${(artBytesBefore / 1048576).toFixed(1)} MB -> ${(artBytesAfter / 1048576).toFixed(1)} MB in the package`);
 await writeFile(path.join(dist, 'sacred-art-list.js'), 'globalThis.TabCloserSacredArt = ' + JSON.stringify(artEntries) + ';\n');
 
-await writeModelAssets();
 const bundleOptions = {
   bundle: true,
   format: 'iife',
@@ -210,8 +198,7 @@ await build({
 await cp(path.join(dist, 'classifier-runtime.js'), path.join(root, 'classifier-runtime.js'));
 await cp(path.join(dist, 'classifier-worker.js'), path.join(root, 'classifier-worker.js'));
 await cp(path.join(dist, 'sacred-art-list.js'), path.join(root, 'sacred-art-list.js'));
-await rm(path.join(root, 'models'), { recursive: true, force: true });
+await rm(path.join(root, 'models'), { recursive: true, force: true }); // left by builds before 0.5.1
 await rm(path.join(root, 'wasm'), { recursive: true, force: true });
-await cp(path.join(dist, 'models'), path.join(root, 'models'), { recursive: true });
 await cp(path.join(dist, 'wasm'), path.join(root, 'wasm'), { recursive: true });
 console.log('Built extension in ' + dist);

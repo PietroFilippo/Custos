@@ -1,7 +1,6 @@
-// Runs the NSFW GraphModel inside a dedicated worker so inference never blocks
+// Runs the image classifier in a dedicated worker so inference never blocks
 // the background page event loop (which also services the X response filters).
-// Imports only tfjs-core, tfjs-converter, and the three backends — dropping
-// tfjs-layers, tfjs-data, nsfwjs, and Node Buffer polyfills (~700 KB dead code).
+// Imports only tfjs-core, tfjs-converter, and the three backends.
 import * as tf from '@tensorflow/tfjs-core';
 import '@tensorflow/tfjs-backend-webgl';
 import { setWasmPaths } from '@tensorflow/tfjs-backend-wasm';
@@ -9,17 +8,16 @@ import '@tensorflow/tfjs-backend-cpu';
 import { loadGraphModel } from '@tensorflow/tfjs-converter';
 import verdictConfig from './x-verdict.js';
 
-const CLASS_NAMES = ['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy'];
-const INV_255 = new Float32Array(256);
-for (let i = 0; i < 256; i += 1) INV_255[i] = i / 255;
+const { CLASS_NAMES, MODEL_INPUT_SIZE: SIZE } = verdictConfig;
 
+let options;
 let modelPromise;
 let backendUsed = 'unknown';
 
 // GPU first. Without WebGL (blocklisted drivers, hardware acceleration off,
-// some virtual machines) WebAssembly classifies an image in about 55 ms where
-// plain JavaScript takes over a second. setBackend reports failure by
-// resolving false rather than throwing, so every step checks its result.
+// some virtual machines) WebAssembly still classifies an image in about a
+// tenth of a second, where plain JavaScript takes seconds. setBackend reports
+// failure by resolving false rather than throwing, so its result is checked.
 async function useBackend(name) {
   if (!(await tf.setBackend(name))) throw new Error(name + ' backend unavailable');
   await tf.ready();
@@ -29,10 +27,16 @@ async function useBackend(name) {
 async function pickBackend() {
   tf.enableProdMode();
   try {
-    if (typeof OffscreenCanvas === 'undefined') throw new Error('OffscreenCanvas unavailable');
-    // Cap WebGL texture cache at 64 MB so long scrolling sessions do not leak GPU memory.
+    if (!options.gpu || typeof OffscreenCanvas === 'undefined') throw new Error('no WebGL');
+    // Layers that differ only in size share one compiled shader. Compiling
+    // them is most of the start-up time, and this halves it.
+    tf.env().set('WEBGL_USE_SHAPES_UNIFORMS', true);
+    // Cap the WebGL texture cache at 64 MB so long scrolling sessions do not leak GPU memory.
     tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 64 * 1024 * 1024);
     await useBackend('webgl');
+    // After a driver reset or sleep the browser can take the GPU context
+    // away. Pending results then never arrive, so the page side starts over.
+    tf.backend().gpgpu.gl.canvas.addEventListener('webglcontextlost', () => self.postMessage({ type: 'lost' }));
     return;
   } catch {}
   try {
@@ -45,19 +49,13 @@ async function pickBackend() {
   await useBackend('cpu');
 }
 
-function resolveModelUrl(modelUrl) {
-  return modelUrl.endsWith('model.json') ? modelUrl : modelUrl + 'model.json';
-}
-
-function getModel(modelUrl) {
+function getModel() {
   if (!modelPromise) {
     modelPromise = (async () => {
       await pickBackend();
-      const model = await loadGraphModel(resolveModelUrl(modelUrl));
-      // Single warm-up inference pays shader compilation / kernel setup before
-      // the first real image arrives.
-      const size = verdictConfig.MODEL_INPUT_SIZE;
-      const warmup = tf.tidy(() => model.predict(tf.zeros([1, size, size, 3])));
+      const model = await loadGraphModel(options.modelUrl);
+      // One warm-up pass compiles the shaders before the first real image arrives.
+      const warmup = tf.tidy(() => model.predict(tf.zeros([1, SIZE, SIZE, 3])));
       await warmup.data();
       warmup.dispose();
       return model;
@@ -69,126 +67,69 @@ function getModel(modelUrl) {
   return modelPromise;
 }
 
-// Converts N RGBA byte buffers (size x size x 4) directly into a contiguous
-// normalized RGB Float32Array [0, 1], bypassing ImageData, tf.browser.fromPixels,
-// toFloat, and div(255) intermediate tensor passes.
-function rgbaBatchToFloat32(batch, size) {
-  const pixelsPerImage = size * size;
-  const output = new Float32Array(batch.length * pixelsPerImage * 3);
-  let dst = 0;
-  for (let b = 0; b < batch.length; b += 1) {
-    const src = new Uint8ClampedArray(batch[b].pixels);
-    for (let s = 0; s < src.length; s += 4) {
-      output[dst++] = INV_255[src[s]];
-      output[dst++] = INV_255[src[s + 1]];
-      output[dst++] = INV_255[src[s + 2]];
-    }
+const INV_255 = Float32Array.from({ length: 256 }, (_, value) => value / 255);
+
+function inputTensor(pixels) {
+  const rgba = new Uint8ClampedArray(pixels);
+  if (rgba.length !== SIZE * SIZE * 4) throw new Error('invalid pixels');
+  const rgb = new Float32Array(SIZE * SIZE * 3);
+  for (let from = 0, to = 0; from < rgba.length; from += 4) {
+    rgb[to++] = INV_255[rgba[from]];
+    rgb[to++] = INV_255[rgba[from + 1]];
+    rgb[to++] = INV_255[rgba[from + 2]];
   }
-  return output;
+  return tf.tensor4d(rgb, [1, SIZE, SIZE, 3]);
 }
 
-function predictionsFromSlice(probs, offset) {
-  return [
-    { className: CLASS_NAMES[0], probability: probs[offset] },
-    { className: CLASS_NAMES[1], probability: probs[offset + 1] },
-    { className: CLASS_NAMES[2], probability: probs[offset + 2] },
-    { className: CLASS_NAMES[3], probability: probs[offset + 3] },
-    { className: CLASS_NAMES[4], probability: probs[offset + 4] },
-  ];
-}
-
-// Dynamic micro-batching: when idle, a single image starts immediately (zero
-// added latency); any images that arrive while a forward pass is running are
-// stacked into the next pass (up to 4) to amortize GPU/WASM dispatch overhead.
-const pendingQueue = [];
-let draining = false;
-
-function maxBatchSize() {
-  return backendUsed === 'cpu' ? 1 : 4;
-}
-
-async function runBatch(model, batch, size) {
-  const standard = batch.every(item => item.width === size && item.height === size &&
-    item.pixels?.byteLength === size * size * 4);
-  const output = tf.tidy(() => {
-    if (standard) {
-      const floatData = rgbaBatchToFloat32(batch, size);
-      return model.predict(tf.tensor4d(floatData, [batch.length, size, size, 3]));
-    }
-    const item = batch[0];
-    const pixels = new Uint8ClampedArray(item.pixels);
-    const rgb = new Float32Array(item.width * item.height * 3);
-    for (let s = 0, d = 0; s < pixels.length; s += 4) {
-      rgb[d++] = INV_255[pixels[s]];
-      rgb[d++] = INV_255[pixels[s + 1]];
-      rgb[d++] = INV_255[pixels[s + 2]];
-    }
-    const resized = tf.image.resizeBilinear(tf.tensor3d(rgb, [item.height, item.width, 3]), [size, size], true);
-    return model.predict(tf.expandDims(resized, 0));
-  });
-  let probs;
+async function classify({ pixels, sensitivity }) {
+  const model = await getModel();
+  const output = tf.tidy(() => model.predict(inputTensor(pixels)));
+  let probabilities;
   try {
-    probs = await output.data();
+    probabilities = await output.data();
   } finally {
     output.dispose();
   }
-  const stride = CLASS_NAMES.length;
-  for (let i = 0; i < batch.length; i += 1) {
-    const message = batch[i];
-    const predictions = predictionsFromSlice(probs, i * stride);
-    const preset = verdictConfig.presetValues(message.sensitivity);
-    const decision = verdictConfig.decidePredictions(predictions, preset.threshold, preset.sexyWeight, preset.hentaiSolo);
-    self.postMessage({ type: 'result', id: message.id, ok: true, decision, backend: backendUsed });
-  }
+  const decision = verdictConfig.decidePredictions(
+    CLASS_NAMES.map((className, index) => ({ className, probability: probabilities[index] })),
+    sensitivity,
+  );
+  if (decision.reason !== 'visual') throw new Error('invalid model output');
+  return decision;
 }
 
-async function drainQueue() {
-  if (draining) return;
-  draining = true;
-  const size = verdictConfig.MODEL_INPUT_SIZE;
-  try {
-    while (pendingQueue.length) {
-      const first = pendingQueue[0];
-      let model;
-      try {
-        model = await getModel(first.modelUrl);
-      } catch (error) {
-        pendingQueue.shift();
-        self.postMessage({ type: 'result', id: first.id, ok: false, error: error?.message || 'model load failed', backend: backendUsed });
-        continue;
-      }
-      const limit = maxBatchSize();
-      const firstStandard = first.width === size && first.height === size && first.pixels?.byteLength === size * size * 4;
-      const batch = [pendingQueue.shift()];
-      if (firstStandard) {
-        while (batch.length < limit && pendingQueue.length) {
-          const next = pendingQueue[0];
-          if (next.width !== size || next.height !== size || next.pixels?.byteLength !== size * size * 4) break;
-          batch.push(pendingQueue.shift());
-        }
-      }
-      try {
-        await runBatch(model, batch, size);
-      } catch (error) {
-        const reason = error?.message || 'classification failed';
-        for (const message of batch) {
-          self.postMessage({ type: 'result', id: message.id, ok: false, error: reason, backend: backendUsed });
-        }
-      }
-    }
-  } finally {
-    draining = false;
-    if (pendingQueue.length) drainQueue();
+// On the GPU up to four images are in progress at once, each as a pass of its
+// own. Stacking images into one pass is slower per image, and WebGL compiles
+// its shaders again for every stack size it has not met (seconds each time).
+// The other backends compute on this thread, so there it is one at a time.
+const queue = [];
+let running = 0;
+
+function drainQueue() {
+  while (queue.length && running < (backendUsed === 'webgl' ? 4 : 1)) {
+    const message = queue.shift();
+    running += 1;
+    classify(message).then(
+      decision => ({ ok: true, decision }),
+      error => ({ ok: false, error: error?.message || 'classification failed' }),
+    ).then(result => {
+      self.postMessage({ type: 'result', id: message.id, backend: backendUsed, ...result });
+      running -= 1;
+      drainQueue();
+    });
   }
 }
 
 self.onmessage = event => {
   const message = event.data;
   if (message?.type === 'init') {
-    getModel(message.modelUrl).catch(() => {});
-    return;
+    options = message;
+    getModel().then(
+      () => self.postMessage({ type: 'ready', backend: backendUsed }),
+      () => {}, // the first classification reports the error
+    );
+  } else if (message?.type === 'classify') {
+    queue.push(message);
+    drainQueue();
   }
-  if (message?.type !== 'classify') return;
-  pendingQueue.push(message);
-  drainQueue();
 };

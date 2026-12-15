@@ -105,6 +105,22 @@
     return bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
   }
 
+  // Why Custos hid or showed a media item: its post, and the classifier's
+  // scores when it ran. This is what explains an item that slipped through.
+  function decisionSummary(root) {
+    const coordinator = globalThis.TabCloserXCoordinator;
+    const decision = coordinator?.decisionFor?.(root);
+    return {
+      reason: root.dataset.tabcloserMediaReason || null,
+      postId: typeof statusIdFor === 'function' ? statusIdFor(root) : null,
+      isVideo: coordinator?.isVideoRoot?.(root) ?? null,
+      decision: decision ? {
+        source: decision.source, verdict: decision.verdict, score: decision.adultScore ?? null, cutoff: decision.threshold ?? null,
+        thumbnail: decision.thumbnailScore ?? null, frames: decision.frames ?? null, problem: decision.fallback || decision.probeError || null,
+      } : null,
+    };
+  }
+
   // What X rendered versus what Custos recognized.
   function pageSummary() {
     const media = postMedia().map(({ element, rect, kind, where }) => {
@@ -116,6 +132,7 @@
         inView: shownOnScreen(element, rect),
         state: root ? root.dataset.tabcloserMediaState : null,
         rootTag: root ? root.tagName.toLowerCase() : null,
+        ...(root ? decisionSummary(root) : {}),
       };
     });
     const testIds = {};

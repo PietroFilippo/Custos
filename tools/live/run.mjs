@@ -94,7 +94,7 @@ const installedId = 'custos@pietrofilippo';
 const attachId = 'custos-live-test@pietrofilippo';
 function buildTestCopy(liveConfig) {
   const distDir = path.join(root, 'dist');
-  for (const required of ['manifest.json', 'classifier-runtime.js', 'classifier-worker.js', 'sacred-art-list.js', 'models', 'wasm']) {
+  for (const required of ['manifest.json', 'classifier-runtime.js', 'classifier-worker.js', 'sacred-art-list.js', 'model', 'wasm']) {
     if (!existsSync(path.join(distDir, required))) throw userFacing('Missing dist/' + required + '; run `npm run build` first.');
   }
   const target = mkdtempSync(path.join(tmpdir(), 'custos-live-ext-'));

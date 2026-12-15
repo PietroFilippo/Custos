@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,7 +13,7 @@ const require = createRequire(import.meta.url);
 const verdictConfig = require('../x-verdict.js');
 const { PNG } = pngjs;
 
-const CLASS_NAMES = ['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy'];
+const { CLASS_NAMES } = verdictConfig;
 const INV_255 = new Float32Array(256);
 for (let i = 0; i < 256; i += 1) INV_255[i] = i / 255;
 
@@ -123,20 +122,12 @@ function localModelHandler(modelDir) {
   };
 }
 
-function resolveModelDir() {
-  const distDir = path.join(root, 'dist', 'models', 'mobilenet_v2_mid');
-  if (existsSync(path.join(distDir, 'model.json'))) return distDir;
-  return path.join(root, 'node_modules', 'nsfwjs', 'models', 'mobilenet_v2_mid');
-}
-
 function decisionForRow(row, sensitivity, useGatedCrop) {
-  const preset = verdictConfig.presetValues(sensitivity);
-  let decision = verdictConfig.decidePredictions(row.fullPredictions, preset.threshold, preset.sexyWeight, preset.hentaiSolo);
+  let decision = verdictConfig.decidePredictions(row.fullPredictions, sensitivity);
   let cropped = false;
-  if (useGatedCrop && row.cropPredictions && sensitivity !== 'lenient' &&
-      decision.verdict === 'safe' && decision.adultScore >= preset.threshold * 0.35) {
-    const cropDecision = verdictConfig.decidePredictions(row.cropPredictions, preset.threshold, preset.sexyWeight, preset.hentaiSolo);
-    if (cropDecision.verdict === 'protect' || cropDecision.adultScore > decision.adultScore) {
+  if (useGatedCrop && row.cropPredictions && verdictConfig.needsCenterLook(decision.adultScore, sensitivity)) {
+    const cropDecision = verdictConfig.decidePredictions(row.cropPredictions, sensitivity);
+    if (cropDecision.adultScore > decision.adultScore) {
       decision = cropDecision;
       cropped = true;
     }
@@ -180,12 +171,9 @@ function evaluatePreset(rows, sensitivity, useGatedCrop = true) {
     const cropEligible = !item.row.cropPredictions || verdictConfig.markEligible(verdictConfig.decidePredictions(item.row.cropPredictions).scores);
     return fullEligible && cropEligible;
   });
-  const preset = verdictConfig.presetValues(sensitivity);
   return {
     sensitivity,
-    threshold: preset.threshold,
-    sexyWeight: preset.sexyWeight,
-    hentaiSolo: preset.hentaiSolo,
+    threshold: verdictConfig.presetValues(sensitivity).threshold,
     unsafeRecall: unsafe.length ? protectedCount(unsafe) / unsafe.length : 1,
     knownMissRecall: known.length ? protectedCount(known) / known.length : 1,
     safeReleaseRate: safe.length ? safe.filter(item => item.decision.verdict === 'safe').length / safe.length : 1,
@@ -226,7 +214,7 @@ if (args.backend === 'wasm') {
 }
 await tf.ready();
 
-const model = await loadGraphModel(localModelHandler(resolveModelDir()));
+const model = await loadGraphModel(localModelHandler(path.join(root, path.dirname(verdictConfig.MODEL_PATH))));
 const size = verdictConfig.MODEL_INPUT_SIZE;
 const warmup = tf.tidy(() => model.predict(tf.zeros([1, size, size, 3])));
 await warmup.data();
@@ -255,7 +243,7 @@ for (const sample of manifest.samples) {
     expected: sample.expected,
     fullPredictions,
     cropPredictions,
-    sweepScore: cropDecision && fullDecision.adultScore >= verdictConfig.ADULT_THRESHOLD * 0.35
+    sweepScore: cropDecision && fullDecision.adultScore >= verdictConfig.SUSPICIOUS_SCORE
       ? Math.max(fullDecision.adultScore, cropDecision.adultScore)
       : fullDecision.adultScore,
     durationMs,

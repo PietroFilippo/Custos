@@ -64,11 +64,13 @@
     const decision = TabCloserXCoordinator.decisionFor(root);
     if (!decision) return { kind: 'On-device classifier', text: 'The on-device model flagged this media during an earlier check in this page. Models can make mistakes.' };
     let text = 'The on-device model flagged the ' + decision.source + '.';
-    if (Number.isFinite(decision.adultScore)) text += ' Score ' + decision.adultScore.toFixed(3) + ', cutoff ' + decision.threshold.toFixed(2) + ' (' + decision.sensitivity + ').';
+    if (Number.isFinite(decision.adultScore)) text += ' Score ' + decision.adultScore.toFixed(2) + ', cutoff ' + decision.threshold.toFixed(2) + ' (' + decision.sensitivity + ').';
     if (decision.frames?.length) {
-      if (decision.aggregate === 'strong-consensus') text += ' Lenient video protection requires two full frames scoring at least ' + (decision.threshold * 2).toFixed(2) + '.';
-      text += ' Checked ' + decision.samplesChecked + ' frame(s); decision: ' + decision.aggregate + '. Frame scores: ' +
-        decision.frames.map(frame => frame.t + 's: ' + frame.squash + (frame.crop == null ? '' : ' / crop ' + frame.crop)).join('; ') + '.';
+      const looks = decision.frames.map(frame => Math.round(frame.t) + 's ' + frame.full.toFixed(2) +
+        (frame.crop == null ? '' : ' (center ' + frame.crop.toFixed(2) + ')'));
+      if (Number.isFinite(decision.thumbnailScore)) looks.unshift('thumbnail ' + decision.thumbnailScore.toFixed(2));
+      text += ' Checked: ' + looks.join(', ') + '.';
+      if (decision.sensitivity === 'lenient') text += ' In Lenient, two of these must reach the cutoff.';
     }
     if (decision.fallback) text += ' ' + decision.fallback + '; the thumbnail was used as a fallback.';
     return { kind: 'On-device classifier', text: text + ' Scores are model signals, not certainty. Harmless media can be flagged.' };
@@ -262,7 +264,7 @@
       status.textContent = 'Checking the ' + noun + ' again…';
       // The background samples the video file itself, so it needs its address.
       const videoSource = video ? await directVideoSourceForRoot(root, false).catch(() => null) : null;
-      const result = await send({ type: 'xControlMarkSafe', key, url: markUrl, videoSource }).catch(() => null);
+      const result = await send({ type: 'xControlMarkSafe', key, url: markUrl, video, videoSource }).catch(() => null);
       if (result?.ok) {
         applySnapshot(result);
         messagePanel('Marked not sensitive. This ' + noun + ' will show from ' + formatLockDate(result.activeAt) +
