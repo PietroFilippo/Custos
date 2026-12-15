@@ -2808,6 +2808,41 @@ test('media that was alone in its post gets a cell again when X adds more', asyn
   }
 });
 
+// X builds the posts its server sent anew, about a second after a page opens.
+test('photos a carousel clips are checked also when X rebuilds their post before they all were', async () => {
+  for (const groupMedia of [false, true]) {
+    let rebuilt = false;
+    const post = barePost('323', 'GardenA', 'GardenB', 'GardenC');
+    const h = await startCoordinator('<main>' + post + '</main>', {
+      url: 'https://x.com/home',
+      config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, groupMedia },
+      // By then the last one's check is still running, or has failed.
+      classify: message => (rebuilt || !/GardenC/.test(message.url) ? { verdict: 'safe', reason: 'visual', adultScore: 0.01 }
+        : groupMedia ? { verdict: 'protect', reason: 'error' } : new Promise(() => {})),
+      prepare(window) {
+        // Only the first photo is on screen; the carousel clips the others.
+        window.IntersectionObserver = class {
+          constructor(callback) { this.callback = callback; }
+          observe(target) {
+            if (target.querySelector('img[src*="GardenA"]')) window.setTimeout(() => this.callback([{ isIntersecting: true, target }]), 0);
+          }
+          unobserve() {}
+          disconnect() {}
+        };
+      },
+    });
+    try {
+      const states = () => ['GardenA', 'GardenB', 'GardenC'].map(name => bareState(h, name));
+      await flush(h.window, 16);
+      assert.deepEqual(states(), ['safe', 'safe', groupMedia ? 'protected' : 'pending']);
+      rebuilt = true;
+      h.window.document.querySelector('main').innerHTML = post;
+      await flush(h.window, 16);
+      assert.deepEqual(states(), ['safe', 'safe', 'safe'], 'group ' + groupMedia);
+    } finally { h.dom.window.close(); }
+  }
+});
+
 test('with labels only, a labelled picture stays hidden when X adds another to its post', async () => {
   const h = await startCoordinator('<main>' + barePost('322', 'GardenA') + '</main>', { ...bareOptions, config: { labeled: { enabled: true }, model: { enabled: false } } });
   try {

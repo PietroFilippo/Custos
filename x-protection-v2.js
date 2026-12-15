@@ -16,7 +16,7 @@ const visuallyProtectedTweetIds = new Set();
 const directVideoSourcesByTweetId = new Map();
 // Per-video sources keyed by the normalized poster the page also renders.
 const directVideoSourcesByPoster = new Map();
-// Pending roots waiting for the IntersectionObserver; swept when X removes them.
+// Roots waiting for the IntersectionObserver; swept when X removes them.
 const observedRoots = new Set();
 const directVideoSourceWaitersByTweetId = new Map();
 const directVideoVerdictCache = new Map();
@@ -2005,6 +2005,11 @@ const intersectionObserver = new IntersectionObserver(entries => {
   }
 }, { rootMargin: '900px 0px' });
 
+function watchUntilNear(root) {
+  intersectionObserver.observe(root);
+  observedRoots.add(root);
+}
+
 function discoverRoot(root) {
   if (pageLevel(root)) return;
   if (root?.isConnected) notePictures(root);
@@ -2046,6 +2051,8 @@ function discoverRoot(root) {
   if (recalled) {
     const token = ++operationId;
     rootRecords.set(root, { fingerprint, status: 'safe', token, retries: 0, ...recalled });
+    // Needs no check itself, but the rest of its post may still.
+    if (root.dataset.tabcloserMediaState !== 'safe') watchUntilNear(root);
     releaseSafe(root, 'visual', false);
     return;
   }
@@ -2066,10 +2073,7 @@ function discoverRoot(root) {
   rootRecords.set(root, { fingerprint, status: 'pending', token, retries: previous?.retries || 0 });
   setRootState(root, 'pending', 'pending');
   if (metadataProtects(root)) protectGroup(root, 'metadata');
-  else {
-    intersectionObserver.observe(root);
-    observedRoots.add(root);
-  }
+  else watchUntilNear(root);
 }
 
 function discoverWithin(container, roots = candidateRootsWithin(container)) {
