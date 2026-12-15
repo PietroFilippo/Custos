@@ -1284,8 +1284,11 @@ function isVideoRoot(root) {
     /\/video\/\d+/.test(mediaLinkFor(root)?.getAttribute('href') || '');
 }
 
+// The file of a root's video: from X's data, or, where that is missing, the one
+// a GIF's player names itself. (Other players are given a blob: address.)
 function knownVideoSource(root) {
-  return directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root)) || null;
+  return directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root)) ||
+    sourceValues(root).find(value => /^https:\/\/video\.twimg\.com\/[^?]+\.mp4/.test(value)) || null;
 }
 
 // Whether the frames of a video are to be looked at too, not just its
@@ -1907,14 +1910,17 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         knownSensitiveTweet: !!rootStatusId && sensitiveTweetIds.has(rootStatusId),
       });
     }
-    // A thumbnail that could not be checked. The frames speak for one that X cut
-    // from the video, not for one its author chose. Without them it gets the two
-    // further tries of any failed check, covered meanwhile. After those a still
-    // stays covered, as any picture would, but a player is shown: a check that
-    // keeps failing must not hide a video for good.
-    const unchecked = uncheckedStills.some(still => !fullVideoVerified || !videoThumbnailPattern.test(still));
+    // A thumbnail that could not be checked, or a post's player that has none.
+    // The frames speak for a player, and for a thumbnail that X cut from the
+    // video, not for one its author chose. Without them it gets the two further
+    // tries of any failed check, covered meanwhile. After those a still stays
+    // covered, as any picture would, but a player is shown: a check that keeps
+    // failing must not hide a video for good.
+    const unchecked = fullVideoVerified
+      ? uncheckedStills.some(still => !videoThumbnailPattern.test(still))
+      : uncheckedStills.length > 0 || (!stills.length && !releasedByMark && !!root.closest('article'));
     if (unchecked && (retriesLeft(root) || !videos.length)) {
-      protectUnsafeResult(root, uncheckedReason);
+      protectUnsafeResult(root, uncheckedReason || 'error');
       return;
     }
     if (highest && !decisionRecorded) recordDecision(highest, isVideo ? 'video thumbnail' : 'image');
@@ -2226,9 +2232,9 @@ function setProtection(config) {
   globalThis.TabCloserXInteractions?.refresh();
 }
 
-// X's data can name a video after its cell got a verdict without it. Shown: its
-// frames are still owed. Hidden on its thumbnail alone, or taken for a photo:
-// the frames may clear it.
+// X's data can name a video after its cell got a verdict without it. Shown, or
+// covered because a check failed: its frames are still owed. Hidden on its
+// thumbnail alone, or taken for a photo: the frames may clear it.
 function recheckNamedVideos(tweetIds) {
   if (mode !== 'full' || !tweetIds.size) return;
   const roots = new Set([...document.querySelectorAll('[data-tabcloser-media-state="safe"], [data-tabcloser-media-state="protected"]')]
@@ -2236,7 +2242,8 @@ function recheckNamedVideos(tweetIds) {
   for (const root of roots) {
     if (!tweetIds.has(statusIdFor(root))) continue;
     const decision = rootDecisions.get(root);
-    const recheck = root.dataset.tabcloserMediaState === 'protected'
+    const judged = root.dataset.tabcloserMediaState === 'protected' && !retryableReason.test(root.dataset.tabcloserMediaReason);
+    const recheck = judged
       ? !!decision?.fallback || (decision?.source === 'image' && isVideoRoot(root))
       : framesOwed(root);
     if (recheck) recheckRoot(root);

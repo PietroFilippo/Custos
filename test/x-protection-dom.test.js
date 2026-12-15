@@ -486,6 +486,72 @@ test('a video whose poster could not be checked stays covered for two more tries
   }
 });
 
+test('a player in a post with nothing to check stays covered for two more tries, and is checked at once when X names its video', async () => {
+  const file = 'https://video.twimg.com/ext_tw_video/991/pu/vid/low.mp4';
+  const post = '<article><a href="/someone/status/991"><time>1h</time></a><div id="player" data-testid="videoComponent"><video src="blob:https://x.com/9a1c"></video></div></article>';
+  for (const [name, named, outcome] of [['never named', false, 'safe'], ['named late', true, 'protected']]) {
+    const states = [];
+    const waits = [];
+    const h = await startCoordinator('<main></main>', {
+      url: 'https://x.com/home',
+      prepare(window) {
+        const setTimeout = window.setTimeout.bind(window);
+        // The waits between tries are 2 and 8 s: each ends when told to.
+        window.setTimeout = (work, delay, ...rest) => (delay >= 1000 ? waits.push(work) : setTimeout(work, delay, ...rest));
+      },
+      classifyVideo: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.95, samplesChecked: 1, frames: [{ t: 1, full: 0.95, crop: null }] }),
+    });
+    try {
+      h.window.document.querySelector('main').innerHTML = post;
+      const player = h.window.document.getElementById('player');
+      const state = () => player.dataset.tabcloserMediaState;
+      new h.window.MutationObserver(() => states.push(state())).observe(player, { attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+      await flush(h.window, 12);
+      assert.equal(state(), 'protected', name + ': nothing of it was looked at');
+      if (named) {
+        await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { 991: file } } });
+        await flush(h.window, 12);
+        assert.equal(player.dataset.tabcloserMediaReason, 'visual', name + ': its frames were looked at without waiting for the next try');
+      } else {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          assert.equal(state(), 'protected', name);
+          for (const work of waits.splice(0)) work();
+          await flush(h.window, 12);
+        }
+      }
+      assert.equal(state(), outcome, name);
+      assert.equal(states.filter(value => value === 'safe').length, outcome === 'safe' ? 1 : 0, name + ': ' + states);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a video that is no post of anyone is not held back: the preview of an upload, or a chat', async () => {
+  const h = await startCoordinator('<main><form><div id="preview"><video src="blob:https://x.com/own"></video></div></form></main>', { url: 'https://x.com/compose/post' });
+  try {
+    const preview = h.window.document.querySelector('[data-tabcloser-media-state]');
+    assert.equal(preview.dataset.tabcloserMediaState, 'safe');
+  } finally { h.dom.window.close(); }
+});
+
+// X's data can be missing: a tab that was open before Custos started.
+test('a GIF X’s data has not named is checked by the file its player names', async () => {
+  const file = 'https://video.twimg.com/tweet_video/HZgif.mp4';
+  const asked = [];
+  const h = await startCoordinator('<article><a href="/someone/status/992"><time>1h</time></a><div id="gif" data-testid="videoComponent">' +
+    '<video poster="https://pbs.twimg.com/tweet_video_thumb/HZgif?format=jpg&name=small" src="' + file + '"></video></div></article>', {
+    url: 'https://x.com/home',
+    classifyVideo(message) {
+      asked.push(message.url);
+      return { verdict: 'protect', reason: 'visual', adultScore: 0.95, samplesChecked: 1, frames: [{ t: 1, full: 0.95, crop: null }] };
+    },
+  });
+  try {
+    await flush(h.window, 12);
+    assert.deepEqual(asked, [file]);
+    assert.equal(h.window.document.getElementById('gif').dataset.tabcloserMediaState, 'protected');
+  } finally { h.dom.window.close(); }
+});
+
 test('mounting a source-less video does not trigger frame classification', async () => {
   const harness = await startCoordinator(
     '<article><a href="/example/status/3333333333">' +
