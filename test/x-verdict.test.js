@@ -85,15 +85,18 @@ test('Strict hides a video on any one look, Lenient only on two whole-picture on
   assert.equal(video(0.99, [[0.5, 0.99]], 'lenient'), 'safe');
 });
 
-test('a video is worth extra frames from the first suspicious look', () => {
-  const suspicious = (thumbnail, full) => decideVideo({ thumbnail, frames: [{ t: 0, full, crop: null }] }, 'balanced').suspicious;
-  assert.equal(suspicious(0.01, 0.02), false);
-  assert.equal(suspicious(SUSPICIOUS_SCORE, 0.02), true);
-  assert.equal(suspicious(0.01, SUSPICIOUS_SCORE), true);
+test('a video gets extra frames from the first suspicious look on, unless it is hidden already', () => {
+  const settled = (thumbnail, full) => decideVideo({ thumbnail, frames: [{ t: 0, full, crop: null }] }, 'balanced').settled;
+  assert.equal(settled(0.01, 0.02), true);
+  assert.equal(settled(SUSPICIOUS_SCORE, 0.02), false);
+  assert.equal(settled(0.01, SUSPICIOUS_SCORE), false);
+  assert.equal(settled(0.6, 0.01), false, 'a flagged thumbnail alone');
+  assert.equal(settled(0.6, 0.3), true, 'hidden');
+  assert.equal(settled(0.9, 0.01), true, 'hidden on one sure look');
 });
 
 test('no looks at all is no verdict against a video', () => {
   for (const name of Object.keys(SENSITIVITY_PRESETS)) {
-    assert.deepEqual(decideVideo({ thumbnail: undefined, frames: [] }, name), { verdict: 'safe', adultScore: 0, suspicious: false });
+    assert.deepEqual(decideVideo({ thumbnail: undefined, frames: [] }, name), { verdict: 'safe', adultScore: 0, settled: true });
   }
 });

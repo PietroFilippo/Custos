@@ -27,6 +27,10 @@
   // video on its own, and can never be marked "Not sensitive".
   const CONFIDENT_SCORE = 0.8;
 
+  // When to look at a video, as parts of its length: three frames, and three
+  // more if anything seen so far was suspicious.
+  const VIDEO_LOOKS = Object.freeze({ base: [0.15, 0.5, 0.85], extra: [0.3, 0.65, 0.95] });
+
   // Own keys only: "__proto__" or "constructor" must never select a preset.
   function presetValues(name) {
     return typeof name === 'string' && Object.hasOwn(SENSITIVITY_PRESETS, name)
@@ -82,10 +86,13 @@
     if (Number.isFinite(thumbnail)) looks.push(thumbnail);
     const [best = 0, second = 0] = looks.sort((a, b) => b - a);
     const supported = second >= support || (!lenient && best >= CONFIDENT_SCORE);
+    const verdict = best >= threshold && supported ? 'protect' : 'safe';
     return {
-      verdict: best >= threshold && supported ? 'protect' : 'safe',
+      verdict,
       adultScore: best,
-      suspicious: best >= SUSPICIOUS_SCORE,
+      // Three frames are enough: they hide the video, or nothing seen so far
+      // was suspicious. Otherwise it gets three more.
+      settled: verdict === 'protect' || best < SUSPICIOUS_SCORE,
     };
   }
 
@@ -104,6 +111,7 @@
     MODEL_VERSION,
     SENSITIVITY_PRESETS,
     SUSPICIOUS_SCORE,
+    VIDEO_LOOKS,
     decidePredictions,
     decideVideo,
     markEligible,

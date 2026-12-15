@@ -33,7 +33,7 @@ function fakeVideo() {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, startNow = 100000, sessionFocus = null, visibleXTab = null } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, startNow = 100000, sessionFocus = null, visibleXTab = null, openVideo = null, fetchMedia = null } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -56,14 +56,15 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     TabCloserXMetadata: require('../x-metadata.js'),
     TabCloserXVerdict: require('../x-verdict.js'),
     TabCloserXUserControls: require('../x-user-controls.js'),
+    TabCloserXVideoFrames: { ...require('../x-video-frames.js'), ...(openVideo ? { openVideo } : {}) },
     TabCloserAdultSites: { ...require('../adult-sites.js'), async load() {
       if (adultListFails) throw new Error('List unavailable');
       return { domains: new Set(['adult.example']), metadata: { count: 1, retrievedAt: '2026-09-22' } };
     } },
     TabCloserClassifier: { warmUp() { warmUps += 1; }, classifyImageData: async () => classify() },
     // Image loading for classification: a fake X image that decodes to blank pixels.
-    AbortController,
-    fetch: async target => ({ ok: true, url: target, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) }),
+    AbortController, AbortSignal,
+    fetch: fetchMedia || (async target => ({ ok: true, url: target, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) })),
     createImageBitmap: async () => (bitmapSize ? { width: bitmapSize.width, height: bitmapSize.height, close() {} } : { close() {} }),
     document: { createElement: tag => tag === 'video' ? fakeVideo() : { getContext: () => ({ drawImage() {}, getImageData: () => ({}) }) } },
     browser: {
@@ -600,6 +601,89 @@ test('“Not sensitive” marks on videos: the background re-scores the thumbnai
   assert.match((await markChosen('https://video.twimg.com/amplify_video/5/vid/a.mp4')).error, /Part of this video is too confident/, 'its frames are checked');
   const controls = await h.send({ type: 'xControlGet' }, xSender);
   assert.deepEqual(controls.safeMarks.map(entry => entry.key), ['500|' + poster('2').replace(/\.jpg$/, '')], 'stored keys carry no image extension');
+});
+
+test('a video is judged by frames read from its file, once, and by three more when one looks suspicious', async () => {
+  let queue = [];
+  let calls = 0;
+  const wanted = [];
+  let open = 0;
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+    classify: () => { calls += 1; return queue.shift() || scored(0.01); },
+    openVideo: async () => ({ duration: 20, frames: async times => { wanted.push(Array.from(times, time => Math.round(time * 10) / 10)); return times.map(time => { open += 1; return { time, frame: { displayWidth: 640, displayHeight: 360, close() { open -= 1; } } }; }); } }) });
+  const check = (id, thumbnail) => h.send({ type: 'classifyXVideo', url: 'https://video.twimg.com/amplify_video/' + id + '/vid/a.mp4?tag=14', thumbnail }, xSender);
+  const clean = await check(1, 0.01);
+  assert.deepEqual([clean.verdict, clean.reason, clean.samplesChecked, calls], ['safe', 'visual', 3, 3]);
+  assert.deepEqual(wanted, [[3, 10, 17]]);
+  assert.deepEqual([...clean.frames].map(frame => [frame.t, frame.crop]), [[3, null], [10, null], [17, null]]);
+  assert.equal((await check(1, 0.01)).verdict, 'safe');
+  assert.equal(calls, 3, 'the same video is not checked twice');
+  wanted.length = 0;
+  queue = [scored(0.01), scored(0.2)];
+  const curious = await check(2, 0.01);
+  assert.deepEqual([curious.verdict, curious.samplesChecked], ['safe', 6]);
+  assert.deepEqual(wanted, [[3, 10, 17], [6, 13, 19]]);
+  assert.equal(curious.frames.find(frame => frame.t === 10).crop, 0.01, 'a suspicious frame has its center checked');
+  queue = [scored(0.6), scored(0.55)];
+  const flagged = await check(3, 0.01);
+  assert.deepEqual([flagged.verdict, flagged.samplesChecked], ['protect', 3], 'two frames that agree settle it');
+  assert.equal((await check(1, 0.9)).verdict, 'protect', 'the thumbnail counts as a look, for a remembered video too');
+  wanted.length = 0;
+  const worse = [await check(1, 0.3), await check(1, 0.3)];
+  assert.deepEqual(worse.map(look => [look.verdict, look.samplesChecked]), [['safe', 6], ['safe', 6]]);
+  assert.deepEqual(wanted, [[3, 10, 17], [6, 13, 19]], 'three remembered frames do not do for a thumbnail that looks worse; six do');
+  const together = await Promise.all([check(4, 0.01), check(4, 0.3)]);
+  assert.deepEqual(together.map(look => look.samplesChecked), [3, 6], 'nor do the three of a check that was under way');
+  assert.equal(open, 0, 'every frame is closed');
+});
+
+test('a video check that hangs is answered in the end, and the next one starts afresh', async () => {
+  let opened = 0;
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true } }, classify: () => scored(0.01),
+    openVideo: () => { opened += 1; return new Promise(() => {}); } });
+  const check = () => h.send({ type: 'classifyXVideo', url: 'https://video.twimg.com/amplify_video/1/vid/a.mp4' }, xSender);
+  for (const attempt of [1, 2]) {
+    const pending = check();
+    await new Promise(setImmediate);
+    assert.equal(opened, attempt);
+    h.advance(20);
+    await h.tick();
+    const answer = await pending;
+    assert.deepEqual([answer.reason, answer.probeError], ['probe-unavailable', 'timed out']);
+  }
+});
+
+test('parts of a video file: partial requests only, a stalled one is tried again, and refusals are told apart', async () => {
+  const asked = [];
+  let answers = [];
+  const part = { ok: true, status: 206, arrayBuffer: async () => new ArrayBuffer(10) };
+  const whole = { ok: true, status: 200, body: { cancel: async () => {} } };
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true } }, classify: () => scored(0.01),
+    openVideo: async read => { await read(0, 65536); return { duration: 20, frames: async times => times.map(time => ({ time, frame: { displayWidth: 64, displayHeight: 64, close() {} } })) }; },
+    fetchMedia: async (url, init) => { asked.push([url, init.headers.Range, init.credentials]); const answer = answers.shift() || part; if (answer instanceof Error) throw answer; return { url, ...answer }; } });
+  const source = id => 'https://video.twimg.com/amplify_video/' + id + '/vid/a.mp4';
+  const check = (url, sender = xSender) => h.send({ type: 'classifyXVideo', url }, sender);
+  assert.equal((await check(source(1))).reason, 'visual');
+  assert.deepEqual(asked, [[source(1), 'bytes=0-65535', 'omit']]);
+  answers = [new Error('The operation timed out.')];
+  assert.equal((await check(source(2))).reason, 'visual', 'one stalled request is tried again');
+  answers = [new Error('The operation timed out.'), new Error('The operation timed out.')];
+  const slow = await check(source(3));
+  assert.deepEqual([slow.reason, slow.verdict], ['probe-unavailable', 'safe']);
+  assert.match(slow.probeError, /timed out/);
+  answers = [new DOMException('The operation was aborted.', 'AbortError'), new DOMException('The operation was aborted.', 'AbortError')];
+  assert.match((await check(source(3))).probeError, /timed out/, 'the page reads this to know that another try may help');
+  assert.equal((await check(source(3))).reason, 'visual', 'a check that could not finish is not remembered');
+  answers = [whole];
+  assert.equal((await check(source(4))).reason, 'unsupported', 'a server that sends the whole file is left to the page');
+  asked.length = 0;
+  answers = [{ ok: false, status: 403, body: whole.body }];
+  assert.equal((await check(source(5))).reason, 'unsupported', 'so is a refusal: X’s own player may still get the file');
+  assert.equal(asked.length, 1, 'a refusal is not repeated');
+  asked.length = 0;
+  for (const url of ['https://evil.example/a.mp4', 'http://video.twimg.com/a.mp4', 'nonsense']) assert.equal((await check(url)).reason, 'unsupported', url);
+  assert.equal((await check(source(6), { url: 'https://example.com/', tab: { id: 1, url: 'https://example.com/' } })).reason, 'probe-unavailable');
+  assert.equal(asked.length, 0, 'nothing is fetched for them');
 });
 
 test('right-click hide items hide when the page reports nothing left to hide, and come back after the menu closes', async () => {

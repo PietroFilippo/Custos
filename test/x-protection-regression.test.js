@@ -241,11 +241,9 @@ test('videos use metadata, posters, and bounded detached frames without touching
   assert.match(coordinator, /async function classifyVideoPoster/);
   assert.match(coordinator, /classifyUrl\(poster, keyPrefix \+ '\|poster\|' \+ normalized\)/);
   assert.match(metadata, /function extractDirectVideoSources/);
-  assert.ok(coordinator.includes('const baseSampleFractions = [0.15, 0.5, 0.85]'),
-    'the base pass may sample only three detached frames');
-  assert.ok(coordinator.includes('const extraSampleFractions = [0.3, 0.65, 0.95]'),
-    'a suspicious video has at most three extra frames');
-  assert.match(coordinator, /decision\.verdict === 'safe' && decision\.suspicious\)/,
+  assert.deepEqual(require('../x-verdict.js').VIDEO_LOOKS, { base: [0.15, 0.5, 0.85], extra: [0.3, 0.65, 0.95] },
+    'three frames of a video, and at most three more of a suspicious one');
+  assert.match(coordinator, /if \(!decision\.settled\) \{\s+control\.extendDeadline/,
     'extra frames may only run for a suspicious, undecided video');
   assert.match(coordinator, /function sampleDetachedVideoSource/);
   assert.ok(coordinator.includes('probe.currentTime = time'));

@@ -49,6 +49,7 @@
       "x-verdict.js",
       "x-media-utils.js",
       "x-user-controls.js",
+      "x-video-frames.js",
       "classifier-runtime.js",
       "background.js"
     ]

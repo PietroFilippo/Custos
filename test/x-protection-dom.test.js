@@ -23,6 +23,9 @@ function flush(window, turns = 8) {
 async function startCoordinator(html, {
   config,
   classify,
+  // Answers the background's check of a video file; without one, the page
+  // falls back to sampling a hidden copy of the video.
+  classifyVideo = () => ({ verdict: 'safe', reason: 'unsupported', samplesChecked: 0 }),
   prepare,
   interactions = false,
   controlMessage,
@@ -113,6 +116,7 @@ async function startCoordinator(html, {
       },
       async sendMessage(message) {
         if (message.type.startsWith('xControl')) return controlMessage ? controlMessage(message) : { ok: true, posts: [], media: [], revealDailySec: 0 };
+        if (message.type === 'classifyXVideo') return classifyVideo(message);
         classificationMessages.push(message);
         return classify ? classify(message) : { verdict: 'safe', reason: 'visual' };
       },
@@ -2669,6 +2673,99 @@ test('on the Media tab, late-2026 sibling-link video tiles probe already-known M
     assert.equal(tile.dataset.tabcloserMediaState, 'protected', 'Media-tab video tile must probe known MP4 and catch explicit video');
     assert.equal(tile.dataset.tabcloserMediaReason, 'visual');
     assert.ok(h.classificationMessages.some(m => m.kind === 'frame'));
+  } finally { h.dom.window.close(); }
+});
+
+// The background reads a video's frames out of its file; no copy of the video
+// is loaded into the page.
+const fileVerdict = (verdict, adultScore) => ({ verdict, adultScore, settled: true, reason: 'visual', probeError: null,
+  frames: [{ t: 3, full: adultScore, crop: null }, { t: 10, full: adultScore, crop: null }, { t: 17, full: adultScore, crop: null }], samplesChecked: 3 });
+const fileTile = (id, name) => '<div id="' + name + '"><div inert><img src="https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/p.jpg"></div>' +
+  '<a href="/someone/status/' + id + '/video/1"></a></div>';
+
+test('a video is judged by the background’s look at its file, without loading a copy into the page', async () => {
+  const asked = [];
+  const h = await startCoordinator('<main id="grid"></main>', {
+    url: 'https://x.com/someone/media',
+    classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.02 }),
+    classifyVideo: message => { asked.push(message); return /\/511\//.test(message.url) ? fileVerdict('protect', 0.9) : fileVerdict('safe', 0.01); },
+  });
+  try {
+    const source = id => 'https://video.twimg.com/amplify_video/' + id + '/vid/low.mp4';
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { 511: source(511), 512: source(512) } } });
+    h.window.document.getElementById('grid').innerHTML = fileTile(511, 'adult') + fileTile(512, 'harmless');
+    await flush(h.window, 16);
+    const state = id => h.window.document.getElementById(id).dataset.tabcloserMediaState;
+    assert.deepEqual([state('adult'), state('harmless')], ['protected', 'safe']);
+    assert.deepEqual(asked.map(message => [message.url, message.thumbnail]), [[source(511), 0.02], [source(512), 0.02]]);
+    assert.equal(h.window.document.querySelector('.tabcloser-video-probe'), null);
+    // The opened post reuses both answers.
+    h.window.document.body.insertAdjacentHTML('beforeend', '<article><a href="/someone/status/512"><time>1h</time></a>' +
+      '<div id="opened" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/512/img/p.jpg"></video></div></article>');
+    await flush(h.window, 16);
+    assert.equal(state('opened'), 'safe');
+    assert.equal(asked.length, 2);
+  } finally { h.dom.window.close(); }
+});
+
+test('a check that stopped at three frames is not reused for a thumbnail that looks worse', async () => {
+  // The same video under two thumbnails: side by side, and one after the other.
+  const worse = /worse/;
+  for (const together of [true, false]) {
+    const asked = [];
+    const h = await startCoordinator('<main id="grid"></main>', {
+      url: 'https://x.com/someone/media',
+      classify: message => ({ verdict: 'safe', reason: 'visual', adultScore: worse.test(message.url) ? 0.3 : 0.02 }),
+      classifyVideo: async message => {
+        asked.push(message.thumbnail);
+        // The three extra frames are the ones that show it.
+        return message.thumbnail === 0.3 ? { ...fileVerdict('protect', 0.9), samplesChecked: 6 } : fileVerdict('safe', 0.01);
+      },
+    });
+    try {
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+        videoSourcesByTweetId: { 531: 'https://video.twimg.com/amplify_video/531/vid/low.mp4', 532: 'https://video.twimg.com/amplify_video/531/vid/low.mp4' } } });
+      const grid = h.window.document.getElementById('grid');
+      const second = fileTile(532, 'second').replace('/img/p.jpg', '/img/worse.jpg');
+      grid.innerHTML = fileTile(531, 'first') + (together ? second : '');
+      await flush(h.window, 16);
+      if (!together) grid.insertAdjacentHTML('beforeend', second);
+      await flush(h.window, 16);
+      const state = id => h.window.document.getElementById(id).dataset.tabcloserMediaState;
+      assert.deepEqual([state('first'), state('second')], ['safe', 'protected']);
+      assert.deepEqual(asked, [0.02, 0.3]);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a check that ran out of time goes to the back of the line once; the video stays covered until then', async () => {
+  const asked = [];
+  const answers = { 521: [null, fileVerdict('protect', 0.9)], 522: [fileVerdict('safe', 0.01)], 523: [null, null] };
+  const releases = [];
+  const h = await startCoordinator('<main id="grid"></main>', {
+    url: 'https://x.com/someone/media',
+    classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.02 }),
+    classifyVideo: message => new Promise(resolve => {
+      const id = message.url.match(/\/(\d+)\//)[1];
+      asked.push(id);
+      releases.push(() => resolve(answers[id].shift() || { verdict: 'safe', reason: 'probe-unavailable', probeError: 'The operation timed out.', samplesChecked: 0 }));
+    }),
+  });
+  try {
+    const ids = [521, 522, 523];
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+      videoSourcesByTweetId: Object.fromEntries(ids.map(id => [id, 'https://video.twimg.com/amplify_video/' + id + '/vid/low.mp4'])) } });
+    h.window.document.getElementById('grid').innerHTML = ids.map(id => fileTile(id, 'tile-' + id)).join('');
+    await flush(h.window, 16);
+    const state = id => h.window.document.getElementById('tile-' + id).dataset.tabcloserMediaState;
+    for (const release of releases.splice(0)) release();
+    await flush(h.window, 16);
+    assert.deepEqual(ids.map(state), ['pending', 'safe', 'pending'], 'nothing unchecked is shown while a try is left');
+    assert.deepEqual(asked.map(Number).sort(), [521, 521, 522, 523, 523]);
+    for (const release of releases.splice(0)) release();
+    await flush(h.window, 16);
+    assert.deepEqual(ids.map(state), ['protected', 'safe', 'safe'], 'after two tries the thumbnail decides, so nothing stays hidden for good');
   } finally { h.dom.window.close(); }
 });
 

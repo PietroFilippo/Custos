@@ -17,7 +17,7 @@ const staticFiles = [
   'THIRD_PARTY_NOTICES.md', 'LICENSE',
   'popup.css', 'popup.html', 'popup.js',
   'x-media-utils.js', 'x-metadata.js', 'x-protection-v2.js', 'x-protection-v3.css', 'x-verdict.js',
-  'x-user-controls.js', 'x-interactions.js', 'x-profile-protection.js',
+  'x-user-controls.js', 'x-interactions.js', 'x-profile-protection.js', 'x-video-frames.js',
 ];
 const textFilePattern = /(?:^|[\\/])(?:LICENSE|[^\\/]+\.(?:js|mjs|cjs|css|html|json|md|txt|svg))$/i;
 

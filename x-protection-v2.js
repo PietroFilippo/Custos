@@ -1,7 +1,7 @@
 // X media coordinator. Modes: 'off'; 'labeled' hides only media X itself
 // marks mature; 'full' additionally classifies images, video thumbnails, and
-// three to six frames from a detached low-bandwidth video probe. The visible X
-// player is never used, decoded, or seeked by Custos.
+// three to six frames of a video, read from its file. The visible X player is
+// never used, decoded, or seeked by Custos.
 const xProtectionCoordinatorVersion = 'media-controls-v2';
 let mode = 'off';
 let settings = { replaceText: false, blockLike: false, sacredArt: false, groupMedia: false, sensitivity: 'balanced' };
@@ -1245,11 +1245,6 @@ function detachedVideoSampleTimes(duration, fractions) {
   return [...new Set(times)];
 }
 
-const baseSampleFractions = [0.15, 0.5, 0.85];
-// Extra frames are sampled only when the thumbnail or a frame looked
-// suspicious, so unremarkable videos keep the three-frame cost.
-const extraSampleFractions = [0.3, 0.65, 0.95];
-
 function disposeDetachedVideoProbe(probe) {
   if (!probe) return;
   activeDetachedVideoProbes.delete(probe);
@@ -1277,7 +1272,8 @@ async function seekDetachedVideoProbe(probe, time) {
   if (probe.readyState < 2) await waitForEvent(probe, 'loadeddata', 'error', 3000);
 }
 
-// Looks at frames of a hidden copy of the video until the verdict is clear.
+// The fallback for a video the background cannot read frames from: looks at
+// frames of a hidden copy of it until the verdict is clear.
 // TabCloserXVerdict.decideVideo weighs the frames and the thumbnail together.
 async function sampleDetachedVideoSource(source, control, thumbnail) {
   const probe = document.createElement('video');
@@ -1293,7 +1289,7 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
   document.documentElement.appendChild(probe);
   try {
     if (probe.readyState < 1) await waitForEvent(probe, 'loadedmetadata', 'error', 4000);
-    const baseTimes = detachedVideoSampleTimes(probe.duration, baseSampleFractions);
+    const baseTimes = detachedVideoSampleTimes(probe.duration, TabCloserXVerdict.VIDEO_LOOKS.base);
     if (!baseTimes.length) throw new Error('detached video duration unavailable');
     const mediaKey = TabCloserXMetadata.normalizeMediaUrl(source) || source;
     const frames = [];
@@ -1341,9 +1337,9 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
 
     await checkFrames(baseTimes);
     let decision = decide();
-    if (decision.verdict === 'safe' && decision.suspicious) {
+    if (!decision.settled) {
       control.extendDeadline?.(6000);
-      await checkFrames(detachedVideoSampleTimes(probe.duration, extraSampleFractions).filter(time => !baseTimes.includes(time)));
+      await checkFrames(detachedVideoSampleTimes(probe.duration, TabCloserXVerdict.VIDEO_LOOKS.extra).filter(time => !baseTimes.includes(time)));
       decision = decide();
     }
     const unchecked = incomplete && decision.verdict === 'safe';
@@ -1361,31 +1357,29 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
   }
 }
 
-// Each probe streams parts of a video file, so only a few run at a time. The
-// rest wait here, nearest to the viewport first.
-const maxConcurrentVideoProbes = 2;
-const waitingVideoProbes = [];
-let activeVideoProbes = 0;
-
-function startWaitingVideoProbes() {
-  while (activeVideoProbes < maxConcurrentVideoProbes && waitingVideoProbes.length) {
-    const { work, resolve, reject } = waitingVideoProbes.shift();
-    activeVideoProbes += 1;
-    Promise.resolve().then(work).then(resolve, reject).finally(() => {
-      activeVideoProbes -= 1;
-      startWaitingVideoProbes();
-    });
+// A line for slow work: `limit` at a time, the rest wait. `first` goes ahead
+// of the others.
+function createLine(limit) {
+  const waiting = [];
+  let active = 0;
+  function next() {
+    while (active < limit && waiting.length) {
+      const { work, resolve, reject } = waiting.shift();
+      active += 1;
+      Promise.resolve().then(work).then(resolve, reject).finally(() => {
+        active -= 1;
+        next();
+      });
+    }
   }
-}
-
-function withVideoProbeSlot(root, work) {
-  return new Promise((resolve, reject) => {
-    const entry = { work, resolve, reject };
-    if (isNearViewport(root.getBoundingClientRect())) waitingVideoProbes.unshift(entry);
-    else waitingVideoProbes.push(entry);
-    startWaitingVideoProbes();
+  return (work, first = false) => new Promise((resolve, reject) => {
+    waiting[first ? 'unshift' : 'push']({ work, resolve, reject });
+    next();
   });
 }
+const inVideoLine = createLine(4);
+// A hidden copy of a video streams megabytes, and decodes in this page.
+const inProbeLine = createLine(2);
 
 // `thumbnail` is the video's own thumbnail score, when it has been checked.
 function classifyDirectVideoSource(source, thumbnail) {
@@ -1396,11 +1390,40 @@ function classifyDirectVideoSource(source, thumbnail) {
     directVideoVerdictCache.delete(cacheKey);
     directVideoVerdictCache.set(cacheKey, cached);
     if (cached.verdict !== 'safe') return Promise.resolve(cached);
-    return Promise.resolve({ ...cached, ...TabCloserXVerdict.decideVideo({ thumbnail, frames: cached.frames }, settings.sensitivity) });
+    const decision = TabCloserXVerdict.decideVideo({ thumbnail, frames: cached.frames }, settings.sensitivity);
+    // Three frames may have settled it next to a cleaner thumbnail than this one.
+    if (decision.settled || cached.samplesChecked > TabCloserXVerdict.VIDEO_LOOKS.base.length) return Promise.resolve({ ...cached, ...decision });
   }
   const existing = directVideoProbeInFlight.get(cacheKey);
-  if (existing) return existing;
+  // The same frames, judged next to this thumbnail.
+  if (existing) return existing.then(result => (result.reason === 'visual' ? classifyDirectVideoSource(source, thumbnail) : result));
+  const job = checkVideoFrames(source, thumbnail)
+    .catch(error => ({ verdict: 'safe', reason: 'probe-unavailable', probeError: String(error?.message || error).slice(0, 200), samplesChecked: 0 }))
+    .then(result => {
+      // A check that could not finish is tried again by the next surface.
+      if (result.reason !== 'visual') return result;
+      directVideoVerdictCache.delete(cacheKey);
+      directVideoVerdictCache.set(cacheKey, result);
+      trimOldestMapEntries(directVideoVerdictCache);
+      return result;
+    })
+    .finally(() => {
+      if (directVideoProbeInFlight.get(cacheKey) === job) directVideoProbeInFlight.delete(cacheKey);
+    });
+  directVideoProbeInFlight.set(cacheKey, job);
+  return job;
+}
 
+// The background reads the few frames it needs straight out of the video's
+// file. Where it cannot (a browser without a frame decoder, an unusual file),
+// a hidden copy of the video is sampled in this page.
+async function checkVideoFrames(source, thumbnail) {
+  const result = await browser.runtime.sendMessage({ type: 'classifyXVideo', url: source, thumbnail });
+  if (!result) throw new Error('no answer');
+  return result.reason === 'unsupported' ? inProbeLine(() => probeVideoInPage(source, thumbnail)) : result;
+}
+
+function probeVideoInPage(source, thumbnail) {
   const control = { probe: null };
   let timeout = null;
   const timedOut = new Promise((_, reject) => {
@@ -1420,23 +1443,10 @@ function classifyDirectVideoSource(source, thumbnail) {
       arm(extraMs);
     };
   });
-  const job = Promise.race([sampleDetachedVideoSource(source, control, thumbnail), timedOut])
-    .then(result => {
-      // A check that could not finish is tried again by the next surface.
-      if (result.reason !== 'visual') return result;
-      directVideoVerdictCache.delete(cacheKey);
-      directVideoVerdictCache.set(cacheKey, result);
-      trimOldestMapEntries(directVideoVerdictCache);
-      return result;
-    })
-    .catch(error => ({ verdict: 'safe', reason: 'probe-unavailable', probeError: String(error?.message || error).slice(0, 200), samplesChecked: 0 }))
-    .finally(() => {
-      if (timeout != null) clearTimeout(timeout);
-      if (directVideoProbeInFlight.get(cacheKey) === job) directVideoProbeInFlight.delete(cacheKey);
-      disposeDetachedVideoProbe(control.probe);
-    });
-  directVideoProbeInFlight.set(cacheKey, job);
-  return job;
+  return Promise.race([sampleDetachedVideoSource(source, control, thumbnail), timedOut]).finally(() => {
+    if (timeout != null) clearTimeout(timeout);
+    disposeDetachedVideoProbe(control.probe);
+  });
 }
 
 async function classifyVideoPoster(video, keyPrefix, isActive) {
@@ -1720,10 +1730,14 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     ensureClassificationActive(isActive);
     if (directVideoSource) {
       leaveLane();
-      const result = await withVideoProbeSlot(root, () => {
+      const checkFrames = () => {
         ensureClassificationActive(isActive);
         return classifyDirectVideoSource(directVideoSource, thumbnail);
-      });
+      };
+      let result = await inVideoLine(checkFrames, isNearViewport(root.getBoundingClientRect()));
+      // A slow connection is busiest while the page loads its own pictures:
+      // one more try, after the other videos. This one stays covered meanwhile.
+      if (/timed out|timeout/i.test(result.probeError || '')) result = await inVideoLine(checkFrames);
       ensureClassificationActive(isActive);
       recordDecision({ ...result, thumbnailScore: thumbnail }, 'video frames');
       xMetadataDebug('direct-video-verdict', {
@@ -1814,8 +1828,8 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
 }
 
 // Every picture on the page, video thumbnails included, goes through one lane
-// of quick checks (30-80 ms each). The frame checks of videos take seconds and
-// wait in a line of their own (withVideoProbeSlot), so they never hold it up.
+// of quick checks. The frame checks of videos take longer, as parts of a file
+// have to arrive first, and wait in a line of their own (inVideoLine).
 const classificationQueue = [];
 const maxConcurrentClassifications = 6;
 let activeClassifications = 0;

@@ -1256,6 +1256,112 @@ async function classifyXMedia(msg, sender) {
   }
 }
 
+// === X videos ===
+// The scores of a video's frames, by its address: a post seen again (its own
+// page after its tile, another tab) is not fetched twice.
+const xVideoLooks = new TabCloserXMediaUtils.LruCache(500);
+const xVideoLooksInFlight = new Map();
+
+// A part of a video file. A request that stalls is tried once more.
+async function fetchXVideoPart(url, from, to, deadline) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        headers: { Range: 'bytes=' + from + '-' + (to - 1) },
+        credentials: 'omit',
+        signal: AbortSignal.any([deadline, AbortSignal.timeout(8000)]),
+      });
+      // Refused, or sent whole: X's own player may still get the file, so the
+      // page has to try.
+      if (response.status !== 206 || !isApprovedXMediaUrl(response.url)) {
+        response.body?.cancel().catch(() => {});
+        throw new TabCloserXVideoFrames.UnsupportedVideo('part of the video refused: ' + response.status);
+      }
+      return new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt > 1 || deadline.aborted || error instanceof TabCloserXVideoFrames.UnsupportedVideo) throw error;
+    }
+  }
+}
+
+async function lookIntoXVideo(url, thumbnail, sensitivity, deadline) {
+  const video = await TabCloserXVideoFrames.openVideo((from, to) => fetchXVideoPart(url, from, to, deadline));
+  const score = async pixels => {
+    const result = await classifyPixels(pixels, sensitivity);
+    if (result?.reason !== 'visual') throw new Error('frame could not be classified');
+    return result.adultScore;
+  };
+  const lookAt = async fractions => {
+    const shown = await video.frames(fractions.map(fraction => fraction * video.duration));
+    let pictures;
+    try {
+      pictures = shown.map(({ time, frame }) => ({ time, whole: videoFramePixels(frame, false), center: videoFramePixels(frame, true) }));
+    } finally {
+      for (const { frame } of shown) frame.close();
+    }
+    return Promise.all(pictures.map(async ({ time, whole, center }) => {
+      const look = { t: time, full: await score(whole), crop: null };
+      if (center && TabCloserXVerdict.needsCenterLook(look.full, sensitivity)) look.crop = await score(center);
+      return look;
+    }));
+  };
+  const { base, extra } = TabCloserXVerdict.VIDEO_LOOKS;
+  const frames = await lookAt(base);
+  if (TabCloserXVerdict.decideVideo({ thumbnail, frames }, sensitivity).settled) return { frames, samplesChecked: base.length };
+  return { frames: frames.concat(await lookAt(extra)), samplesChecked: base.length + extra.length };
+}
+
+// On a very slow connection a video stays covered a little longer rather than
+// being shown unchecked. Whatever hangs, the page gets an answer in the end.
+async function lookIntoXVideoInTime(url, thumbnail, sensitivity) {
+  const deadline = new AbortController();
+  let timer;
+  const overdue = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('timed out'));
+      deadline.abort();
+    }, 20000);
+  });
+  try {
+    return await Promise.race([lookIntoXVideo(url, thumbnail, sensitivity, deadline.signal), overdue]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Judges a video by a few frames read straight out of its file. 'unsupported'
+// sends the page back to its own way of sampling the video; a check that ran
+// out of time is 'probe-unavailable'.
+async function classifyXVideo(msg, sender) {
+  const failed = (reason, error) => ({ verdict: 'safe', reason, probeError: String(error?.message || error).slice(0, 200), samplesChecked: 0 });
+  if (!state.xProtection.model.enabled || !isXPageUrl(sender?.tab?.url || sender?.url || '')) return failed('probe-unavailable', 'not allowed');
+  let url;
+  try { url = new URL(msg.url); } catch {}
+  if (url?.protocol !== 'https:' || url.hostname !== 'video.twimg.com') return failed('unsupported', 'not a video of X');
+  const sensitivity = state.xProtection.model.sensitivity;
+  const thumbnail = Number.isFinite(msg.thumbnail) ? msg.thumbnail : undefined;
+  const key = [TabCloserXVerdict.MODEL_VERSION, sensitivity, TabCloserXMetadata.normalizeMediaUrl(url.href)].join('|');
+  const decide = looks => TabCloserXVerdict.decideVideo({ thumbnail, frames: looks.frames }, sensitivity);
+  // Looks taken next to a cleaner thumbnail may have stopped at three frames.
+  const enough = looks => !!looks && (looks.samplesChecked > TabCloserXVerdict.VIDEO_LOOKS.base.length || decide(looks).settled);
+  const look = () => {
+    const job = lookIntoXVideoInTime(url.href, thumbnail, sensitivity)
+      .then(found => { xVideoLooks.set(key, found); return found; })
+      .finally(() => { if (xVideoLooksInFlight.get(key) === job) xVideoLooksInFlight.delete(key); });
+    xVideoLooksInFlight.set(key, job);
+    return job;
+  };
+  try {
+    let looks = xVideoLooks.get(key);
+    if (!enough(looks)) looks = await (xVideoLooksInFlight.get(key) || look());
+    if (!enough(looks)) looks = await look();
+    return { ...decide(looks), reason: 'visual', probeError: null, ...looks };
+  } catch (error) {
+    if (error instanceof TabCloserXVideoFrames.UnsupportedVideo) return failed('unsupported', error);
+    return failed('probe-unavailable', /^(?:Abort|Timeout)Error$/.test(error?.name) ? 'timed out' : error);
+  }
+}
+
 // === Manual choices and reveal allowance (all writes use stateQueue) ===
 function xControlsLocked() {
   return isLockActive(state.xProtection.labeled.lockUntil) || isLockActive(state.xProtection.model.lockUntil);
@@ -1299,7 +1405,7 @@ async function scheduleSafeMarkAlarm() {
 // For a mark on a video or GIF the background samples the video file
 // itself: six frames across the whole video, plus a center crop of each wide
 // or tall frame. Pixels never come from the page.
-const MARK_VIDEO_FRACTIONS = [0.15, 0.3, 0.5, 0.65, 0.85, 0.95];
+const MARK_VIDEO_FRACTIONS = [...TabCloserXVerdict.VIDEO_LOOKS.base, ...TabCloserXVerdict.VIDEO_LOOKS.extra].sort((a, b) => a - b);
 
 function waitForMediaEvent(target, name, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -1317,9 +1423,10 @@ function waitForMediaEvent(target, name, timeoutMs) {
   });
 }
 
+// `video` is a <video> or a VideoFrame.
 function videoFramePixels(video, crop) {
-  const width = video.videoWidth || 0;
-  const height = video.videoHeight || 0;
+  const width = video.videoWidth || video.displayWidth || 0;
+  const height = video.videoHeight || video.displayHeight || 0;
   const side = Math.min(width, height);
   if (crop && (!side || Math.max(width, height) / side < 1.3)) return null;
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
@@ -1766,6 +1873,8 @@ async function handleMessage(msg, sender) {
     }
     case 'classifyXMedia':
       return classifyXMedia(msg, sender);
+    case 'classifyXVideo':
+      return classifyXVideo(msg, sender);
     case 'getXProtectionDiagnostics':
       return {
         ...xClassifierDiagnostics,
@@ -1820,7 +1929,7 @@ async function handleMessage(msg, sender) {
 
 browser.runtime.onMessage.addListener(async (msg, sender) => {
   if (!msg?.type) return;
-  if (msg.type === 'classifyXMedia' || msg.type === 'getXProtectionDiagnostics') {
+  if (msg.type === 'classifyXMedia' || msg.type === 'classifyXVideo' || msg.type === 'getXProtectionDiagnostics') {
     if (bootPromise) await bootPromise;
     return handleMessage(msg, sender);
   }
