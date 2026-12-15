@@ -3,9 +3,9 @@
 (() => {
   let snapshot = { posts: [], media: [], revealDailySec: 0, locked: false };
   let posts = new Set(), texts = new Set(), media = new Set();
-  // "Not sensitive" marks: active ones release their image; pending ones show
-  // when they take effect.
-  let safeActive = new Set(), safePending = new Map();
+  // "Not sensitive" marks by media key: active ones release their image;
+  // pending ones show when they take effect.
+  let safeActive = new Map(), safePending = new Map();
   let contextTarget = null, panel = null, panelRoot = null, allowanceText = null, holdButton = null, meter = null;
   let holding = false, requestGeneration = 0, lease = null, revealTimer = null, refreshTimer = null;
   let allowanceTimer = null;
@@ -30,8 +30,14 @@
   function manuallyHidden(root) {
     return textHidden(root) || posts.has(statusIdFor(root)) || media.has(stableMediaVerificationKey(root));
   }
+  // The mark of this media, if it has one that covers it: a mark made when its
+  // thumbnail passed for a photo does not cover the video.
+  function markFor(root, marks) {
+    const mark = marks.get(stableMediaVerificationKey(root));
+    return mark && (mark.video || !TabCloserXCoordinator.isVideoRoot(root)) ? mark : null;
+  }
   function markedNotSensitive(root) {
-    return safeActive.has(stableMediaVerificationKey(root));
+    return safeActive.size > 0 && !!markFor(root, safeActive);
   }
   function button(label, action) {
     const element = document.createElement('button');
@@ -222,7 +228,7 @@
     const status = paragraph('', 'tabcloser-control-note');
     status.setAttribute('role', 'status');
     const section = panelSection(heading, status);
-    const pendingAt = safePending.get(key);
+    const pendingAt = markFor(root, safePending)?.activeAt;
     if (pendingAt) {
       status.textContent = 'Marked not sensitive. It will show from ' + formatLockDate(pendingAt) + '.';
       const cancel = button('Cancel mark', async () => {
@@ -444,16 +450,16 @@
     posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set((next.media || []).map(canonicalKey));
     const previousActive = safeActive;
     const marks = Array.isArray(next.safeMarks) ? next.safeMarks : [];
-    safeActive = new Set(marks.filter(mark => mark.active).map(mark => canonicalKey(mark.key)));
-    safePending = new Map(marks.filter(mark => !mark.active).map(mark => [canonicalKey(mark.key), mark.activeAt]));
+    safeActive = new Map(marks.filter(mark => mark.active).map(mark => [canonicalKey(mark.key), mark]));
+    safePending = new Map(marks.filter(mark => !mark.active).map(mark => [canonicalKey(mark.key), mark]));
     refresh();
     refreshMarked(previousActive);
   }
   // Re-check media whose mark just took effect or was removed. The cover
   // stays up, as a pending check, until the new verdict arrives.
   function refreshMarked(previousActive) {
-    const changed = new Set([...safeActive].filter(key => !previousActive.has(key)));
-    for (const key of previousActive) if (!safeActive.has(key)) changed.add(key);
+    const changed = new Set([...safeActive.keys()].filter(key => !previousActive.has(key)));
+    for (const key of previousActive.keys()) if (!safeActive.has(key)) changed.add(key);
     if (!changed.size) return;
     document.querySelectorAll('[data-tabcloser-media-state]').forEach(root => {
       if (!changed.has(stableMediaVerificationKey(root)) || manuallyHidden(root)) return;

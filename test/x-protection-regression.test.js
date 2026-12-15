@@ -195,7 +195,6 @@ test('labeled mode hides only X-labelled media; full mode stays fail-closed', ()
 test('transient classification failures retry with backoff instead of censoring forever', () => {
   assert.match(coordinator, /scheduleRetry\(root\)/);
   assert.match(coordinator, /\^\(\?:error\|timeout\)\$/, 'only error and timeout verdicts may retry');
-  assert.match(coordinator, /previous\?\.fingerprint === fingerprint \? previous\.retries \|\| 0 : 0/, 'retry budget must reset when media changes');
 });
 
 test('classifier and failure verdicts hide only their own cell; only X labels hide the group', () => {

@@ -27,7 +27,8 @@ const blockedPlaybackStateByMedia = new WeakMap();
 const rootRecords = new WeakMap();
 const rootDecisions = new WeakMap();
 const videoDecisionsByTweetId = new Map();
-const verifiedSafeMediaKeys = new Set();
+// Media found safe in this page, with the score of its picture.
+const verifiedSafeMedia = new Map();
 const warningPattern = /(?:sensitive content|content warning|warning\s*:\s*(?:nudity|adult content)|may contain sensitive|potentially sensitive)/i;
 const maxDirectVideoEntries = 500;
 const maxSensitiveLabels = 5000;
@@ -383,9 +384,8 @@ function releaseRoot(root) {
 
 function decorativeImage(image) {
   if (extensionOwnedElement(image)) return true;
-  const value = image.currentSrc || image.src || '';
   try {
-    const url = new URL(value);
+    const url = new URL(TabCloserXMediaUtils.addressOf(image));
     return url.hostname === 'abs.twimg.com' ||
       url.pathname.startsWith('/emoji/') ||
       url.pathname.startsWith('/profile_images/') ||
@@ -442,30 +442,61 @@ function stableMediaVerificationKey(root) {
 function rememberVerifiedSafeMedia(root, fullVideoVerified = false) {
   const key = stableMediaVerificationKey(root);
   if (!key) return;
-  const entries = fullVideoVerified ? ['video|' + key, 'thumb|' + key] : ['thumb|' + key];
-  for (const entry of entries) {
-    verifiedSafeMediaKeys.delete(entry);
-    verifiedSafeMediaKeys.add(entry);
+  const pictureScore = rootRecords.get(root)?.pictureScore;
+  for (const entry of fullVideoVerified ? ['video|' + key, 'thumb|' + key] : ['thumb|' + key]) {
+    verifiedSafeMedia.delete(entry);
+    verifiedSafeMedia.set(entry, pictureScore);
   }
-  while (verifiedSafeMediaKeys.size > 1000) {
-    verifiedSafeMediaKeys.delete(verifiedSafeMediaKeys.values().next().value);
-  }
+  trimOldestMapEntries(verifiedSafeMedia, 1000);
 }
 
-function hasVerifiedSafeMedia(root) {
+// What is remembered of this root's media, when that is enough to show it.
+function recallVerifiedSafeMedia(root) {
   const key = stableMediaVerificationKey(root);
-  if (!key) return false;
-  const needsFullVideo = mediaElementsWithin(root, 'video').length > 0 ||
-    (isMediaGridPage() && isVideoRoot(root) && !!(directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root))));
-  const videoEntry = 'video|' + key;
-  const thumbEntry = 'thumb|' + key;
-  const matched = verifiedSafeMediaKeys.has(videoEntry)
-    ? videoEntry
-    : (!needsFullVideo && verifiedSafeMediaKeys.has(thumbEntry) ? thumbEntry : null);
-  if (!matched) return false;
-  verifiedSafeMediaKeys.delete(matched);
-  verifiedSafeMediaKeys.add(matched);
-  return true;
+  if (!key || mediaElementsWithin(root, 'img[src], video').some(showsFormerPicture)) return null;
+  const framesTried = verifiedSafeMedia.has('video|' + key);
+  const entry = (framesTried ? 'video|' : 'thumb|') + key;
+  if (!verifiedSafeMedia.has(entry)) return null;
+  const pictureScore = verifiedSafeMedia.get(entry);
+  if (!framesTried && (mediaElementsWithin(root, 'video').length > 0 ||
+      (knownVideoSource(root) && framesWanted(root, pictureScore)))) return null;
+  verifiedSafeMedia.delete(entry);
+  verifiedSafeMedia.set(entry, pictureScore);
+  return { framesTried, pictureScore };
+}
+
+// A new address does not take the former picture off the screen: an <img>, and
+// the poster of a <video>, go on showing it until the new file has arrived.
+// `currentSrc` names the picture an <img> shows. Nothing does so for a poster,
+// so the observer below notes each <video> whose poster is replaced.
+const postersReplaced = new WeakSet();
+
+function showsFormerPicture(element) {
+  if (element.tagName === 'VIDEO') return postersReplaced.has(element);
+  const normalize = TabCloserXMetadata.normalizeMediaUrl;
+  if (!element.currentSrc || element.currentSrc === element.src) return false;
+  const sizes = (element.srcset || '').split(/,\s+/).map(size => size.trim().split(/\s/)[0]);
+  return ![element.src, ...sizes].some(address => normalize(address) === normalize(element.currentSrc));
+}
+
+async function formerPicturesGone(root, isActive) {
+  for (const element of mediaElementsWithin(root, 'img[src], video')) {
+    // An <img> that is complete has nothing more to arrive.
+    while (showsFormerPicture(element) && !element.complete) {
+      if (element.tagName === 'VIDEO') {
+        // A copy of the poster arrives along with it.
+        const { poster } = element;
+        const copy = new Image();
+        copy.src = poster;
+        await copy.decode().catch(() => {});
+        await new Promise(resolve => { setTimeout(resolve, 50); });
+        if (element.poster === poster) postersReplaced.delete(element);
+      } else {
+        await waitForEvent(element, 'load', 'error', 10000).catch(() => {});
+      }
+      ensureClassificationActive(isActive);
+    }
+  }
 }
 
 function mediaUrlIsSensitive(root) {
@@ -1091,6 +1122,7 @@ function approvedXMediaUrl(value) {
 let sharedFrameCanvas = null;
 let sharedFrameContext = null;
 
+// Empty every time: a see-through picture must not be laid over the one before.
 function getSharedFrameContext(size) {
   if (!sharedFrameCanvas || sharedFrameCanvas.width !== size || sharedFrameCanvas.height !== size) {
     sharedFrameCanvas = document.createElement('canvas');
@@ -1098,6 +1130,7 @@ function getSharedFrameContext(size) {
     sharedFrameCanvas.height = size;
     sharedFrameContext = sharedFrameCanvas.getContext('2d', { willReadFrequently: true });
   }
+  sharedFrameContext?.clearRect(0, 0, size, size);
   return sharedFrameContext;
 }
 
@@ -1134,7 +1167,7 @@ async function classifyUrl(value, mediaKey) {
 }
 
 async function classifyImage(image, keyPrefix) {
-  const value = image.currentSrc || image.src;
+  const value = TabCloserXMediaUtils.addressOf(image);
   const normalized = TabCloserXMetadata.normalizeMediaUrl(value);
   if (value && approvedXMediaUrl(value)) return classifyUrl(value, keyPrefix + '|image|' + normalized);
   if (!image.complete) await waitForEvent(image, 'load', 'error', 10000);
@@ -1200,7 +1233,7 @@ function waitForDirectVideoSource(tweetId, timeoutMs = 1500) {
 function posterKeyFor(root) {
   const poster = mediaElementsWithin(root, 'video').map(video => video.poster).find(Boolean);
   if (poster) return TabCloserXMetadata.normalizeMediaUrl(poster);
-  return mediaElementsWithin(root, 'img[src]').map(image => TabCloserXMetadata.normalizeMediaUrl(image.currentSrc || image.src))
+  return mediaElementsWithin(root, 'img[src]').map(image => TabCloserXMetadata.normalizeMediaUrl(TabCloserXMediaUtils.addressOf(image)))
     .find(isVideoStill) || null;
 }
 
@@ -1222,13 +1255,38 @@ function isVideoRoot(root) {
     /\/video\/\d+/.test(mediaLinkFor(root)?.getAttribute('href') || '');
 }
 
+function knownVideoSource(root) {
+  return directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root)) || null;
+}
+
+// Whether the frames of a video are to be looked at too, not just its
+// thumbnail: it can play here, it is a tile of a Media tab, or its thumbnail
+// looks suspicious.
+function framesWanted(root, pictureScore) {
+  return isVideoRoot(root) &&
+    (mediaElementsWithin(root, 'video').length > 0 || isMediaGridPage() || pictureScore >= TabCloserXVerdict.SUSPICIOUS_SCORE);
+}
+
+// X's data can name a video, or say that a picture stands for one, at any
+// moment: before its check, during it, while it waits for the rest of its post,
+// or once it is shown. Its frames are owed until they have been tried.
+function framesOwed(root) {
+  const record = rootRecords.get(root);
+  return !!record && !record.framesTried && !!knownVideoSource(root) && framesWanted(root, record.pictureScore) &&
+    !globalThis.TabCloserXInteractions?.markedNotSensitive?.(root);
+}
+
+function recheckRoot(root) {
+  const record = rootRecords.get(root);
+  if (record) record.status = 'stale';
+  discoverRoot(root);
+}
+
 async function directVideoSourceForRoot(root, waitForDetail) {
-  const byPoster = directVideoSourcesByPoster.get(posterKeyFor(root));
-  if (byPoster) return byPoster;
+  const known = knownVideoSource(root);
+  if (known) return known;
   const tweetId = statusIdFor(root);
   if (!tweetId) return null;
-  const existing = directVideoSourcesByTweetId.get(tweetId);
-  if (existing) return existing;
   const pageTweetId = statusIdFromHref(location.pathname);
   if (!waitForDetail || pageTweetId !== tweetId) return null;
   const waited = await waitForDirectVideoSource(tweetId);
@@ -1293,6 +1351,8 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
     if (!baseTimes.length) throw new Error('detached video duration unavailable');
     const mediaKey = TabCloserXMetadata.normalizeMediaUrl(source) || source;
     const frames = [];
+    const pictures = [];
+    let samplesChecked = 0;
     let incomplete = false;
     const decide = () => TabCloserXVerdict.decideVideo({ thumbnail, frames }, settings.sensitivity);
 
@@ -1324,12 +1384,18 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
         const nextSeek = index + 1 < times.length
           ? seekDetachedVideoProbe(probe, times[index + 1]).then(() => null, error => error)
           : null;
-        const frame = { t: times[index], full: await scoreOf(whole, frameKey), crop: null };
-        if (center && TabCloserXVerdict.needsCenterLook(frame.full, settings.sensitivity)) {
-          frame.crop = await scoreOf(center, frameKey + '|crop');
+        samplesChecked += 1;
+        // A clip of a few frames shows the same one at several of these times.
+        // It counts once: one look must not back itself up.
+        if (!pictures.some(picture => picture.every((value, at) => value === whole.data[at]))) {
+          pictures.push(whole.data);
+          const frame = { t: times[index], full: await scoreOf(whole, frameKey), crop: null };
+          if (center && TabCloserXVerdict.needsCenterLook(frame.full, settings.sensitivity)) {
+            frame.crop = await scoreOf(center, frameKey + '|crop');
+          }
+          frames.push(frame);
+          if (decide().verdict !== 'safe') return;
         }
-        frames.push(frame);
-        if (decide().verdict !== 'safe') return;
         const seekError = await nextSeek;
         if (seekError) throw seekError;
       }
@@ -1348,7 +1414,7 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
       reason: unchecked ? 'probe-unavailable' : 'visual',
       probeError: unchecked ? 'Incomplete frame classification' : null,
       frames,
-      samplesChecked: frames.length,
+      samplesChecked,
     };
   } catch (error) {
     throw new Error(probe.error?.message || error?.message || 'Video check failed');
@@ -1449,21 +1515,10 @@ function probeVideoInPage(source, thumbnail) {
   });
 }
 
-async function classifyVideoPoster(video, keyPrefix, isActive) {
-  ensureClassificationActive(isActive);
+async function classifyVideoPoster(video, keyPrefix) {
   const poster = video.poster;
-  if (!poster || !approvedXMediaUrl(poster)) return { verdict: 'safe', reason: 'visual' };
   const normalized = TabCloserXMetadata.normalizeMediaUrl(poster) || poster;
-  let result;
-  try {
-    result = await classifyUrl(poster, keyPrefix + '|poster|' + normalized);
-  } catch {
-    result = { reason: 'error' };
-  }
-  ensureClassificationActive(isActive);
-  // Only what the classifier saw counts as a verdict on the video.
-  if (result?.reason === 'visual') return result;
-  return { verdict: 'safe', reason: retryableReason.test(result?.reason) ? 'unchecked' : 'visual' };
+  return classifyUrl(poster, keyPrefix + '|poster|' + normalized);
 }
 
 // A failed classification (image mid-load, cold classifier, fetch hiccup) must
@@ -1482,9 +1537,7 @@ function scheduleRetry(root) {
   if (attempt >= retryDelaysMs.length) return;
   record.retries = attempt + 1;
   setTimeout(() => {
-    if (mode !== 'full' || !root.isConnected || rootRecords.get(root) !== record) return;
-    rootRecords.set(root, { ...record, status: 'stale' });
-    discoverRoot(root);
+    if (mode === 'full' && rootRecords.get(root) === record) recheckRoot(root);
   }, retryDelaysMs[attempt]);
 }
 
@@ -1557,9 +1610,7 @@ function dropGroupTrigger(root) {
   if (!triggers.size) groupTriggersByTweetId.delete(tweetId);
   document.querySelectorAll('[data-tabcloser-media-reason="group"]').forEach(other => {
     if (statusIdFor(other) !== tweetId || groupProtects(other)) return;
-    const record = rootRecords.get(other);
-    if (record) record.status = 'stale';
-    discoverRoot(other);
+    recheckRoot(other);
   });
 }
 
@@ -1571,10 +1622,16 @@ function releaseSafe(root, reason, remember, fullVideoVerified = false) {
     setRootState(root, 'protected', 'group');
     return;
   }
+  if (framesOwed(root)) {
+    recheckRoot(root);
+    return;
+  }
   const record = rootRecords.get(root);
   if (settings.groupMedia && record && siblingsUndecided(root)) {
     record.status = 'held';
     record.release = { reason, remember, fullVideoVerified };
+    // Remembered media gets here without a cover.
+    if (root.dataset.tabcloserMediaState !== 'pending') setRootState(root, 'pending', 'pending');
     heldRoots.add(root);
     heldTimer ??= setInterval(settleHeldRoots, 500);
     return;
@@ -1589,6 +1646,7 @@ function settleHeldRoots() {
     const record = rootRecords.get(root);
     if (record?.status !== 'held' || !root.isConnected || root.dataset.tabcloserMediaState !== 'pending') {
       heldRoots.delete(root);
+      if (record?.status === 'held') record.status = 'stale';
       continue;
     }
     if (groupProtects(root)) {
@@ -1599,6 +1657,10 @@ function settleHeldRoots() {
     }
     if (siblingsUndecided(root)) continue;
     heldRoots.delete(root);
+    if (framesOwed(root)) {
+      recheckRoot(root);
+      continue;
+    }
     record.status = 'safe';
     if (record.release?.remember) rememberVerifiedSafeMedia(root, record.release.fullVideoVerified === true);
     dropGroupTrigger(root);
@@ -1622,6 +1684,7 @@ function protectUnsafeResult(root, reason) {
 // `leaveLane` gives up the caller's place in the classification lane; the
 // slow frame check of a video waits in a line of its own.
 async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
+  const record = rootRecords.get(root);
   const isActive = () => mode === 'full' && root.isConnected && rootRecords.get(root)?.token === token &&
     !globalThis.TabCloserXInteractions?.manuallyHidden(root);
   try {
@@ -1638,21 +1701,17 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       protectGroup(root, 'visual');
       return;
     }
-    const images = [...root.querySelectorAll('img[src]')].filter(image => !decorativeImage(image));
-    const videos = [...root.querySelectorAll('video')];
-    if (root.matches('img[src]') && !decorativeImage(root)) images.unshift(root);
-    if (root.matches('video')) videos.unshift(root);
+    const images = mediaElementsWithin(root, 'img[src]').filter(image => !decorativeImage(image));
+    const videos = mediaElementsWithin(root, 'video');
     if (!images.length && !videos.length) throw new Error('no classifiable media');
 
     // GIFs are videos too: timeline quote cards show only their tweet_video_thumb
     // image, and a noisy thumbnail must be overrulable by the GIF's frames.
     const isVideo = isVideoRoot(root);
-    const markedSafe = !isVideo && marked;
-    let releasedByMark = false;
+    let releasedByMark = isVideo && marked;
     let thumbnailVerdict = null;
     let highest = null;
     let fullVideoVerified = false;
-    let posterUnchecked = false;
     let videoUnavailableReason = '';
     let decisionRecorded = false;
     const recordDecision = (result, source) => {
@@ -1662,66 +1721,62 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         threshold: TabCloserXVerdict.presetValues(settings.sensitivity).threshold,
       });
     };
-    const noteScore = result => {
-      if (Number.isFinite(result.adultScore) && !(highest?.adultScore >= result.adultScore)) highest = result;
-    };
-    const classifiedUrls = new Set();
-    const classifyPostersAndImages = async imageList => {
-      for (const image of imageList) {
-        ensureClassificationActive(isActive);
-        const rawUrl = image.currentSrc || image.src;
-        const normalized = rawUrl ? TabCloserXMetadata.normalizeMediaUrl(rawUrl) : null;
-        if (normalized && classifiedUrls.has(normalized)) continue;
-        if (normalized) classifiedUrls.add(normalized);
-        const result = await classifyImage(image, fingerprint);
-        ensureClassificationActive(isActive);
-        noteScore(result);
-        if (result.verdict !== 'safe') {
-          if (isVideo && result.reason === 'visual') {
-            thumbnailVerdict = result;
-            continue;
-          }
-          if (markedSafe && result.reason === 'visual') {
-            releasedByMark = true;
-            continue;
-          }
-          recordDecision(result, 'image');
-          protectUnsafeResult(root, result.reason || 'visual');
-          if ((result.reason || 'visual') === 'visual') spreadToSiblings(root);
-          return true;
-        }
-      }
-      return false;
-    };
-    const classifyVideoPosters = async () => {
-      for (const video of marked ? [] : videos) {
-        const posterKey = video.poster ? TabCloserXMetadata.normalizeMediaUrl(video.poster) : null;
-        if (posterKey && classifiedUrls.has(posterKey)) continue;
-        if (posterKey) classifiedUrls.add(posterKey);
-        const result = await classifyVideoPoster(video, fingerprint, isActive);
-        ensureClassificationActive(isActive);
-        noteScore(result);
-        if (result.reason === 'unchecked') posterUnchecked = true;
-        if (result.verdict !== 'safe') {
-          thumbnailVerdict = result;
-        }
-      }
-    };
 
     // The thumbnail of a video gets the first look: it takes one quick check,
     // and it is what the page shows. If that settles it, the video is hidden
     // without loading any of it. A thumbnail that is flagged but not sure
-    // stays covered until the frames support or clear it.
-    if (await classifyPostersAndImages(images)) return;
+    // stays covered until the frames support or clear it. A marked video is
+    // not looked at again: the background checked all of it for the mark.
+    const stills = [
+      ...images.map(image => ({ address: TabCloserXMediaUtils.addressOf(image), check: () => classifyImage(image, fingerprint) })),
+      ...videos.filter(video => approvedXMediaUrl(video.poster))
+        .map(video => ({ address: video.poster, check: () => classifyVideoPoster(video, fingerprint) })),
+    ];
+    const seen = new Set();
+    const uncheckedStills = [];
+    let uncheckedReason = null;
+    for (const { address, check } of releasedByMark ? [] : stills) {
+      const still = TabCloserXMetadata.normalizeMediaUrl(address) || address;
+      if (seen.has(still)) continue;
+      seen.add(still);
+      let result;
+      try {
+        result = await check();
+      } catch (error) {
+        if (!isVideo) throw error;
+        result = { reason: 'error' };
+      }
+      ensureClassificationActive(isActive);
+      // X's data has just told that this picture stands for a video.
+      if (isVideoRoot(root) !== isVideo) {
+        recheckRoot(root);
+        return;
+      }
+      if (isVideo && result?.reason !== 'visual') {
+        uncheckedStills.push(still);
+        uncheckedReason = retryableReason.test(result?.reason) ? result.reason : 'error';
+        continue;
+      }
+      if (Number.isFinite(result.adultScore) && !(highest?.adultScore >= result.adultScore)) highest = result;
+      if (result.verdict === 'safe') continue;
+      if (isVideo) {
+        thumbnailVerdict = result;
+      } else if (marked && result.reason === 'visual') {
+        releasedByMark = true;
+      } else {
+        recordDecision(result, 'image');
+        protectUnsafeResult(root, result.reason || 'visual');
+        if ((result.reason || 'visual') === 'visual') spreadToSiblings(root);
+        return;
+      }
+    }
     if (metadataProtects(root)) {
       protectGroup(root, 'metadata');
       return;
     }
-    // A marked video or GIF is not sampled again: the background already
-    // checked its frames when the mark was made.
-    await classifyVideoPosters();
+    record.pictureScore = highest?.adultScore;
     const thumbnail = isVideo ? highest?.adultScore : undefined;
-    if (thumbnailVerdict && !marked && TabCloserXVerdict.decideVideo({ thumbnail, frames: [] }, settings.sensitivity).verdict !== 'safe') {
+    if (thumbnailVerdict && TabCloserXVerdict.decideVideo({ thumbnail, frames: [] }, settings.sensitivity).verdict !== 'safe') {
       recordDecision(thumbnailVerdict, 'video thumbnail');
       rememberVisuallyProtectedVideo(root);
       protectUnsafeResult(root, 'visual');
@@ -1729,9 +1784,9 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       return;
     }
 
-    const wantsFrames = !marked && isVideo &&
-      (videos.length > 0 || isMediaGridPage() || thumbnail >= TabCloserXVerdict.SUSPICIOUS_SCORE);
-    const directVideoSource = wantsFrames ? await directVideoSourceForRoot(root, videos.length > 0 || !!thumbnailVerdict) : null;
+    const directVideoSource = !marked && framesWanted(root, thumbnail)
+      ? await directVideoSourceForRoot(root, videos.length > 0 || !!thumbnailVerdict)
+      : null;
     ensureClassificationActive(isActive);
     if (directVideoSource) {
       leaveLane();
@@ -1744,6 +1799,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       // one more try, after the other videos. This one stays covered meanwhile.
       if (/timed out|timeout/i.test(result.probeError || '')) result = await inVideoLine(checkFrames);
       ensureClassificationActive(isActive);
+      record.framesTried = true;
       recordDecision({ ...result, thumbnailScore: thumbnail }, 'video frames');
       xMetadataDebug('direct-video-verdict', {
         diagnosticVersion: 'video-looks-v3',
@@ -1781,15 +1837,15 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         videoUnavailableReason = result.probeError || 'Video check incomplete';
       }
     }
-    if (isVideo && marked) {
-      releasedByMark = true;
-      thumbnailVerdict = null;
-    }
     if (thumbnailVerdict) {
       recordDecision({ ...thumbnailVerdict, fallback: directVideoSource ? 'Video check unavailable: ' + videoUnavailableReason : 'No direct video source available' }, 'video thumbnail');
       protectUnsafeResult(root, 'visual');
       spreadToSiblings(root);
       return;
+    }
+    if (mediaElementsWithin(root, 'img[src], video').some(showsFormerPicture)) {
+      leaveLane();
+      await formerPicturesGone(root, isActive);
     }
     ensureClassificationActive(isActive);
     if (rootFingerprint(root) !== fingerprint) {
@@ -1821,12 +1877,14 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         knownSensitiveTweet: !!rootStatusId && sensitiveTweetIds.has(rootStatusId),
       });
     }
-    // Neither the poster nor the frames of this video could be checked: it gets
-    // the two further tries of any failed check, covered meanwhile. After those
-    // it is shown, so that a check that keeps failing hides nothing for good.
-    const unchecked = posterUnchecked && !fullVideoVerified;
-    if (unchecked && retriesLeft(root)) {
-      protectUnsafeResult(root, 'error');
+    // A thumbnail that could not be checked. The frames speak for one that X cut
+    // from the video, not for one its author chose. Without them it gets the two
+    // further tries of any failed check, covered meanwhile. After those a still
+    // stays covered, as any picture would, but a player is shown: a check that
+    // keeps failing must not hide a video for good.
+    const unchecked = uncheckedStills.some(still => !fullVideoVerified || !videoThumbnailPattern.test(still));
+    if (unchecked && (retriesLeft(root) || !videos.length)) {
+      protectUnsafeResult(root, uncheckedReason);
       return;
     }
     if (highest && !decisionRecorded) recordDecision(highest, isVideo ? 'video thumbnail' : 'image');
@@ -1834,9 +1892,9 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     // must bring the cover back. Nor is one that nothing was checked for.
     releaseSafe(root, releasedByMark ? 'marked' : 'visual', !releasedByMark && !unchecked, fullVideoVerified);
   } catch (error) {
-    if (isActive()) {
-      protectUnsafeResult(root, /timeout/i.test(error?.message || '') ? 'timeout' : 'error');
-    }
+    if (isActive()) protectUnsafeResult(root, /timeout/i.test(error?.message || '') ? 'timeout' : 'error');
+    // X took it out of the page meanwhile: checked again if it is put back.
+    else if (!root.isConnected) record.status = 'stale';
   }
 }
 
@@ -1861,7 +1919,11 @@ function drainClassificationQueue() {
   while (mode === 'full' && activeClassifications < maxConcurrentClassifications && classificationQueue.length) {
     const task = classificationQueue.shift();
     const record = rootRecords.get(task.root);
-    if (!task.root.isConnected || record?.token !== task.token || record.status !== 'pending') continue;
+    if (record?.token !== task.token || record.status !== 'pending') continue;
+    if (!task.root.isConnected) {
+      record.status = 'stale';
+      continue;
+    }
     record.status = 'classifying';
     activeClassifications += 1;
     let inLane = true;
@@ -1922,6 +1984,9 @@ function discoverRoot(root) {
   }
   const fingerprint = rootFingerprint(root);
   if (!fingerprint || fingerprint === 'none') return;
+  // What is known of the media this root held before is void, also for when
+  // that media comes back to it.
+  if (rootRecords.get(root)?.fingerprint !== fingerprint) rootRecords.delete(root);
   if (metadataProtects(root)) {
     protectGroup(root, 'metadata');
     return;
@@ -1940,27 +2005,28 @@ function discoverRoot(root) {
     setRootState(root, 'protected', 'group');
     return;
   }
-  if (hasVerifiedSafeMedia(root)) {
+  const recalled = recallVerifiedSafeMedia(root);
+  if (recalled) {
     const token = ++operationId;
-    rootRecords.set(root, { fingerprint, status: 'safe', token, retries: 0 });
+    rootRecords.set(root, { fingerprint, status: 'safe', token, retries: 0, ...recalled });
     releaseSafe(root, 'visual', false);
     return;
   }
   const previous = rootRecords.get(root);
   const domState = root.dataset.tabcloserMediaState;
-  if (previous?.fingerprint === fingerprint && previous.status !== 'stale' && domState) {
+  if (previous && previous.status !== 'stale' && domState) {
     if (metadataProtects(root) && root.dataset.tabcloserMediaState !== 'protected') protectGroup(root, 'metadata');
     // React may rebuild the text node without touching the media; re-apply
     // the quote (idempotent) for confirmed-mature roots.
     const reason = root.dataset.tabcloserMediaReason;
     if (domState === 'protected' && (reason === 'visual' || reason === 'metadata' || reason === 'group')) applyQuoteFor(root);
+    // Its player may have been out of the page when X's data named the video.
+    if (domState === 'safe' && framesOwed(root)) recheckRoot(root);
     return;
   }
   const token = ++operationId;
-  // Retry budget carries across re-discoveries of the same media; new media
-  // (fingerprint change) starts fresh.
-  const retries = previous?.fingerprint === fingerprint ? previous.retries || 0 : 0;
-  rootRecords.set(root, { fingerprint, status: 'pending', token, retries });
+  // The retry budget carries across re-discoveries of the same media.
+  rootRecords.set(root, { fingerprint, status: 'pending', token, retries: previous?.retries || 0 });
   setRootState(root, 'pending', 'pending');
   if (metadataProtects(root)) protectGroup(root, 'metadata');
   else {
@@ -1995,6 +2061,8 @@ function sweepObservedRoots() {
     if (root.isConnected) continue;
     intersectionObserver.unobserve(root);
     observedRoots.delete(root);
+    const record = rootRecords.get(root);
+    if (record) record.status = 'stale';
   }
 }
 
@@ -2110,7 +2178,7 @@ function setProtection(config) {
   classificationQueue.length = 0;
   discoveryQueue.clear();
   discoveryScheduled = false;
-  verifiedSafeMediaKeys.clear();
+  verifiedSafeMedia.clear();
   cancelDetachedVideoProbes();
   directVideoVerdictCache.clear();
   // Settings changes (notably sensitivity) invalidate earlier visual verdicts.
@@ -2123,34 +2191,20 @@ function setProtection(config) {
   globalThis.TabCloserXInteractions?.refresh();
 }
 
-
-function requeueSafeRootsForDirectVideoSources(tweetIds) {
+// X's data can name a video after its cell got a verdict without it. Shown: its
+// frames are still owed. Hidden on its thumbnail alone, or taken for a photo:
+// the frames may clear it.
+function recheckNamedVideos(tweetIds) {
   if (mode !== 'full' || !tweetIds.size) return;
-  const roots = new Set();
-  document.querySelectorAll('[data-tabcloser-media-state="safe"], [data-tabcloser-media-state="protected"]').forEach(node => {
-    roots.add(mediaRootFor(node) || node);
-  });
+  const roots = new Set([...document.querySelectorAll('[data-tabcloser-media-state="safe"], [data-tabcloser-media-state="protected"]')]
+    .map(node => mediaRootFor(node) || node));
   for (const root of roots) {
-    const tweetId = statusIdFor(root);
-    if (!tweetId || !tweetIds.has(tweetId)) continue;
-    const record = rootRecords.get(root);
-    // Released on its thumbnail alone: a player, and a Media-tab tile, now get
-    // their frames checked. Hidden on a thumbnail that did not settle it: the
-    // frames may still clear it.
-    const released = record?.status === 'safe' || root.dataset.tabcloserMediaState === 'safe';
-    const recheck = released
-      ? mediaElementsWithin(root, 'video').length > 0 || (isMediaGridPage() && isVideoRoot(root))
-      : !!rootDecisions.get(root)?.fallback;
-    if (!recheck) continue;
-    const verificationKey = stableMediaVerificationKey(root);
-    // Already verified by a complete MP4 frame probe: no need to re-probe.
-    if (verificationKey && verifiedSafeMediaKeys.has('video|' + verificationKey)) continue;
-    if (verificationKey) {
-      verifiedSafeMediaKeys.delete('thumb|' + verificationKey);
-      verifiedSafeMediaKeys.delete('video|' + verificationKey);
-    }
-    if (record) rootRecords.set(root, { ...record, status: 'stale' });
-    discoverRoot(root);
+    if (!tweetIds.has(statusIdFor(root))) continue;
+    const decision = rootDecisions.get(root);
+    const recheck = root.dataset.tabcloserMediaState === 'protected'
+      ? !!decision?.fallback || (decision?.source === 'image' && isVideoRoot(root))
+      : framesOwed(root);
+    if (recheck) recheckRoot(root);
   }
 }
 
@@ -2189,7 +2243,7 @@ function addSensitiveMetadata(metadata) {
   for (const labels of [sensitiveUrls, sensitiveTweetIds]) {
     while (labels.size > maxSensitiveLabels) labels.delete(labels.values().next().value);
   }
-  requeueSafeRootsForDirectVideoSources(directVideoTweetIds);
+  recheckNamedVideos(directVideoTweetIds);
   // Skip expensive whole-document rescans when a response carried zero
   // sensitive labels (the common case on timelines).
   const scan = mode !== 'off' && receivedSensitive
@@ -2307,6 +2361,7 @@ new MutationObserver(mutations => {
   if (mode === 'off') return;
   for (const mutation of mutations) {
     if (mutation.type === 'attributes') {
+      if (mutation.attributeName === 'poster' && mutation.oldValue) postersReplaced.add(mutation.target);
       const root = mediaRootFor(mutation.target);
       guardRecycledSafeRoot(root);
       queueDiscovery(root);
@@ -2325,6 +2380,7 @@ new MutationObserver(mutations => {
   childList: true,
   subtree: true,
   attributes: true,
+  attributeOldValue: true,
   attributeFilter: ['src', 'srcset', 'poster', 'href'],
 });
 
@@ -2407,10 +2463,7 @@ function recheckForMark(root) {
     ? [...document.querySelectorAll('[data-tabcloser-media-state]')].filter(other => statusIdFor(other) === tweetId)
     : [root];
   for (const other of roots) {
-    if (globalThis.TabCloserXInteractions?.manuallyHidden(other)) continue;
-    const record = rootRecords.get(other);
-    if (record) record.status = 'stale';
-    discoverRoot(other);
+    if (!globalThis.TabCloserXInteractions?.manuallyHidden(other)) recheckRoot(other);
   }
 }
 

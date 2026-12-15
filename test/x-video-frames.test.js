@@ -129,6 +129,24 @@ test('a key frame stands in only for a time near it, and for one time', () => {
   assert.deepEqual(planFrames(track, [38, 42]), [{ from: 40, to: 40 }, { from: 40, to: 42 }]);
 });
 
+test('a clip of a few frames has each of them looked at once, and then no more', async () => {
+  const { base, extra } = require('../x-verdict.js').VIDEO_LOOKS;
+  for (let count = 1; count <= 12; count += 1) {
+    for (const keys of [[0], Array.from({ length: count }, (_, sample) => sample)]) {
+      const track = { duration: count / 10, times: Float64Array.from({ length: count }, (_, sample) => sample / 10), keys };
+      const taken = new Set();
+      const looks = [base, extra].flatMap(fractions => planFrames(track, fractions.map(fraction => fraction * track.duration), taken)).map(({ to }) => to);
+      assert.equal(looks.length, Math.min(count, 6), count + ' frames');
+      assert.equal(new Set(looks).size, looks.length, count + ' frames: ' + looks);
+    }
+  }
+  installDecoder();
+  const video = await openVideo(serve(fixture('one-key-frame.mp4')).read);
+  const every = await video.frames(Array.from({ length: 40 }, (_, look) => look / 13));
+  assert.equal(new Set(every.map(({ time }) => time)).size, 30, 'all 30 frames of the clip');
+  assert.deepEqual(await video.frames([1]), [], 'none is left');
+});
+
 test('files it cannot read are handed back as unsupported; a failed download is not', async () => {
   const unsupported = async read => assert.rejects(openVideo(read), UnsupportedVideo);
   const clip = fixture('clip.mp4');

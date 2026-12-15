@@ -18,6 +18,10 @@
   const SAFE_MARK_DELAY_MS = 24 * 60 * 60 * 1000;
   const MAX_SAFE_MARKS_PER_DAY = 5;
   const MAX_SAFE_MARKS = 500;
+  // A mark on a still says nothing about the video it may turn out to stand for:
+  // each remembers whether the frames were checked too. Before 0.5.1 that went
+  // by the thumbnail's address.
+  const framesChecked = (key, video) => video === true || /\/(?:amplify|ext_tw|tweet)_video_thumb\//.test(key);
   const safeMarksPerDay = value => (Number.isInteger(value) && value >= 0 && value <= MAX_SAFE_MARKS_PER_DAY ? value : 0);
   const validPost = value => typeof value === 'string' && /^\d{1,30}$/.test(value);
   function validMedia(value) {
@@ -57,7 +61,7 @@
     const ledger = raw.ledger || {};
     const safe = Object.fromEntries(Object.entries(canonicalEntries(raw.safe))
       .filter(([key, mark]) => validMedia(key) && Number.isFinite(mark?.at) && Number.isFinite(mark?.activeAt))
-      .map(([key, mark]) => [key, { at: mark.at, activeAt: Math.max(mark.activeAt, mark.at + SAFE_MARK_DELAY_MS) }]));
+      .map(([key, mark]) => [key, { at: mark.at, activeAt: Math.max(mark.activeAt, mark.at + SAFE_MARK_DELAY_MS), video: framesChecked(key, mark.video) }]));
     return {
       // Legacy whole-post choices now hide its text and media separately.
       posts: entries(raw.posts, validPost), texts: entries(raw.texts, validPost), media: entries(canonicalEntries(raw.media), validMedia),
@@ -118,20 +122,21 @@
   }
   // Removing a mark never refunds the day's count, so marking and unmarking
   // cannot be used to restart anything.
-  function markSafe(state, { key, perDay, now }) {
+  function markSafe(state, { key, video, perDay, now }) {
     if (!validMedia(key)) return { ok: false, error: 'This image has no stable identity.' };
     if (safeMarksPerDay(perDay) <= 0) return { ok: false, error: '“Not sensitive” marks are off. Set a daily number in Custos settings.' };
-    if (state.safe[key]) return { ok: false, error: 'This image is already marked.' };
+    const marked = state.safe[key];
+    if (marked && (marked.video || !video)) return { ok: false, error: 'This image is already marked.' };
     if (marksLeft(state, perDay, now) <= 0) return { ok: false, error: 'No “Not sensitive” marks left today.' };
-    if (Object.keys(state.safe).length >= MAX_SAFE_MARKS) return { ok: false, error: 'The list of marks is full. Remove some in Custos settings.' };
-    const mark = { at: now, activeAt: now + SAFE_MARK_DELAY_MS };
+    if (!marked && Object.keys(state.safe).length >= MAX_SAFE_MARKS) return { ok: false, error: 'The list of marks is full. Remove some in Custos settings.' };
+    const mark = { at: now, activeAt: now + SAFE_MARK_DELAY_MS, video: framesChecked(key, video) };
     state.safe[key] = mark;
     state.ledger.marks += 1;
     return { ok: true, ...mark };
   }
   function safeMarkList(state, now) {
     return Object.entries(state.safe)
-      .map(([key, mark]) => ({ key, at: mark.at, activeAt: mark.activeAt, active: mark.activeAt <= now }))
+      .map(([key, mark]) => ({ key, at: mark.at, activeAt: mark.activeAt, active: mark.activeAt <= now, video: mark.video }))
       .sort((a, b) => b.at - a.at);
   }
   function nextSafeActivation(state, now) {

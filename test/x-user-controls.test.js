@@ -104,6 +104,23 @@ test('"Not sensitive" marks take effect a day later, are capped per day, and unm
   assert.equal(controls.marksLeft(state, 2, tomorrow), 2, 'a new day brings the marks back');
 });
 
+test('a mark on a still does not cover the video it stands for; marking the video replaces it and waits a day of its own', () => {
+  const chosen = '123|https://pbs.twimg.com/media/chosen';
+  const cut = '123|https://pbs.twimg.com/amplify_video_thumb/1/img/a';
+  // Marks made before 0.5.1 say nothing; thumbnails cut by X were checked with their frames.
+  const state = controls.normalize({ safe: { [chosen]: { at: today, activeAt: 0 }, [cut]: { at: today, activeAt: 0 } } });
+  const list = now => Object.fromEntries(controls.safeMarkList(state, now).map(mark => [mark.key, [mark.video, mark.active]]));
+  const tomorrow = today + controls.SAFE_MARK_DELAY_MS;
+  assert.deepEqual(list(tomorrow), { [chosen]: [false, true], [cut]: [true, true] });
+  assert.equal(controls.markSafe(state, { key: chosen, perDay: 2, now: tomorrow }).ok, false, 'the still is marked already');
+  assert.equal(controls.markSafe(state, { key: cut, video: true, perDay: 2, now: tomorrow }).ok, false);
+  assert.equal(controls.markSafe(state, { key: chosen, video: true, perDay: 2, now: tomorrow }).ok, true);
+  assert.deepEqual(list(tomorrow)[chosen], [true, false]);
+  assert.deepEqual(list(tomorrow + controls.SAFE_MARK_DELAY_MS)[chosen], [true, true]);
+  const saved = controls.normalize(JSON.parse(JSON.stringify(state)));
+  assert.equal(saved.safe[chosen].video, true, 'kept across restarts');
+});
+
 test('stored marks are validated and can never take effect sooner than a day after marking', () => {
   const state = controls.normalize({ safe: {
     '123|https://pbs.twimg.com/media/a': { at: today, activeAt: today + 1000 },

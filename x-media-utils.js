@@ -27,14 +27,18 @@
       return this.values.size;
     }
   }
+  // The address an element was last given. `currentSrc` goes on naming the
+  // former picture until the new file has arrived.
+  function addressOf(element) {
+    return element?.src || element?.currentSrc || '';
+  }
   function stableMediaSources(element) {
     const values = [];
-    const primary = element?.currentSrc || element?.src;
+    const primary = addressOf(element);
     if (primary) values.push(primary);
     if (element?.poster && !values.includes(element.poster)) values.push(element.poster);
     return values;
   }
 
-
-  return { LruCache, preferredMediaSources: stableMediaSources };
+  return { LruCache, addressOf, preferredMediaSources: stableMediaSources };
 });

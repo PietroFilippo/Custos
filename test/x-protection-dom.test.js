@@ -71,12 +71,17 @@ async function startCoordinator(html, {
     });
     return image;
   };
+  // Pixels differ by the time a video is at, as its frames do.
   window.HTMLCanvasElement.prototype.getContext = function getContext() {
+    let time = 0;
     return {
-      drawImage() {},
+      clearRect() {},
+      drawImage(source) { time = source.currentTime || 0; },
       getImageData() {
         const size = verdict.MODEL_INPUT_SIZE;
-        return { data: new Uint8ClampedArray(size * size * 4), width: size, height: size };
+        const data = new Uint8ClampedArray(size * size * 4);
+        data[0] = Math.round(time * 10);
+        return { data, width: size, height: size };
       },
     };
   };
@@ -440,29 +445,12 @@ test('a failed detached video probe is removed and cannot leave media hidden for
   }
 });
 
-test('an invalid poster verdict does not permanently hide an unlabeled video', async () => {
-  const harness = await startCoordinator(
-    '<article><a href="/example/status/2244444446/video/1">' +
-      '<div id="invalid-poster-root" data-testid="videoComponent">' +
-        '<video poster="https://pbs.twimg.com/amplify_video_thumb/225/img/poster.jpg"></video>' +
-      '</div>' +
-    '</a></article>',
-    { classify: () => ({ verdict: 'protect', reason: 'invalid' }) },
-  );
 
-  try {
-    const root = harness.window.document.getElementById('invalid-poster-root');
-    assert.equal(root.dataset.tabcloserMediaState, 'safe');
-    assert.equal(root.dataset.tabcloserMediaReason, 'visual');
-  } finally {
-    harness.dom.window.close();
-  }
-});
 test('a video whose poster could not be checked stays covered for two more tries, and is never remembered as safe', async () => {
   const poster = 'https://pbs.twimg.com/amplify_video_thumb/226/img/poster.jpg';
   const player = id => '<article><a href="/example/status/' + id + '/video/1"><div id="player-' + id + '" data-testid="videoComponent">' +
     '<video poster="' + poster + '"></video></div></a></article>';
-  for (const [answers, outcome] of [[['error', 'protect'], 'protected'], [['lost', 'timeout', 'safe'], 'safe'], [['error', 'error', 'error'], 'safe']]) {
+  for (const [answers, outcome] of [[['error', 'protect'], 'protected'], [['lost', 'timeout', 'safe'], 'safe'], [['invalid', 'invalid', 'invalid'], 'safe'], [['error', 'error', 'error'], 'safe']]) {
     const left = answers.slice();
     const states = [];
     const h = await startCoordinator('<main>' + player('2244444447') + '</main>', {
@@ -2194,6 +2182,26 @@ test('with "hide all of a post’s media" on, a safe photo waits for its sibling
   } finally { h.dom.window.close(); }
 });
 
+test('a post seen again waits as a whole too: what is remembered as safe is covered, then shown with the rest', async () => {
+  let finishA;
+  const h = await startCoordinator('<main>' + twoPhotoPost.replaceAll('photo-', 'first-') + '</main>', { config: groupConfig,
+    classify: message => (/aaa/.test(message.url) ? new Promise(resolve => { finishA = () => resolve({ verdict: 'protect', reason: 'error' }); }) : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }) });
+  const state = id => h.window.document.getElementById(id).dataset.tabcloserMediaState;
+  try {
+    const main = h.window.document.querySelector('main');
+    finishA(); // Its first photo could not be checked, so only the second is remembered.
+    await new Promise(resolve => { setTimeout(resolve, 600); });
+    assert.equal(state('first-b'), 'safe');
+    main.innerHTML = twoPhotoPost;
+    await flush(h.window, 12);
+    assert.equal(state('photo-b'), 'pending');
+    assert.ok(h.window.document.getElementById('photo-b').closest('a').querySelector('.tabcloser-media-overlay'));
+    finishA();
+    await new Promise(resolve => { setTimeout(resolve, 600); });
+    assert.equal(state('photo-b'), 'safe');
+  } finally { h.dom.window.close(); }
+});
+
 test('with the option off, or when every photo is safe, each photo keeps its own verdict', async () => {
   const off = await startCoordinator(twoPhotoPost, {
     classify: message => message.url?.includes('aaa') ? borderlineVerdict : { verdict: 'safe', reason: 'visual' } });
@@ -2253,7 +2261,7 @@ test('a video hidden by the classifier can be marked, is released once the mark 
     controlMessage(message) {
       messages.push(message);
       if (message.type !== 'xControlMarkSafe') return controls;
-      return { ...controls, activeAt: Date.now() + 86400000, safeMarks: [{ key, active: false, activeAt: Date.now() + 86400000 }] };
+      return { ...controls, activeAt: Date.now() + 86400000, safeMarks: [{ key, video: true, active: false, activeAt: Date.now() + 86400000 }] };
     } });
   const root = () => h.window.document.getElementById('video-root');
   const findButton = label => [...h.window.document.querySelectorAll('button')].find(b => b.textContent === label);
@@ -2275,7 +2283,11 @@ test('a video hidden by the classifier can be marked, is released once the mark 
     assert.equal(sent.videoSource, source, 'the background gets the video file to sample');
     assert.equal(sent.video, true, 'and is told that this is a video, whatever its thumbnail’s address says');
     assert.equal(root().dataset.tabcloserMediaState, 'protected', 'a pending mark keeps the video hidden');
-    await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: [{ key, active: true, activeAt: 1 }] } });
+    await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: [{ key, video: false, active: true, activeAt: 1 }] } });
+    await flush(h.window, 12);
+    assert.notEqual(root().dataset.tabcloserMediaState, 'safe', 'a mark made when only its thumbnail was checked does not');
+    await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: [] } });
+    await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: [{ key, video: true, active: true, activeAt: 1 }] } });
     await flush(h.window, 12);
     assert.equal(root().dataset.tabcloserMediaState, 'safe', 'an active mark releases the video');
     assert.equal(root().dataset.tabcloserMediaReason, 'marked');
@@ -2574,26 +2586,116 @@ test('Custos\'s own video probe is never treated as post media, wherever it sits
   } finally { h.dom.window.close(); }
 });
 
-test('recycling a verified-safe cell for a new image flips it pending before paint', async () => {
-  let resolveSecond;
+// Gecko goes on showing the former picture of a reused <img>, and naming it in
+// `currentSrc`, until the new file has arrived: until `arrive`, here.
+function holdPictures(window) {
+  const shown = new WeakMap();
+  Object.defineProperty(window.HTMLImageElement.prototype, 'currentSrc', { configurable: true, get() {
+    if (!shown.has(this)) shown.set(this, this.src);
+    return shown.get(this);
+  } });
+  return async image => {
+    shown.set(image, image.src);
+    image.dispatchEvent(new window.Event('load'));
+    await flush(window, 12);
+  };
+}
+
+test('a reused <img> is judged by its new picture, and stays covered until that has replaced the former one', async () => {
+  let arrive;
   const h = await startCoordinator(controlFixture, {
-    classify: message => message.url?.includes('second.jpg')
-      ? new Promise(resolve => { resolveSecond = resolve; })
-      : { verdict: 'safe', reason: 'visual', adultScore: 0.01 },
+    prepare: window => { arrive = holdPictures(window); },
+    classify: message => (/Adult/.test(message.url) ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
   });
   try {
     const root = h.window.document.getElementById('controlled-image');
-    const img = root.querySelector('img');
-    assert.equal(root.dataset.tabcloserMediaState, 'safe');
-    img.setAttribute('src', 'https://pbs.twimg.com/media/second.jpg');
-    // Check immediately after microtasks (before any setTimeout/paint turn):
-    await Promise.resolve();
-    assert.equal(root.dataset.tabcloserMediaState, 'pending', 'recycled safe cell must re-cover before paint');
-    await flush(h.window, 4);
-    assert.equal(typeof resolveSecond, 'function', 'recycled cell must re-enter classification');
-    resolveSecond({ verdict: 'protect', reason: 'visual', adultScore: 0.9 });
+    const image = root.querySelector('img');
+    const state = () => root.dataset.tabcloserMediaState;
+    const give = async name => { image.src = 'https://pbs.twimg.com/media/' + name + '?format=jpg&name=small'; await Promise.resolve(); };
+    assert.equal(state(), 'safe');
+    await give('Adult');
+    assert.equal(state(), 'pending', 'covered again before anything is painted');
     await flush(h.window, 12);
-    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    assert.equal(state(), 'protected', 'judged by its new picture while it still shows the former one');
+    await arrive(image);
+    await give('Garden');
+    await flush(h.window, 12);
+    assert.equal(h.classificationMessages.at(-1).url.includes('Garden'), true);
+    assert.equal(state(), 'pending', 'found safe, but the hidden picture is still on screen');
+    await arrive(image);
+    assert.equal(state(), 'safe');
+    await give('Adult');
+    await flush(h.window, 12);
+    await arrive(image);
+    assert.equal(state(), 'protected');
+    await give('Garden');
+    await flush(h.window, 12);
+    assert.equal(state(), 'pending', 'nor is media remembered as safe shown any sooner');
+    image.srcset = 'https://pbs.twimg.com/media/Garden?format=jpg&name=small 680w, https://pbs.twimg.com/media/Garden?format=jpg&name=large 2048w';
+    await arrive(image);
+    assert.equal(state(), 'safe', 'another size of the same picture is no former picture');
+  } finally { h.dom.window.close(); }
+});
+
+// What the player showed before: found adult here, or hidden by X's own label
+// without any check.
+for (const label of ['found adult', 'labelled by X']) {
+  test('a reused <video> stays covered until its new poster has replaced a former one ' + label, async () => {
+    const poster = id => 'https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/p.jpg';
+    const arrivals = [];
+    const h = await startCoordinator('<main id="slot"></main>', {
+      url: 'https://x.com/home',
+      prepare: window => { window.Image = function HeldImage() { return { decode: () => new Promise(resolve => { arrivals.push({ address: this.src, resolve }); }) }; }; },
+      classify: message => (label === 'found adult' && /adult/.test(message.url)
+        ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
+    });
+    try {
+      if (label === 'labelled by X') await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['541'] } });
+      h.window.document.getElementById('slot').innerHTML = '<article><a href="/someone/status/541"><time>1h</time></a>' +
+        '<div id="player" data-testid="videoComponent"><video poster="' + poster('adult') + '"></video></div></article>';
+      await flush(h.window, 12);
+      const player = h.window.document.getElementById('player');
+      const state = () => player.dataset.tabcloserMediaState;
+      const give = async (post, name) => {
+        player.closest('article').querySelector('a').setAttribute('href', '/someone/status/' + post);
+        player.querySelector('video').poster = poster(name);
+        await flush(h.window, 12);
+      };
+      const arrive = async () => {
+        for (const { resolve } of arrivals.splice(0)) resolve();
+        await new Promise(resolve => { setTimeout(resolve, 80); });
+        await flush(h.window, 12);
+      };
+      assert.equal(state(), 'protected');
+      await give('542', 'garden');
+      assert.equal(state(), 'pending');
+      assert.equal(arrivals.length, 1);
+      await arrive();
+      assert.equal(state(), 'safe');
+      await give('541', 'adult');
+      assert.equal(state(), 'protected');
+      await give('542', 'garden');
+      assert.equal(state(), 'pending', 'nor is a poster remembered as safe taken for the one on screen');
+      await arrive();
+      assert.equal(state(), 'safe', 'and it is shown once it is there');
+    } finally { h.dom.window.close(); }
+  });
+}
+
+test('a picture that is complete is never waited for, whatever address the browser names', async () => {
+  // As when a <picture> chose the file from one of its <source>s.
+  const h = await startCoordinator('<main id="slot"></main>', {
+    prepare: window => {
+      Object.defineProperty(window.HTMLImageElement.prototype, 'currentSrc', { configurable: true, get() { return 'https://pbs.twimg.com/media/chosen?format=avif&name=small'; } });
+      Object.defineProperty(window.HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true });
+    },
+    classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
+  });
+  try {
+    h.window.document.getElementById('slot').innerHTML = '<article><a href="/someone/status/543"><time>1h</time></a>' +
+      '<div id="photo" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/garden?format=jpg&name=small"></div></article>';
+    await flush(h.window, 12);
+    assert.equal(h.window.document.getElementById('photo').dataset.tabcloserMediaState, 'safe');
   } finally { h.dom.window.close(); }
 });
 
@@ -2875,6 +2977,205 @@ test('a tile shown before X’s data named it a video is checked again once its 
     await flush(h.window, 24);
     assert.equal(tile.dataset.tabcloserMediaState, 'protected');
   } finally { h.dom.window.close(); }
+});
+
+// X's data can name a video at any moment, not only before its check.
+for (const [moment, options] of [
+  ['during the check of its thumbnail', { url: 'https://x.com/search?q=test&f=media' }],
+  ['while it waits for the rest of its post', { config: groupConfig, player: true }],
+  ['after it was shown with a thumbnail that looks suspicious', { score: 0.3 }],
+  ['while its player is out of the page', { player: true, takenOut: true }],
+]) {
+  test('a video has its frames checked when X’s data names it ' + moment, async () => {
+    const tweetId = '4222000000000000021';
+    const source = 'https://video.twimg.com/amplify_video/422221/vid/low.mp4';
+    const thumbnail = options.player ? 'https://pbs.twimg.com/amplify_video_thumb/422221/img/p.jpg' : customThumbnail;
+    const states = [];
+    let checkThumbnail;
+    let checkSibling;
+    const inSearch = /search/.test(options.url || '');
+    const cell = '<div id="cell" data-testid="' + (options.player ? 'videoComponent' : 'tweetPhoto') + '"><img src="' + thumbnail + '">' +
+      (options.player ? '<video poster="' + thumbnail + '"></video>' : '') + '</div>';
+    const h = await startCoordinator(inSearch
+      ? '<main><a id="cell" href="/someone/status/' + tweetId + '"><img src="' + thumbnail + '"></a></main>'
+      : '<main><article><a href="/someone/status/' + tweetId + '"><time>1h</time></a>' + cell +
+        (options.config ? '<div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/Sibling.jpg"></div>' : '') + '</article></main>', {
+      url: options.url || 'https://x.com/home',
+      config: options.config,
+      prepare(window) {
+        const watched = window.document.getElementById('cell');
+        new window.MutationObserver(() => states.push(watched.dataset.tabcloserMediaState)).observe(watched, { attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+      },
+      classify(message) {
+        const safe = { verdict: 'safe', reason: 'visual', adultScore: options.score || 0.01 };
+        if (/Sibling/.test(message.url)) return new Promise(resolve => { checkSibling = () => resolve(safe); });
+        return inSearch ? new Promise(resolve => { checkThumbnail = () => resolve(safe); }) : safe;
+      },
+      classifyVideo: () => fileVerdict('protect', 0.9),
+    });
+    try {
+      const root = h.window.document.getElementById('cell');
+      const player = root.querySelector('video');
+      const name = () => h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
+        videoSourcesByTweetId: { [tweetId]: source }, videoSourcesByPoster: { [thumbnail]: { url: source, tweetId } } } });
+      await flush(h.window, 12);
+      if (options.takenOut) {
+        assert.equal(root.dataset.tabcloserMediaState, 'safe', 'no address yet: judged on its thumbnail');
+        player.remove();
+        await name();
+        await flush(h.window, 12);
+        states.length = 0;
+        root.appendChild(player);
+        for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        assert.equal(root.dataset.tabcloserMediaState, 'pending', 'covered before it is painted');
+      } else {
+        assert.equal(root.dataset.tabcloserMediaState, options.score ? 'safe' : 'pending');
+        await name();
+        states.length = 0;
+        checkThumbnail?.();
+        checkSibling?.();
+      }
+      await flush(h.window, 12);
+      checkThumbnail?.();
+      checkSibling?.();
+      await flush(h.window, 24);
+      assert.equal(root.dataset.tabcloserMediaState, 'protected');
+      assert.equal(h.window.TabCloserXCoordinator.decisionFor(root).source, 'video frames');
+      assert.ok(!states.includes('safe'), 'not shown from then on: ' + states);
+    } finally { h.dom.window.close(); }
+  });
+}
+
+test('a video taken for a photo and hidden gets its frames checked once X’s data names it', async () => {
+  const tweetId = '4222000000000000022';
+  const source = 'https://video.twimg.com/amplify_video/422222/vid/low.mp4';
+  const h = await startCoordinator('<main><article><a href="/someone/status/' + tweetId + '"><time>1h</time></a>' +
+    '<div id="cell" data-testid="tweetPhoto"><img src="' + customThumbnail + '"></div></article></main>', {
+    url: 'https://x.com/home', classify: () => borderlineVerdict, classifyVideo: () => fileVerdict('safe', 0.01),
+  });
+  try {
+    const root = h.window.document.getElementById('cell');
+    assert.equal(root.dataset.tabcloserMediaState, 'protected');
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByPoster: { [customThumbnail]: { url: source, tweetId } } } });
+    await flush(h.window, 16);
+    assert.equal(root.dataset.tabcloserMediaState, 'safe', 'its frames overrule a thumbnail that was not sure');
+  } finally { h.dom.window.close(); }
+});
+
+// Waits of 2 and 8 s between the tries of a check, shortened.
+const hurry = window => {
+  const setTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (work, delay, ...rest) => setTimeout(work, delay >= 1000 ? 1 : delay, ...rest);
+};
+
+test('each picture given to an element gets its own two further tries', async () => {
+  const tries = {};
+  const h = await startCoordinator(controlFixture, { prepare: hurry,
+    classify(message) {
+      const name = /media\/(\w+)/.exec(message.url)[1];
+      tries[name] = (tries[name] || 0) + 1;
+      return name === 'Garden' && tries[name] === 3 ? { verdict: 'safe', reason: 'visual', adultScore: 0.01 } : { verdict: 'protect', reason: 'error' };
+    } });
+  try {
+    const root = h.window.document.getElementById('controlled-image');
+    await flush(h.window, 40);
+    assert.deepEqual([root.dataset.tabcloserMediaState, Object.values(tries)], ['protected', [3]], 'three tries, and no more');
+    root.querySelector('img').src = 'https://pbs.twimg.com/media/Garden?format=jpg&name=small';
+    await flush(h.window, 40);
+    assert.equal(tries.Garden, 3);
+    assert.equal(root.dataset.tabcloserMediaState, 'safe');
+  } finally { h.dom.window.close(); }
+});
+
+test('a thumbnail that cannot be checked leaves a video to its frames, unless its author chose it', async () => {
+  const cut = 'https://pbs.twimg.com/amplify_video_thumb/422223/img/p.jpg';
+  const tweetId = '4222000000000000023';
+  const source = 'https://video.twimg.com/amplify_video/422223/vid/low.mp4';
+  for (const [thumbnail, player, known, outcome, tries] of [
+    [cut, true, true, 'safe', 1],
+    [cut, false, true, 'safe', 1],
+    [cut, true, false, 'safe', 3],
+    [cut, false, false, 'protected', 3],
+    [customThumbnail, true, true, 'safe', 3],
+    [customThumbnail, false, true, 'protected', 3],
+  ]) {
+    for (const answer of ['error', 'lost']) {
+      let checks = 0;
+      const h = await startCoordinator('<main></main>', { url: 'https://x.com/someone/media', prepare: hurry,
+        classify: () => { checks += 1; if (answer === 'lost') throw new Error('background restarted'); return { verdict: 'protect', reason: answer }; },
+        classifyVideo: () => fileVerdict('safe', 0.01) });
+      try {
+        if (known) await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByPoster: { [thumbnail]: { url: source, tweetId } } } });
+        h.window.document.querySelector('main').innerHTML = '<div id="cell"><div inert>' + (player ? '<video poster="' + thumbnail + '"></video>' : '') +
+          '<img src="' + thumbnail + '"></div><a href="/someone/status/' + tweetId + '/video/1"></a></div>';
+        await flush(h.window, 60);
+        const label = [thumbnail === cut ? 'cut by X' : 'chosen', player ? 'player' : 'tile', known ? 'file known' : 'file unknown', answer].join(', ');
+        assert.equal(h.window.document.querySelector('[data-tabcloser-media-state]').dataset.tabcloserMediaState, outcome, label);
+        assert.equal(checks, tries, label);
+      } finally { h.dom.window.close(); }
+    }
+  }
+});
+
+test('media X takes out of the page during its check is checked again when it is put back', async () => {
+  for (const moment of ['waiting to come near', 'being checked', 'waiting for its post', 'between tries']) {
+    let answer = moment === 'between tries' ? { verdict: 'protect', reason: 'error' } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
+    const held = [];
+    const timers = [];
+    const h = await startCoordinator(twoPhotoPost, {
+      config: moment === 'waiting for its post' ? groupConfig : undefined,
+      prepare(window) {
+        if (moment === 'waiting to come near') {
+          const { IntersectionObserver } = window;
+          window.IntersectionObserver = class extends IntersectionObserver { observe(target) { if (window.__near) super.observe(target); } };
+        }
+        const setTimeout = window.setTimeout.bind(window);
+        window.setTimeout = (work, delay, ...rest) => (delay >= 1000 ? timers.push(work) : setTimeout(work, delay, ...rest));
+      },
+      classify: message => (moment === 'being checked' || (moment === 'waiting for its post' && /bbb/.test(message.url))
+        ? new Promise(resolve => { held.push(() => resolve(answer)); }) : answer),
+    });
+    try {
+      const article = h.window.document.querySelector('article');
+      const state = () => h.window.document.getElementById('photo-a').dataset.tabcloserMediaState;
+      assert.notEqual(state(), 'safe', moment);
+      article.remove();
+      h.window.document.body.appendChild(h.window.document.createElement('p'));
+      for (const release of held.splice(0)) release();
+      for (const work of timers.splice(0)) work();
+      await new Promise(resolve => { h.window.setTimeout(resolve, moment === 'waiting for its post' ? 600 : 0); });
+      await flush(h.window, 8);
+      h.window.__near = true;
+      answer = { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
+      h.window.document.body.appendChild(article);
+      await flush(h.window, 8);
+      for (const release of held.splice(0)) release();
+      await flush(h.window, 12);
+      assert.equal(state(), 'safe', moment);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a clip that shows one frame at several of the sampled times has one look, not several', async () => {
+  const tweetId = '4222000000000000024';
+  const source = 'https://video.twimg.com/amplify_video/422224/vid/low.mp4';
+  for (const still of [true, false]) {
+    const h = await startCoordinator('<main></main>', { url: 'https://x.com/someone/media',
+      prepare(window) {
+        probeFixture(window, source);
+        if (!still) return;
+        const pixels = { data: new Uint8ClampedArray(verdict.MODEL_INPUT_SIZE ** 2 * 4), width: verdict.MODEL_INPUT_SIZE, height: verdict.MODEL_INPUT_SIZE };
+        window.HTMLCanvasElement.prototype.getContext = () => ({ clearRect() {}, drawImage() {}, getImageData: () => pixels });
+      },
+      classify: message => ({ verdict: 'safe', reason: 'visual', adultScore: message.kind === 'url' ? 0.01 : 0.6 }) });
+    try {
+      await sendDirectVideoMetadata(h, tweetId, source);
+      h.window.document.querySelector('main').innerHTML = customTile(tweetId);
+      await flush(h.window, 40);
+      assert.equal(h.classificationMessages.filter(message => message.kind === 'frame').length, still ? 1 : 2);
+      assert.equal(h.window.document.getElementById('tile').dataset.tabcloserMediaState, still ? 'safe' : 'protected', 'one look must not back itself up');
+    } finally { h.dom.window.close(); }
+  }
 });
 
 test('a photo next to a video in the same post is still judged as a photo', async () => {

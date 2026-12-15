@@ -30,10 +30,14 @@ function fakeVideo() {
   };
 }
 
+class ImageData {
+  constructor(data, width = 1, height = 1) { Object.assign(this, { data, width, height }); }
+}
+
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, startNow = 100000, sessionFocus = null, visibleXTab = null, openVideo = null, fetchMedia = null } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, openVideo = null, fetchMedia = null } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -47,7 +51,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
   let warmUps = 0;
   const event = name => ({ addListener(fn, filter) { events[name === 'request' && filter?.types?.includes('main_frame') ? 'adultRequest' : name] = fn; } });
   const context = vm.createContext({
-    console, URL, TextDecoder, Uint8ClampedArray, ArrayBuffer,
+    console, URL, TextDecoder, Uint8ClampedArray, ArrayBuffer, ImageData,
     Date: class extends Date { static now() { return now; } },
     performance: { now: () => mono },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, due: now + ms }); return id; },
@@ -61,12 +65,20 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       if (adultListFails) throw new Error('List unavailable');
       return { domains: new Set(['adult.example']), metadata: { count: 1, retrievedAt: '2026-09-22' } };
     } },
-    TabCloserClassifier: { warmUp() { warmUps += 1; }, classifyImageData: async () => classify() },
-    // Image loading for classification: a fake X image that decodes to blank pixels.
+    TabCloserClassifier: { warmUp() { warmUps += 1; }, classifyImageData: async (pixels, sensitivity) => classify(pixels, sensitivity) },
+    // Image loading for classification: a fake X image that decodes to `picture`.
     AbortController, AbortSignal,
     fetch: fetchMedia || (async target => ({ ok: true, url: target, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) })),
     createImageBitmap: async () => (bitmapSize ? { width: bitmapSize.width, height: bitmapSize.height, close() {} } : { close() {} }),
-    document: { createElement: tag => tag === 'video' ? fakeVideo() : { getContext: () => ({ drawImage() {}, getImageData: () => ({}) }) } },
+    // As on a real canvas, what was drawn before shows under a see-through picture.
+    document: { createElement: tag => tag === 'video' ? fakeVideo() : { getContext: () => {
+      let layers = 0;
+      return {
+        clearRect() { layers = 0; },
+        drawImage() { layers += 1; },
+        getImageData: () => (layers === 1 ? picture : new ImageData(new Uint8ClampedArray([1, 2, 3, 255]))),
+      };
+    } } },
     browser: {
       storage: {
         local: {
@@ -599,8 +611,28 @@ test('“Not sensitive” marks on videos: the background re-scores the thumbnai
   assert.match((await markChosen(null)).error, /could not find this video/, 'its picture alone is not enough');
   queue = [borderline, clean, clean, clean, confident];
   assert.match((await markChosen('https://video.twimg.com/amplify_video/5/vid/a.mp4')).error, /Part of this video is too confident/, 'its frames are checked');
-  const controls = await h.send({ type: 'xControlGet' }, xSender);
+  let controls = await h.send({ type: 'xControlGet' }, xSender);
   assert.deepEqual(controls.safeMarks.map(entry => entry.key), ['500|' + poster('2').replace(/\.jpg$/, '')], 'stored keys carry no image extension');
+  // The same thumbnail, marked while the page took it for a photo, then as a video.
+  queue = [borderline];
+  assert.equal((await h.send({ type: 'xControlMarkSafe', key: '500|' + chosen, url: chosen + '?format=jpg', video: false }, xSender)).ok, true);
+  queue = [borderline];
+  assert.equal((await markChosen('https://video.twimg.com/amplify_video/6/vid/a.mp4')).ok, true, 'the video can still be marked');
+  controls = await h.send({ type: 'xControlGet' }, xSender);
+  assert.deepEqual(controls.safeMarks.map(entry => entry.video), [true, true]);
+});
+
+test('a see-through picture is judged on white and on black, never over the picture before it', async () => {
+  const seen = [];
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true } },
+    // Half-clear red, then a clear pixel.
+    picture: new ImageData(new Uint8ClampedArray([255, 0, 0, 102, 0, 0, 0, 0]), 2),
+    classify: pixels => { seen.push([...pixels.data]); return scored(pixels.data[4] === 0 ? 0.9 : 0.1); } });
+  for (const name of ['FIRST', 'SECOND']) {
+    const result = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: '1|img|' + name, url: 'https://pbs.twimg.com/media/' + name + '?format=png' }, xSender);
+    assert.deepEqual(seen.splice(0), [[255, 153, 153, 255, 255, 255, 255, 255], [102, 0, 0, 255, 0, 0, 0, 255]], name);
+    assert.deepEqual([result.verdict, result.adultScore], ['protect', 0.9], 'the higher score counts');
+  }
 });
 
 test('a video is judged by frames read from its file, once, and by three more when one looks suspicious', async () => {
@@ -794,6 +826,32 @@ test('gated aspect-preserving center crop catches suspicious non-square stills w
   assert.equal(caught.verdict, 'protect', 'gated center crop must promote suspicious non-square stills to protect');
   assert.equal(caught.adultScore, 0.74);
   assert.equal(calls, 3, 'suspicious non-square still ran full + center crop');
+  // Remembered scores follow the sensitivity: Lenient goes by the whole picture.
+  const again = async (sensitivity, key) => {
+    await h.send({ type: 'saveXProtection', sensitivity }, settingsSender);
+    return h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: key, url: 'https://pbs.twimg.com/media/TALL_SUSP?format=jpg&name=small' }, xSender);
+  };
+  assert.deepEqual([(await again('lenient', '3')).adultScore, (await again('strict', '4')).adultScore, (await again('balanced', '5')).adultScore], [0.3, 0.3, 0.74]);
+  assert.equal(calls, 3, 'without looking again');
+});
+
+test('a check shared by two places answers each at the sensitivity it asked for', async () => {
+  const waiting = [];
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } }, bitmapSize: { width: 360, height: 720 },
+    classify: () => new Promise(resolve => { waiting.push(resolve); }) });
+  const check = key => h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: key, url: 'https://pbs.twimg.com/media/SHARED_TALL?format=jpg' }, xSender);
+  const turn = () => new Promise(setImmediate);
+  const balanced = check('1');
+  await turn();
+  await h.send({ type: 'saveXProtection', sensitivity: 'lenient' }, settingsSender);
+  const lenient = check('2');
+  for (const score of [0.3, 0.9]) {
+    await turn();
+    waiting.shift()(scored(score));
+  }
+  assert.deepEqual([(await balanced).verdict, (await balanced).adultScore], ['protect', 0.9]);
+  assert.deepEqual([(await lenient).verdict, (await lenient).adultScore], ['safe', 0.3]);
+  assert.equal(waiting.length, 0, 'one look at the whole, one at its center');
 });
 
 test('security hardening: site cooldowns block synchronously in webRequest, reader/view-source unwrap, and content scripts cannot mutate settings', async () => {

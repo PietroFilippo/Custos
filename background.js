@@ -1022,6 +1022,7 @@ function enqueueXMediaLoad(work) {
   });
 }
 
+// Empty every time: a see-through picture must not be laid over the one before.
 function getClassifierCanvasContext(size) {
   if (!classifierCanvas || classifierCanvas.width !== size || classifierCanvas.height !== size) {
     classifierCanvas = document.createElement('canvas');
@@ -1030,7 +1031,26 @@ function getClassifierCanvasContext(size) {
     classifierCanvasContext = classifierCanvas.getContext('2d', { willReadFrequently: true });
   }
   if (!classifierCanvasContext) throw new Error('canvas is unavailable');
+  classifierCanvasContext.clearRect(0, 0, size, size);
   return classifierCanvasContext;
+}
+
+// X shows a see-through picture on its page's own color, white or black, and on
+// black once opened. Some are drawn to look different on each, so both count.
+function onPageColors(imageData) {
+  const { data, width, height } = imageData;
+  let opaque = true;
+  for (let alpha = 3; alpha < data.length && opaque; alpha += 4) opaque = data[alpha] > 250;
+  if (opaque) return [imageData];
+  return [255, 0].map(shade => {
+    const pixels = new Uint8ClampedArray(data.length);
+    for (let at = 0; at < data.length; at += 4) {
+      const alpha = data[at + 3] / 255;
+      for (let channel = 0; channel < 3; channel += 1) pixels[at + channel] = data[at + channel] * alpha + shade * (1 - alpha);
+      pixels[at + 3] = 255;
+    }
+    return new ImageData(pixels, width, height);
+  });
 }
 
 function preferredXFetchUrl(value) {
@@ -1085,21 +1105,22 @@ async function imageDataFromXUrl(value) {
       bitmap = await createImageBitmap(await fetchXMediaBlob(fallbackUrl, 'reload', controller.signal));
     }
     try {
-      const context = getClassifierCanvasContext(size);
-      context.drawImage(bitmap, 0, 0, size, size);
-      const imageData = context.getImageData(0, 0, size, size);
+      const look = (...area) => {
+        const context = getClassifierCanvasContext(size);
+        context.drawImage(bitmap, ...area, 0, 0, size, size);
+        return onPageColors(context.getImageData(0, 0, size, size));
+      };
+      const whole = look();
       // Prepare an aspect-preserving center square when the image is notably
       // panoramic or tall so classifyXMedia can run a gated second pass on
       // suspicious non-square stills without re-fetching or distorting proportions.
       const width = Number(bitmap.width) || 0;
       const height = Number(bitmap.height) || 0;
       const side = Math.min(width, height);
-      let cropImageData = null;
-      if (side > 0 && Math.max(width, height) / side >= 1.4) {
-        context.drawImage(bitmap, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
-        cropImageData = context.getImageData(0, 0, size, size);
-      }
-      return { imageData, cropImageData };
+      const center = side > 0 && Math.max(width, height) / side >= 1.4
+        ? look((width - side) / 2, (height - side) / 2, side, side)
+        : null;
+      return { whole, center };
     } finally {
       bitmap.close();
     }
@@ -1138,9 +1159,23 @@ function classifyPixels(imageData, sensitivity) {
   return enqueueXClassification(() => TabCloserClassifier.classifyImageData(imageData, sensitivity));
 }
 
-function shouldRunGatedCenterCrop(classified, sensitivity, isFreshMark) {
-  if (classified?.reason !== 'visual') return false;
-  return isFreshMark || TabCloserXVerdict.needsCenterLook(classified.adultScore, sensitivity);
+// The same picture on white and on black: the higher score counts.
+async function classifyOnPageColors(pictures, sensitivity) {
+  const results = await Promise.all(pictures.map(pixels => classifyPixels(pixels, sensitivity)));
+  if (results.some(result => result?.reason !== 'visual')) throw new Error('picture could not be classified');
+  return results.reduce((best, result) => (result.adultScore > best.adultScore ? result : best));
+}
+
+// What earlier looks at a picture say at this sensitivity; null when its center
+// has to be looked at first. The scores of the whole and of its center are kept
+// apart, as Lenient goes by the whole alone. `center` is null for a picture
+// that is about square.
+function resultFromLooks({ whole, center }, sensitivity) {
+  const result = decisionResultFromScores(whole, sensitivity);
+  if (center === null || !TabCloserXVerdict.needsCenterLook(result.adultScore, sensitivity)) return result;
+  if (!center) return null;
+  const closer = decisionResultFromScores(center, sensitivity);
+  return closer.adultScore > result.adultScore ? closer : result;
 }
 
 async function classifyXMedia(msg, sender) {
@@ -1162,37 +1197,24 @@ async function classifyXMedia(msg, sender) {
     ? (TabCloserXMetadata.normalizeMediaUrl(msg.url) || msg.url)
     : null;
   const scoreKey = !isFreshMark && normalizedUrl ? TabCloserXVerdict.MODEL_VERSION + '|' + normalizedUrl : null;
-  if (scoreKey) {
-    const cachedEntry = xClassifierScoreCache.get(scoreKey);
-    if (cachedEntry) {
-      const result = decisionResultFromScores(cachedEntry.scores, sensitivity);
-      const needsCropRecheck = !cachedEntry.cropChecked && shouldRunGatedCenterCrop(result, sensitivity, false);
-      if (!needsCropRecheck) {
-        xClassifierCache.set(cacheKey, result);
-        xClassifierDiagnostics.cacheHits += 1;
-        return result;
-      }
-    }
-  }
+  const remembered = () => {
+    const looks = scoreKey ? xClassifierScoreCache.get(scoreKey) : null;
+    const result = looks ? resultFromLooks(looks, sensitivity) : null;
+    if (!result) return null;
+    xClassifierCache.set(cacheKey, result);
+    xClassifierDiagnostics.cacheHits += 1;
+    return result;
+  };
+  const known = remembered();
+  if (known) return known;
   const inFlight = xClassifierInFlight.get(cacheKey);
   if (inFlight) return inFlight;
-  if (scoreKey) {
-    const sharedUrlJob = xClassifierUrlInFlight.get(scoreKey);
-    if (sharedUrlJob) {
-      const shared = await sharedUrlJob;
-      if (shared?.scores && shared.reason === 'visual') {
-        const adapted = shared.sensitivity === sensitivity ? shared : decisionResultFromScores(shared.scores, sensitivity);
-        const cachedEntry = xClassifierScoreCache.get(scoreKey);
-        const needsCropRecheck = cachedEntry && !cachedEntry.cropChecked && shouldRunGatedCenterCrop(adapted, sensitivity, false);
-        if (!needsCropRecheck) {
-          xClassifierCache.set(cacheKey, adapted);
-          xClassifierDiagnostics.cacheHits += 1;
-          return adapted;
-        }
-      } else {
-        return shared;
-      }
-    }
+  const sharedUrlJob = scoreKey ? xClassifierUrlInFlight.get(scoreKey) : null;
+  if (sharedUrlJob) {
+    const shared = await sharedUrlJob;
+    if (shared.reason !== 'visual') return shared;
+    const result = remembered();
+    if (result) return result;
   }
 
   xClassifierDiagnostics.requests += 1;
@@ -1200,18 +1222,13 @@ async function classifyXMedia(msg, sender) {
     try {
       const loaded = msg.kind === 'url'
         ? await enqueueXMediaLoad(() => imageDataFromXUrl(msg.url))
-        : { imageData: imageDataFromFrameMessage(msg), cropImageData: null };
-      let classified = await classifyPixels(loaded.imageData, sensitivity);
-      let ranCrop = false;
-      if (loaded.cropImageData && shouldRunGatedCenterCrop(classified, sensitivity, isFreshMark)) {
-        ranCrop = true;
-        const cropClassified = await classifyPixels(loaded.cropImageData, sensitivity);
-        const pickCrop = cropClassified.reason === 'visual' && (
-          (isFreshMark && TabCloserXVerdict.markEligible(classified.scores) && !TabCloserXVerdict.markEligible(cropClassified.scores)) ||
-          (cropClassified.verdict === 'protect' && classified.verdict !== 'protect') ||
-          (Number(cropClassified.adultScore) || 0) > (Number(classified.adultScore) || 0)
-        );
-        if (pickCrop) classified = cropClassified;
+        : { whole: onPageColors(imageDataFromFrameMessage(msg)), center: null };
+      let classified = await classifyOnPageColors(loaded.whole, sensitivity);
+      const looks = { whole: classified.scores, center: loaded.center ? undefined : null };
+      if (loaded.center && (isFreshMark || TabCloserXVerdict.needsCenterLook(classified.adultScore, sensitivity))) {
+        const closer = await classifyOnPageColors(loaded.center, sensitivity);
+        looks.center = closer.scores;
+        if (closer.adultScore > classified.adultScore) classified = closer;
       }
       const result = {
         verdict: classified.verdict,
@@ -1225,12 +1242,7 @@ async function classifyXMedia(msg, sender) {
         modelVersion: TabCloserXVerdict.MODEL_VERSION,
       };
       xClassifierCache.set(cacheKey, result);
-      if (scoreKey && result.reason === 'visual' && result.scores) {
-        xClassifierScoreCache.set(scoreKey, {
-          scores: result.scores,
-          cropChecked: !loaded.cropImageData || ranCrop,
-        });
-      }
+      if (scoreKey && looks.whole) xClassifierScoreCache.set(scoreKey, looks);
       if (result.verdict === 'safe') xClassifierDiagnostics.safe += 1;
       else xClassifierDiagnostics.protected += 1;
       return result;
@@ -1519,7 +1531,7 @@ async function verifySafeMark(msg, sender) {
   if (!checked.every(frame => TabCloserXVerdict.markEligible(frame.scores))) {
     return { ok: false, error: 'Part of this video is too confident a detection to mark as not sensitive.' };
   }
-  return { ok: true };
+  return { ok: true, video: true };
 }
 
 async function notifyXControls() {
@@ -1556,7 +1568,7 @@ async function handleXControlMessage(msg, sender, verified = null) {
     // never from the message.
     if (!fromX || verified?.ok !== true) return { ok: false, error: 'Mark media on X.' };
     const result = TabCloserXUserControls.markSafe(xUserControls, {
-      key: msg.key, perDay: state.xProtection.safeMarksPerDay, now: trustedDeadlineNow(),
+      key: msg.key, video: verified.video === true, perDay: state.xProtection.safeMarksPerDay, now: trustedDeadlineNow(),
     });
     if (!result.ok) return { ...xControlSnapshot(), ...result };
     await browser.storage.local.set({ xUserControls });

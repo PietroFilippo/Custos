@@ -141,19 +141,23 @@
   // For each wanted time, the frames to decode: a key frame near it needs no
   // other. Where key frames are far apart (a short clip or GIF may have just
   // one), it is the frame at that very time, and all from the key frame before.
-  // `taken` holds the key frames already used, so that no look is wasted.
+  // `taken` holds the frames already looked at: none is looked at twice, as one
+  // look must not back itself up, and a clip of a few frames runs out of them.
   function planFrames(track, wanted, taken = new Set()) {
     const { times, keys } = track;
-    return wanted.map(time => {
-      const nearer = (best, sample) => (best < 0 || Math.abs(times[sample] - time) < Math.abs(times[best] - time) ? sample : best);
-      const key = keys.reduce((best, sample) => (taken.has(sample) ? best : nearer(best, sample)), -1);
-      if (key >= 0 && Math.abs(times[key] - time) <= track.duration * 0.1) {
-        taken.add(key);
-        return { from: key, to: key };
-      }
-      const to = times.reduce((best, _, sample) => nearer(best, sample), -1);
-      return { from: keys.reduce((best, sample) => (sample <= to && sample > best ? sample : best), keys[0]), to };
-    });
+    const plan = [];
+    for (const time of wanted) {
+      const nearer = (best, sample) => (!taken.has(sample) &&
+        (best < 0 || Math.abs(times[sample] - time) < Math.abs(times[best] - time)) ? sample : best);
+      const key = keys.reduce(nearer, -1);
+      const to = key >= 0 && Math.abs(times[key] - time) <= track.duration * 0.1
+        ? key
+        : times.reduce((best, _, sample) => nearer(best, sample), -1);
+      if (to < 0) break;
+      taken.add(to);
+      plan.push({ from: keys.reduce((best, sample) => (sample <= to && sample > best ? sample : best), keys[0]), to });
+    }
+    return plan;
   }
 
   // `read(from, to)` resolves to those bytes of the file, as a Uint8Array.

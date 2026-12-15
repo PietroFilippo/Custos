@@ -21,7 +21,7 @@
       if (element.closest(custosUi)) continue;
       const isVideo = element.tagName === 'VIDEO';
       let url = null;
-      try { url = new URL(element.currentSrc || element.src || element.poster || ''); } catch {
+      try { url = new URL(element.src || element.currentSrc || element.poster || ''); } catch {
         if (!isVideo) continue;
       }
       if (!isVideo && !(url?.hostname === 'pbs.twimg.com' && mediaPath.test(url.pathname))) continue;
@@ -37,7 +37,7 @@
   const box = element => (rect => [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)])(element.getBoundingClientRect());
   const fillsScreen = element => (rect => rect.width >= innerWidth * 0.9 && rect.height >= innerHeight * 0.9)(element.getBoundingClientRect());
   const mediaPathOf = element => {
-    try { return new URL(element.currentSrc || element.src || element.poster || '').pathname; } catch { return null; }
+    try { return new URL(element.src || element.currentSrc || element.poster || '').pathname; } catch { return null; }
   };
 
   // An element's structure, size and visual effects, without its text.
