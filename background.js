@@ -592,13 +592,17 @@ async function scheduleClose(remainingSec) {
   browser.alarms.create('autoclose', { delayInMinutes: Math.max(0.5, remainingSec / 60) });
 }
 
+// While a site is counted, its time is saved every 30 seconds. A stretch much
+// longer than that is time the computer slept, or a change of its clock, and
+// not time somebody spent on the site.
+const longestStretchSec = 90;
+
 function focusElapsedSec() {
   if (!state.focus.domain || state.focus.enteredAt == null) return 0;
   const mono = monotonic();
-  if (state.focus.enteredMono != null && mono != null) {
-    return Math.max(0, (mono - state.focus.enteredMono) / 1000);
-  }
-  return Math.max(0, (Date.now() - state.focus.enteredAt) / 1000);
+  const elapsedMs = state.focus.enteredMono != null && mono != null
+    ? mono - state.focus.enteredMono : Date.now() - state.focus.enteredAt;
+  return Math.min(longestStretchSec, Math.max(0, elapsedMs / 1000));
 }
 
 async function commitFocusElapsed() {

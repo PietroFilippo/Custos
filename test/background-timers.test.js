@@ -143,23 +143,34 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
   await vm.runInContext('bootPromise', context);
   const send = (message, sender) => events.message(message, sender);
   const state = () => send({ type: 'getState' });
+  const advance = seconds => { now += seconds * 1000; mono += seconds * 1000; };
+  const tick = async () => {
+    for (const [id, timer] of [...timers]) {
+      if (timer.due <= now) { timers.delete(id); await timer.fn(); }
+    }
+    await state();
+  };
   return {
     events, timers, alarms, removed, updates, send, state, tabMessages, filters, menuUpdates,
     menuRefreshes: () => menuRefreshes,
     warmUps: () => warmUps,
     saved: () => saved,
     sessionSaved: () => sessionSaved,
-    advance(seconds) { now += seconds * 1000; mono += seconds * 1000; },
+    // One step of time in which nothing runs: a moment, or a sleeping computer.
+    advance,
+    // Time going by with the computer awake: the 30-second alarm fires.
+    async use(seconds) {
+      for (let left = seconds; left > 0; left -= 30) {
+        advance(Math.min(30, left));
+        if (left >= 30 && alarms.has('commit')) await events.alarm({ name: 'commit' });
+        await tick();
+      }
+    },
     // Moves only the device clock, as a user changing the system time would.
     jumpClock(seconds) { now += seconds * 1000; },
     async activate(id) { activeId = id; await events.activated({ tabId: id }); await state(); },
     async focus(value) { focused = value; await events.windowFocus(value ? 1 : -1); await state(); },
-    async tick() {
-      for (const [id, timer] of [...timers]) {
-        if (timer.due <= now) { timers.delete(id); await timer.fn(); }
-      }
-      await state();
-    },
+    tick,
   };
 }
 
@@ -207,7 +218,7 @@ test('independent site timers pause on tab/window changes and close only matchin
   const state = await h.state();
   assert.equal(state.accumSec['x.com'], 10);
   assert.equal(state.accumSec['reddit.com'], 20);
-  h.advance(170); await h.tick();
+  await h.use(170);
   assert.deepEqual(h.removed, [1, 3]);
   assert.equal((await h.state()).accumSec['reddit.com'], 20);
   assert.ok((await h.state()).blocks['x.com']);
@@ -263,20 +274,51 @@ test('legacy disabled duplicates cannot supply an enabled rule\'s block duration
   const h = await start({ rules: [
     rule('x.com', { id: 'disabled', enabled: false, blockDurationSec: 60 }), rule('x.com'),
   ] });
-  h.advance(180); await h.tick();
+  await h.use(180);
   assert.equal((await h.state()).blocks['x.com'].until, 280000 + 1800000);
 });
 
 test('resetting an active timer reschedules its timeout and ignores an obsolete alarm', async () => {
   const h = await start();
   const obsoleteTimeout = [...h.timers.values()][0].fn;
-  h.advance(100);
+  await h.use(100);
   await h.send({ type: 'resetAccum', domain: 'x.com' });
   assert.equal((await h.state()).accumSec['x.com'], 0);
   h.advance(80); await obsoleteTimeout(); await h.events.alarm({ name: 'autoclose' }); await h.tick();
   assert.deepEqual(h.removed, []);
-  h.advance(100); await h.tick();
+  await h.use(100);
   assert.deepEqual(h.removed, [1]);
+});
+
+test('time the computer slept is not time spent on the site', async () => {
+  const h = await start({ rules: [rule('x.com', { closeAfterSec: 1800 })] });
+  await h.use(600);
+  assert.equal((await h.state()).accumSec['x.com'], 600);
+  // A night asleep with the site in front: every timer is due on waking.
+  h.advance(8 * 3600);
+  assert.ok((await h.state()).accumSec['x.com'] <= 690, 'the popup does not show it either');
+  await h.events.alarm({ name: 'autoclose' });
+  await h.events.alarm({ name: 'commit' });
+  await h.tick();
+  assert.deepEqual(h.removed, [], 'the tab is still there');
+  const awake = await h.state();
+  assert.equal(awake.blocks['x.com'], undefined);
+  assert.equal(awake.focus.domain, 'x.com', 'and is still counted');
+  const used = awake.accumSec['x.com'];
+  assert.ok(used >= 600 && used <= 690, String(used));
+  await h.use(1800 - used - 1);
+  assert.deepEqual(h.removed, []);
+  await h.use(1);
+  assert.deepEqual(h.removed, [1], 'the limit is still the limit');
+});
+
+test('a clock that jumps while the background page is unloaded does not use up a limit', async () => {
+  const sessionFocus = { tabId: 1, domain: 'x.com', enteredAt: 100000 - 5 * 3600 * 1000 };
+  const h = await start({ rules: [rule('x.com', { closeAfterSec: 1800 })], accumSec: { 'x.com': 60 }, sessionFocus });
+  const { accumSec, blocks } = await h.state();
+  assert.ok(accumSec['x.com'] >= 60 && accumSec['x.com'] <= 150, String(accumSec['x.com']));
+  assert.equal(blocks['x.com'], undefined);
+  assert.deepEqual(h.removed, []);
 });
 
 test('saving after deleting the active rule does not resurrect orphan elapsed time', async () => {
@@ -299,7 +341,7 @@ test('a stale close signal after switching sites cannot close the new site early
     { id: 1, url: 'https://x.com' }, { id: 2, url: 'https://reddit.com' },
   ] });
   const stale = [...h.timers.values()][0].fn;
-  h.advance(100); await h.activate(2);
+  await h.use(100); await h.activate(2);
   await stale(); await h.events.alarm({ name: 'autoclose' }); await h.state();
   assert.deepEqual(h.removed, []);
   assert.equal((await h.state()).focus.domain, 'reddit.com');
