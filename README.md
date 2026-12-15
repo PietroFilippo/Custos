@@ -31,7 +31,7 @@ Click the toolbar icon for a status summary, and **Open settings** to change any
 ### Site timers
 
 - Each rule has a domain, a limit in minutes, an optional block after the tabs close, and an enable switch. A rule for `twitter.com` also covers `mobile.twitter.com`. If both have enabled rules, the more specific domain controls the timer.
-- Time counts only while the site's tab is focused; switching tabs or windows pauses it. At the limit, every tab of that site closes.
+- Time counts only while the site's tab is focused; switching tabs or windows pauses it, and so does putting the computer to sleep. At the limit, every tab of that site closes.
 - Cooldowns cover subdomains too: a subdomain cannot escape a blocked parent domain, and the latest expiry wins.
 - Reset a timer or unblock a site early from settings. **Unblock now** asks for a second click. Deleting a site offers Undo for a few seconds.
 - **Lock…** protects an enabled rule. While it is locked the rule can only get stricter: a lower limit, a longer block, or locking early unblock. Its domain, enable switch, deletion, and timer reset are unavailable. In a new rule **A lock also prevents “Unblock now”** is on, so its block cannot be ended early during a lock either; turn it off before locking to keep early unblocking.
@@ -47,7 +47,7 @@ Click the toolbar icon for a status summary, and **Open settings** to change any
 ### X protection
 
 - **Protection level:** **Off**, **X labels only** (media that X or the poster labelled sensitive; nothing is analysed), or **Labels + on-device classifier** with a **Lenient**, **Balanced** (recommended), or **Strict** sensitivity. **Lock level…** keeps the level and sensitivity from being lowered.
-- The classifier checks every image; for a video it checks the thumbnail and three to six frames spread over its length. A thumbnail shown alone, as in a quoted post, gets its frames checked only if it looks suspicious; they are checked when you open the video. A video is hidden when one look is very sure or two agree. **Strict** acts on a single suspicious look, **Lenient** only on two strong ones. Media stays covered while it is checked. An image that cannot be checked stays covered and is retried; a video whose frames cannot be read is judged by its thumbnail.
+- The classifier checks every image; for a video it checks the thumbnail and three to six frames spread over its length. A thumbnail shown alone, as in a quoted post, gets its frames checked only if it looks suspicious; they are checked when you open the video. A video is hidden when one look is very sure or two agree. **Strict** acts on a single suspicious look, **Lenient** only on two strong ones. Media stays covered while it is checked. An image that cannot be checked stays covered and is retried; a video whose frames cannot be read, such as a live broadcast, is judged by its thumbnail.
 - **Hidden media** stays in place, heavily blurred and darkened, with a **Sensitive media hidden** notice. The blur scales with the media, so the full-screen viewer is as unreadable as a thumbnail. **Cover hidden media with sacred art** shows a public-domain painting instead. Optional extras: replace the post text with a Catholic quote, prevent liking posts whose media is hidden, and **hide all of a post’s media when one is hidden**.
 - **Hide all of a post’s media when one is hidden:** in a post with several images or videos, a classifier verdict on one hides the others too (X labels and confirmed video verdicts already hide the whole post). The post’s media stays covered until every item is checked, so a safe image never shows first. A quoted post counts as a separate post. If the item that hid the post is later released, for example by a “Not sensitive” mark, the others are checked again on their own.
 - **Why hidden?** (or clicking blurred media) explains the reason: an X label, the classifier and its score, a manual hide, or a flagged account. Scores are model signals, not certainty.
@@ -72,7 +72,7 @@ Profile protection works even when the media level is Off. It stays editable dur
 
 ### Trusted time
 
-Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted time: the device clock, checked against the `Date` header of real server responses. Moving the system clock forward does not end a lock early once a server time has been seen. Trusted time is never later than the device clock, so an honest clock behaves normally.
+Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted time: the device clock, put right by the `Date` header of real server responses. Once a server time has been seen, moving the system clock does not end a lock early, with the browser closed or not: after a start, locks, allowances, and marks wait until a website confirms the time again. A slow clock does not make them last longer either.
 
 ## Limitations
 

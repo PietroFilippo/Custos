@@ -121,6 +121,6 @@ The files are in [docs/screenshots/](screenshots/), 1280×800, in upload order. 
 >
 > **CSP.** `wasm-unsafe-eval` is required by the bundled TensorFlow.js WebAssembly backend (`wasm/`), the fallback when WebGL is unavailable. No remote code is loaded; the model, WebAssembly binaries, and domain list are packaged.
 >
-> **Data.** No data is collected or transmitted (`data_collection_permissions: none`). The only requests the add-on makes are for media files on X's CDN (`pbs.twimg.com`, `video.twimg.com`), fetched without credentials and classified locally. For a video, `x-video-frames.js` reads the index of the MP4 file and a few key frames with byte-range requests and decodes them with WebCodecs, instead of downloading the whole file.
+> **Data.** No data is collected or transmitted (`data_collection_permissions: none`). The only requests the add-on makes are for media files on X's servers (`pbs.twimg.com`, `video.twimg.com`, and `*.video.pscp.tv` for thumbnails of live broadcasts), fetched without credentials and classified locally. For a video, `x-video-frames.js` reads the index of the MP4 file and a few key frames with byte-range requests and decodes them with WebCodecs, instead of downloading the whole file.
 >
 > **Testing.** X protection: open x.com, choose “Labels + on-device classifier” in settings, and browse; media blurs until checked. Adult blocking: enable it in settings and open any domain from `data/adult-domains.txt.gz`.
