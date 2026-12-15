@@ -17,7 +17,7 @@
 
 ## Install
 
-- **Firefox Add-ons:** <https://addons.mozilla.org/firefox/addon/custos/> (after the listing is approved).
+- **Firefox Add-ons:** <https://addons.mozilla.org/firefox/addon/custos/>
 - **Development install (temporary):** run `npm ci` and `npm run build`, open `about:debugging` → **This Firefox** → **Load Temporary Add-on…**, and select `manifest.json` in this folder. The add-on unloads when the browser restarts; reload it from the same page after changing the source.
 
 **Coming from TabCloser:** 0.5.0 renamed the add-on and gave it the permanent ID `custos@pietrofilippo` (previously `tabcloser@personal.local`). Firefox treats this as a new add-on, so settings, rules, locks, and manual hides do not carry over: remove TabCloser and set Custos up again. New settings (sacred art, profile protection, SafeSearch, “Not sensitive” marks) start off.
@@ -47,7 +47,7 @@ Click the toolbar icon for a status summary, and **Open settings** to change any
 ### X protection
 
 - **Protection level:** **Off**, **X labels only** (media that X or the poster labelled sensitive; nothing is analysed), or **Labels + on-device classifier** with a **Lenient**, **Balanced** (recommended), or **Strict** sensitivity. **Lock level…** keeps the level and sensitivity from being lowered.
-- The classifier checks images and samples video frames. A successful video check takes priority over a noisy thumbnail; Lenient needs two strong full frames before it hides a video. Media stays covered while it is checked, and media that fails to check stays covered and is retried.
+- The classifier checks every image; for a video it checks the thumbnail and three to six frames spread over its length. A thumbnail shown alone, as in a quoted post, gets its frames checked only if it looks suspicious; they are checked when you open the video. A video is hidden when one look is very sure or two agree. **Strict** acts on a single suspicious look, **Lenient** only on two strong ones. Media stays covered while it is checked. An image that cannot be checked stays covered and is retried; a video whose frames cannot be read is judged by its thumbnail.
 - **Hidden media** stays in place, heavily blurred and darkened, with a **Sensitive media hidden** notice. The blur scales with the media, so the full-screen viewer is as unreadable as a thumbnail. **Cover hidden media with sacred art** shows a public-domain painting instead. Optional extras: replace the post text with a Catholic quote, prevent liking posts whose media is hidden, and **hide all of a post’s media when one is hidden**.
 - **Hide all of a post’s media when one is hidden:** in a post with several images or videos, a classifier verdict on one hides the others too (X labels and confirmed video verdicts already hide the whole post). The post’s media stays covered until every item is checked, so a safe image never shows first. A quoted post counts as a separate post. If the item that hid the post is later released, for example by a “Not sensitive” mark, the others are checked again on their own.
 - **Why hidden?** (or clicking blurred media) explains the reason: an X label, the classifier and its score, a manual hide, or a flagged account. Scores are model signals, not certainty.
@@ -76,7 +76,7 @@ Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted ti
 
 ## Limitations
 
-- **False positives and misses.** The classifier targets nudity, pornography, sexualized imagery, and hentai. It can hide harmless media (swimwear, fitness, art, skin tones) and miss sensitive media, especially brief scenes in videos. Other sensitive categories depend on X's labels. X labels come from X or the poster and can be wrong too.
+- **False positives and misses.** The classifier targets nudity, pornography, and sexualized imagery, whether photographed, drawn, or 3D-rendered. It can hide harmless media (swimwear, fitness, art, and most of all drawings that are suggestive but not explicit) and miss sensitive media, especially brief scenes in videos. [Measured results](model/README.md#how-well-it-works). Other sensitive categories depend on X's labels. X labels come from X or the poster and can be wrong too.
 - **Known-domain blocking.** The adult-site list cannot know every adult page or new domain, and can include a harmless site. An unlocked setting can be turned off for a false positive; the block page never offers a bypass.
 - **X only.** Media protection covers x.com and twitter.com, not embedded posts on other sites, media files opened directly, or alternative X front-ends. X changes its pages and responses from time to time, which can break detection until Custos is updated. Custos avoids depending on X's markup details where it can (it finds media by its address on X's media servers, and reads X's data wherever the page gets it), and a [live check](tools/live/README.md) shows quickly what a change broke.
 - **Locks protect settings inside Custos.** They do not stop anyone from disabling or removing the add-on in the browser.
@@ -86,7 +86,7 @@ Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted ti
 
 Custos collects nothing. Settings, rules, locks, manual hides, marks, and reveal usage stay in your browser's extension storage. X media is scored on your device and discarded; account flags are kept only in page memory. The only network requests Custos makes are for media files from X's own servers. See the [privacy policy](PRIVACY.md) for details and a permission-by-permission explanation.
 
-The classifier runs in a background worker, never on X's page: on the GPU through WebGL when available (about 30 ms per image), otherwise through a bundled WebAssembly build (about 55 ms), and only as a last resort in plain JavaScript (about 1 s). Only media near the screen is checked, two items at a time, using small image variants.
+The classifier runs in a background worker, never on X's page: on the GPU through WebGL when available (8 to 17 ms per image on a desktop graphics card), otherwise through a bundled WebAssembly build (about 80 ms), and in plain JavaScript, which is slow, only as a last resort. Only media near the screen is checked, using small image variants. For a video Custos reads just the parts of its file that hold the frames it needs, about 150 KB for a typical clip.
 
 ## Building from source
 
@@ -103,7 +103,7 @@ npm run live            # run Custos in Zen or Firefox against the real x.com, l
 npm run live -- attach  # the same signed in, in your everyday Zen while you browse X
 ```
 
-`npm run build` bundles the classifier (`classifier-runtime.js`, `classifier-worker.js`) from `classifier-entry.js` and `classifier-worker-entry.js` with esbuild, copies the NSFWJS model and the TensorFlow.js WebAssembly binaries from `node_modules`, writes `sacred-art-list.js` from `assets/sacred-art/CREDITS.json`, and re-encodes the paintings at JPEG quality 82. Every other file is copied unchanged. No build step downloads anything.
+`npm run build` bundles the classifier (`classifier-runtime.js`, `classifier-worker.js`) from `classifier-entry.js` and `classifier-worker-entry.js` with esbuild, copies the classifier's model from `model/` and the TensorFlow.js WebAssembly binaries from `node_modules`, writes `sacred-art-list.js` from `assets/sacred-art/CREDITS.json`, and re-encodes the paintings at JPEG quality 82. Every other file is copied unchanged. No build step downloads anything.
 
 Maintainers refresh the adult-domain snapshot with `npm run update:adult-list` (or `-- <upstream-commit-sha>` for a pinned revision), then review the metadata, run the tests, and rebuild. The update script uses the development dependency `tldts`, which is not shipped. Release steps are in the [release checklist](RELEASE_CHECKLIST.md).
 
@@ -117,19 +117,21 @@ Maintainers refresh the adult-domain snapshot with `npm run update:adult-list` (
 | `popup.*`, `options.*`, `blocked.*` | Toolbar popup, settings page, block page |
 | `adult-sites.js`, `data/` | Local adult-domain matching and the bundled list |
 | `classifier-entry.js`, `classifier-worker-entry.js` | Classifier sources (bundled by the build) |
-| `x-verdict.js` | Score thresholds, sensitivity presets, “Not sensitive” eligibility |
+| `model/` | The classifier's model, [where it comes from, what Custos changed, and how well it works](model/README.md) |
+| `x-verdict.js` | Score thresholds, sensitivity presets, how a video's looks add up, “Not sensitive” eligibility |
 | `x-metadata.js` | Reads X labels, account flags, and video sources from X's responses |
-| `x-media-utils.js` | Video frame sampling helpers |
+| `x-video-frames.js` | Reads single frames out of a video file on X's servers |
+| `x-media-utils.js` | Small shared helpers: a cache of recent results, media addresses |
 | `x-protection-v2.js`, `x-protection-v3.css` | Media discovery, classification queue, covers, paintings, painting viewer |
 | `x-interactions.js` | Why hidden?, manual hides, hold-to-reveal, “Not sensitive” marks |
 | `x-user-controls.js` | Saved manual hides, the shared reveal allowance, and marks |
 | `x-profile-protection.js` | Session-only account flags, picture and banner blur, aliases, reply folding |
 | `catholic-quotes.js`, `assets/sacred-art/` | Quotes and the public-domain paintings with their credits |
 | `icons/` | Lowered-eye icon (`custos.svg`) with PNG exports |
-| `scripts/` | Build, package, model evaluation, and list update scripts |
+| `scripts/` | Build, package, model conversion and evaluation, and list update scripts |
 | `test/` | Automated tests (`npm test`) |
 | `tools/live/` | Live check against x.com: automated over WebDriver BiDi (`npm run live`), or in your everyday Zen (`npm run live -- attach`); not packaged |
 
 ## License and credits
 
-Custos is released under the [MIT License](LICENSE). It bundles NSFWJS (MIT), TensorFlow.js (Apache-2.0, with XNNPACK under BSD-3-Clause), and The Block List Project's list (Unlicense); the 361 paintings are public domain or CC0 from The Metropolitan Museum of Art, the Cleveland Museum of Art, the National Gallery of Art, and the Art Institute of Chicago. Details and license texts: [third-party notices](THIRD_PARTY_NOTICES.md) and `licenses/`.
+Custos is released under the [MIT License](LICENSE). It bundles an image classifier adapted from Owen Elliott's Image Safety Classifier (MIT), itself based on SwiftFormer (Apache-2.0), TensorFlow.js (Apache-2.0, with XNNPACK under BSD-3-Clause), and The Block List Project's list (Unlicense); the 361 paintings are public domain or CC0 from The Metropolitan Museum of Art, the Cleveland Museum of Art, the National Gallery of Art, and the Art Institute of Chicago. Details and license texts: [third-party notices](THIRD_PARTY_NOTICES.md) and `licenses/`.
