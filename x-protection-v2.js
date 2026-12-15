@@ -24,6 +24,10 @@ const directVideoProbeInFlight = new Map();
 const activeDetachedVideoProbes = new Set();
 const sacredArtByRoot = new WeakMap();
 const blockedPlaybackStateByMedia = new WeakMap();
+// The player X started last, if it was stopped only because its media was not
+// checked yet. X starts a player once and plays one at a time, so this one
+// would stay stopped for good.
+let interruptedPlayer = null;
 const rootRecords = new WeakMap();
 const rootDecisions = new WeakMap();
 const videoDecisionsByTweetId = new Map();
@@ -959,12 +963,19 @@ function mediaPlayersWithin(root) {
   ];
 }
 
-function blockMediaPlayback(player) {
+// Reasons of a verdict, as opposed to a check that failed.
+function verdictReason(reason) {
+  return reason === 'visual' || reason === 'metadata' || reason === 'manual' || reason === 'group';
+}
+
+function blockMediaPlayback(player, unchecked = false) {
   if (!blockedPlaybackStateByMedia.has(player)) {
     blockedPlaybackStateByMedia.set(player, {
       muted: player.muted,
     });
   }
+  if (unchecked && !player.paused) interruptedPlayer = player;
+  if (!unchecked && interruptedPlayer === player) interruptedPlayer = null;
   player.pause();
   player.muted = true;
 }
@@ -978,6 +989,20 @@ function restoreMediaPlayback(player) {
 
 function restoreRootPlayback(root) {
   for (const player of mediaPlayersWithin(root)) restoreMediaPlayback(player);
+}
+
+// Starts the interrupted player again once its media is shown, unless X would
+// have stopped it since: for another one, or when less than about half of it
+// is in view.
+function resumeInterrupted(root) {
+  const player = interruptedPlayer;
+  if (!player || !root.contains(player)) return;
+  interruptedPlayer = null;
+  const { top, bottom } = player.getBoundingClientRect();
+  const shown = Math.min(bottom, innerHeight) - Math.max(top, 0);
+  if (shown <= 0 || shown < Math.min(bottom - top, innerHeight) / 2 || document.visibilityState !== 'visible') return;
+  if ([...document.querySelectorAll('video')].some(other => !other.paused)) return;
+  player.play()?.catch?.(() => {});
 }
 
 // Like blocking follows the post's own media: a censored quoted card must not
@@ -1007,6 +1032,7 @@ function setRootState(root, state, reason) {
     untrackBlurSize(root);
     existing?.remove();
     clearOverlayHost(host);
+    resumeInterrupted(root);
     // Text comes back per tweet layer: a released quoted card restores its own
     // text without touching the quoting post. The protected element can live
     // outside the article (media viewer), so a release must also respect the
@@ -1030,7 +1056,7 @@ function setRootState(root, state, reason) {
   // shield. The notice (and the optional painting) is reserved for confirmed
   // verdicts; a failure verdict that will still be retried renders like the
   // pending state so a successful retry never pops a notice in and out.
-  const mature = reason === 'visual' || reason === 'metadata' || reason === 'manual' || reason === 'group';
+  const mature = verdictReason(reason);
   const willRetry = state === 'protected' && !mature && retryableReason.test(reason || '') &&
     (rootRecords.get(root)?.retries || 0) < retryDelaysMs.length;
   const shieldOnly = state === 'pending' || willRetry;
@@ -1074,7 +1100,7 @@ function setRootState(root, state, reason) {
   overlay.title = reason || '';
   if (!existing) host.appendChild(overlay);
   if (state === 'protected' && mature && reason !== 'manual') applyQuoteFor(root);
-  for (const player of mediaPlayersWithin(root)) blockMediaPlayback(player);
+  for (const player of mediaPlayersWithin(root)) blockMediaPlayback(player, !mature);
   updateLikeBlock(article);
   globalThis.TabCloserXInteractions?.decorate(root, state, reason);
 }
@@ -2372,13 +2398,14 @@ document.addEventListener('keydown', event => {
 }, true);
 document.addEventListener('play', event => {
   if (!(event.target instanceof HTMLMediaElement)) return;
+  if (interruptedPlayer !== event.target) interruptedPlayer = null;
   if (event.target.closest('[data-tabcloser-manual-post]')) { blockMediaPlayback(event.target); return; }
   const root = mediaRootFor(event.target);
   const rootState = root?.dataset.tabcloserMediaState;
   // Full mode is fail-closed (only verified-safe may play); labeled mode only
   // stops media that X's label explicitly protected.
   const blocked = mode === 'full' ? rootState !== 'safe' : rootState === 'pending' || rootState === 'protected';
-  if (blocked) blockMediaPlayback(event.target);
+  if (blocked) blockMediaPlayback(event.target, rootState !== 'protected' || !verdictReason(root.dataset.tabcloserMediaReason));
 }, true);
 
 browser.runtime.onMessage.addListener(message => {

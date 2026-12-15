@@ -2885,6 +2885,111 @@ test('a video that starts playing keeps its verdict while X rearranges the playe
   } finally { h.dom.window.close(); }
 });
 
+// Players as a browser runs them: play() and pause() count at once, and are
+// announced later. Each is 300 pixels high, from `top`, in a window of 768.
+const withPlayback = (window, top = () => 100) => {
+  const playing = new WeakSet();
+  const proto = window.HTMLMediaElement.prototype;
+  const announce = (player, name) => window.setTimeout(() => player.dispatchEvent(new window.Event(name)), 0);
+  Object.defineProperty(proto, 'paused', { configurable: true, get() { return !playing.has(this); } });
+  proto.play = function play() { if (this.paused) { playing.add(this); announce(this, 'play'); } return Promise.resolve(); };
+  proto.pause = function pause() { if (playing.delete(this)) announce(this, 'pause'); };
+  proto.getBoundingClientRect = function getBoundingClientRect() {
+    const y = top(this);
+    return { top: y, bottom: y + 300, left: 0, right: 500, width: 500, height: 300 };
+  };
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, get: () => window.__visibility || 'visible' });
+};
+
+// X starts a player once, as it comes into view, and plays one at a time.
+test('a video stopped only because it was still being checked goes on once it is found harmless', async () => {
+  const cases = {
+    'X started it': [{}, true],
+    'X started it and put it in the page at once': [{ insert: true }, true],
+    'X never started it': [{ start: false }, false],
+    'most of it has left the view': [{ meanwhile: h => { h.top = -200; } }, false],
+    'X has gone on to another': [{ meanwhile: (h, first, second) => { second.play(); } }, false],
+    'X goes on to another as the check ends': [{ atTheEnd: (first, second) => { second.play(); } }, false],
+    'the tab is in the background': [{ meanwhile: h => { h.window.__visibility = 'hidden'; } }, false],
+    'it is sensitive': [{ verdict: { verdict: 'protect', reason: 'visual', adultScore: 0.95 } }, false],
+  };
+  for (const [label, [{ start = true, insert = false, meanwhile, atTheEnd, verdict: found }, expected]] of Object.entries(cases)) {
+    let finish;
+    const view = { top: 100 };
+    const page = barePost('371', '7') + barePost('372', '8');
+    const h = await startCoordinator('<main>' + (insert ? '' : page) + '</main>', { ...bareOptions,
+      prepare: window => withPlayback(window, player => (/\/7\//.test(player.poster) ? view.top : 450)),
+      classify: message => (/\/7\//.test(message.url) ? new Promise(resolve => { finish = resolve; }) : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }) });
+    view.window = h.window;
+    try {
+      if (insert) h.window.document.querySelector('main').innerHTML = page;
+      const [first, second] = h.window.document.querySelectorAll('video');
+      if (start) first.play();
+      await flush(h.window, 12);
+      assert.deepEqual([bareState(h, '7'), first.paused, first.muted], ['pending,pending', true, true], label);
+      meanwhile?.(view, first, second);
+      await flush(h.window, 4);
+      finish(found || { verdict: 'safe', reason: 'visual', adultScore: 0.01 });
+      atTheEnd?.(first, second);
+      await flush(h.window, 20);
+      assert.equal(bareState(h, '7'), found ? 'protected,protected' : 'safe,safe', label);
+      assert.deepEqual([!first.paused, first.muted], [expected, !!found], label);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a video X started goes on also when its first check failed and the next one finds it harmless', async () => {
+  let checks = 0;
+  const h = await startCoordinator('<main></main>', { ...bareOptions,
+    prepare(window) { hurry(window); withPlayback(window); },
+    classify: () => ((checks += 1) === 1 ? { verdict: 'protect', reason: 'error' } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }) });
+  try {
+    h.window.document.querySelector('main').innerHTML = barePost('375', '7');
+    const video = h.window.document.querySelector('video');
+    const seen = new Set();
+    new h.window.MutationObserver(() => seen.add(bareState(h, '7'))).observe(h.window.document, { subtree: true, attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+    video.play();
+    await flush(h.window, 30);
+    assert.ok(seen.has('protected,protected'), 'covered after the failed check');
+    assert.deepEqual([bareState(h, '7'), video.paused], ['safe,safe', false]);
+  } finally { h.dom.window.close(); }
+});
+
+test('a playing video goes on after a change of settings covered it for a moment', async () => {
+  const h = await startCoordinator('<main>' + barePost('373', '7') + '</main>', { ...bareOptions, prepare: window => withPlayback(window) });
+  try {
+    const video = h.window.document.querySelector('video');
+    video.play();
+    await flush(h.window, 4);
+    const pauses = [];
+    video.addEventListener('pause', () => pauses.push(bareState(h, '7')));
+    await h.sendContentMessage({ type: 'xProtectionChanged', xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, blockLike: true } });
+    await flush(h.window, 20);
+    assert.deepEqual([pauses.length, bareState(h, '7'), video.paused], [1, 'safe,safe', false]);
+  } finally { h.dom.window.close(); }
+});
+
+test('Custos never starts a video it found sensitive, not even once a mark releases it', async () => {
+  const controls = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 2, safeMarksLeft: 2 };
+  const h = await startCoordinator('<main>' + barePost('374', '7') + '</main>', { ...bareOptions, interactions: true,
+    prepare(window) { withCommon(window); withPlayback(window); },
+    classify: () => borderlineVerdict, controlMessage: () => controls });
+  try {
+    const video = h.window.document.querySelector('video');
+    for (let time = 0; time < 2; time += 1) {
+      video.play();
+      await flush(h.window, 12);
+      assert.deepEqual([bareState(h, '7'), video.paused], ['protected,protected', true]);
+    }
+    await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, safeMarks: [{ key: '374|' + stillAddress('7'), video: true, active: true, activeAt: 1 }] } });
+    await flush(h.window, 12);
+    assert.deepEqual([bareState(h, '7'), video.paused], ['safe,safe', true]);
+    video.play();
+    await flush(h.window, 4);
+    assert.equal(video.paused, false, 'X or the user still can');
+  } finally { h.dom.window.close(); }
+});
+
 test('an icon put into a shown cell never leaves it covered, nor stands for its media', async () => {
   const icons = ['https://pbs.twimg.com/profile_images/1/a_normal.jpg', 'https://abs.twimg.com/emoji/v2/svg/1f600.svg', 'https://addon.example/badge.png'];
   for (const icon of icons) {

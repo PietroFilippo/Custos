@@ -61,6 +61,7 @@ This script does not evaluate video sampling/aggregation or live X labels/DOM be
 - Enable SafeSearch and search Google (including a country domain and image search), Bing images, DuckDuckGo, and Brave Search; each must load with its strict filter even after choosing a looser filter in the engine's own UI. Lock adult-site protection and confirm SafeSearch can still be switched off and on, while blocking itself cannot be switched off until expiry.
 - Recheck known mature videos in all three sensitivities. Confirm strong repeated evidence still blocks in Lenient and incomplete video checks retain flagged thumbnails.
 - On a slow connection (or with Firefox's network throttling), open a Media tab: videos stay covered until their frames are checked instead of appearing after a time-out.
+- On a slow connection, scroll a profile with harmless videos. A video that comes into view while its check still runs must start by itself once it is shown, and one you have scrolled past must not start. A video found sensitive never starts by itself.
 - Confirm an active X lock prevents increasing/enabling the reveal allowance but allows lowering it. Disabling/re-enabling never refills the allowance.
 - Confirm disabling unlocked protection restores pending/protected DOM and a lock prevents disabling.
 - Confirm scrolling and tab switching remain responsive with multiple visible media items.
