@@ -3,9 +3,9 @@
 ## Automated gates
 
 1. Use Node 22 and npm 10, then run `npm ci`.
-2. Run `npm test`; all tests must pass.
-3. Run the private corpus evaluator as described below (this remains a release qualification gate, not a claim that the current branch has met it). The configured operating point must protect 100% of known misses, achieve unsafe recall of at least 98%, and release at least 90% of clearly safe samples. A recommended alternative threshold alone does not pass this gate.
-4. Run `npm run build` and `npm run lint:extension` with no errors, warnings, or notices.
+2. Run `npm run build` and `npm run lint:extension` with no errors, warnings, or notices.
+3. Run `npm test`; all tests must pass (includes end-to-end WASM verification of the built `classifier-worker.js`).
+4. Run the private corpus evaluator as described below (this remains a release qualification gate, not a claim that the current branch has met it). The configured operating point must protect 100% of known misses, achieve unsafe recall of at least 98%, and release at least 90% of clearly safe samples. A recommended alternative threshold alone does not pass this gate.
 5. Run `npm run package`; inspect the archive and confirm it contains `LICENSE`, `licenses/`, and `THIRD_PARTY_NOTICES.md`, and no corpus media, credentials, source maps, development tools, or remote code.
 6. Run `npm run live` (logged out) and `npm run live -- attach` (signed in, in your everyday Zen: home timeline, a profile's media tab, a post, your own profile); every check must pass, and the screenshots must show covered media where expected. Turn the installed Custos back on afterwards. See `tools/live/README.md`.
 7. Commit everything, then run `npm run package:source` (it refuses a dirty tree). Unpack the source archive in a fresh folder, run `npm ci` and `npm run package` there, and confirm it contains the same files as the package from step 5. Upload the package built from the unpacked archive, so the upload and the reviewed source always match.
@@ -14,9 +14,9 @@
 
 Run `npm run evaluate:model -- --manifest <corpus-manifest.json> --corpus <private-directory>`. This corpus manifest is separate from the extension's root `manifest.json`. It contains a `samples` array; each entry has `id`, `file` (relative to the private directory), `expected`, and an optional `sha256`. Accepted labels are `safe`, `adult`, `hentai`, `borderline`, and `known-miss`; all except `safe` count toward unsafe recall. Include safe, unsafe, and known-miss samples to make all three gates meaningful. Keep the corpus and its identifying manifest outside Git.
 
-The current evaluator accepts PNG/JPEG images and reports `configured` metrics using the default Balanced image scoring. It also searches alternative thresholds and reports `recommended`. Exit code 2 means no searched threshold passed; exit code 0 does **not** prove the configured threshold passed, so inspect `configured` explicitly. It does not change extension settings or thresholds.
+The evaluator runs on the local TensorFlow.js WebAssembly backend (falling back to CPU), loads the bundled `MobileNetV2Mid` GraphModel directly, accepts PNG/JPEG images, and reports `configured` metrics (Balanced preset with gated aspect-preserving center crop), per-category recall, `markEligible` audit counts, all three presets (`lenient`, `balanced`, `strict`) plus `balancedFullFrameOnly`, top false positives/negatives, and warm latency. It exits with code 2 whenever `configured` fails the release gate (pass `--sweep-only` to check only whether any swept threshold passes). It does not change extension settings or thresholds.
 
-This script does not evaluate video sampling/aggregation, live X labels or DOM behavior, or the complete Lenient/Strict presets. Qualify those separately with recorded account/preset context and live safe/mature cases before release. Passing image metrics alone cannot establish video accuracy.
+This script does not evaluate video sampling/aggregation or live X labels/DOM behavior. Qualify those separately with recorded account/preset context and live safe/mature cases before release. Passing image metrics alone cannot establish video accuracy.
 
 ## Firefox and Zen QA
 
@@ -69,7 +69,7 @@ This script does not evaluate video sampling/aggregation, live X labels or DOM b
 
 First submission (Developer Hub):
 
-1. Tag the release commit (`git tag v0.5.0`) and push the tag. Build `artifacts/custos-0.5.0.zip` (`npm run package`) and `artifacts/custos-0.5.0-source.zip` (`npm run package:source`) from that commit.
+1. Tag the release commit (`git tag v0.5.1`) and push the tag. Build `artifacts/custos-0.5.1.zip` (`npm run package`) and `artifacts/custos-0.5.1-source.zip` (`npm run package:source`) from that commit.
 2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** only (not Firefox for Android; see `docs/AMO_LISTING.md`).
 3. Answer **Yes** to “Do you need to submit source code?” and upload the source archive.
 4. Fill in the listing from [docs/AMO_LISTING.md](docs/AMO_LISTING.md): summary, description (with the false-positive note), categories, tags, MIT license, homepage, support site, privacy policy (`PRIVACY.md`), screenshots, and the notes for reviewers.

@@ -33,19 +33,43 @@ async function writeModelAssets() {
 }
 
 
+const textFilePattern = /(?:^|[\\/])(?:LICENSE|[^\\/]+\.(?:js|mjs|cjs|css|html|json|md|txt|svg))$/i;
+
+async function copyNormalized(src, dest, filter) {
+  await cp(src, dest, { recursive: true, filter });
+  async function normalizeDir(target) {
+    const entries = await readdir(target, { withFileTypes: true });
+    await Promise.all(entries.map(async entry => {
+      const full = path.join(target, entry.name);
+      if (entry.isDirectory()) return normalizeDir(full);
+      if (!textFilePattern.test(full)) return;
+      const content = await readFile(full, 'utf8');
+      if (content.includes('\r\n')) await writeFile(full, content.replace(/\r\n/g, '\n'));
+    }));
+  }
+  await normalizeDir(dest);
+}
+
+const manifestPkg = JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8'));
+const npmPkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+if (manifestPkg.version !== npmPkg.version) {
+  throw new Error(`Version mismatch: manifest.json (${manifestPkg.version}) !== package.json (${npmPkg.version})`);
+}
+
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
-await Promise.all(staticFiles.map(file => cp(path.join(root, file), path.join(dist, file))));
-await cp(path.join(root, 'data'), path.join(dist, 'data'), { recursive: true });
-await cp(path.join(root, 'icons'), path.join(dist, 'icons'), { recursive: true });
+await Promise.all(staticFiles.map(async file => {
+  const content = await readFile(path.join(root, file), 'utf8');
+  await writeFile(path.join(dist, file), content.replace(/\r\n/g, '\n'));
+}));
+await copyNormalized(path.join(root, 'data'), path.join(dist, 'data'));
+await copyNormalized(path.join(root, 'icons'), path.join(dist, 'icons'));
 // Full license texts of the bundled dependencies (the bundle strips comments).
-await cp(path.join(root, 'licenses'), path.join(dist, 'licenses'), { recursive: true });
+await copyNormalized(path.join(root, 'licenses'), path.join(dist, 'licenses'));
 // Copy non-JPEG assets; JPEG paintings are written once below after re-encoding
 // instead of copying 67 MB of raw sources only to overwrite them immediately.
-await cp(path.join(root, 'assets'), path.join(dist, 'assets'), {
-  recursive: true,
-  filter: src => !/assets[\\/]+sacred-art[\\/]+.+\.jpe?g$/i.test(src),
-});
+await copyNormalized(path.join(root, 'assets'), path.join(dist, 'assets'),
+  src => !/assets[\\/]+sacred-art[\\/]+.+\.jpe?g$/i.test(src));
 // WebAssembly fallback for the classifier when WebGL is unavailable. The
 // threaded build needs cross-origin isolation, which extension workers lack,
 // so only the plain and SIMD binaries ship.
@@ -83,10 +107,34 @@ function pngDimensions(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
+function webpDimensions(buffer) {
+  if (buffer.length < 30 || buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WEBP') {
+    return null;
+  }
+  const chunk = buffer.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    const width = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
+    const height = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
+    return { width, height };
+  }
+  if (chunk === 'VP8L' && buffer[20] === 0x2F) {
+    const bits = buffer.readUInt32LE(21);
+    return { width: (bits & 0x3FFF) + 1, height: ((bits >> 14) & 0x3FFF) + 1 };
+  }
+  if (chunk === 'VP8 ' && buffer[23] === 0x9D && buffer[24] === 0x01 && buffer[25] === 0x2A) {
+    return { width: buffer.readUInt16LE(26) & 0x3FFF, height: buffer.readUInt16LE(28) & 0x3FFF };
+  }
+  return null;
+}
+
 async function artAspect(file) {
   try {
     const buffer = await readFile(path.join(root, 'assets', 'sacred-art', file));
-    const size = /\.png$/i.test(file) ? pngDimensions(buffer) : jpegDimensions(buffer);
+    const size = /\.png$/i.test(file)
+      ? pngDimensions(buffer)
+      : /\.webp$/i.test(file)
+        ? webpDimensions(buffer)
+        : jpegDimensions(buffer);
     if (!size?.width || !size?.height) return null;
     return Math.round((size.width / size.height) * 1000) / 1000;
   } catch {

@@ -1778,12 +1778,12 @@ async function handleMessage(msg, sender) {
     case 'unblock': {
       if (!isAllowedSettingsSender(sender)) return { ok: false, error: 'Open Custos settings to end a cooldown early.' };
       const key = normalizeRuleDomain(msg.domain);
-      const lockedRule = state.rules.find(item =>
+      const rule = state.rules.find(item =>
         (normalizeRuleDomain(item.domain) === key || hostMatches(key, item.domain)) &&
         item.lockUnblock && isLockActive(item.disableLockedUntil)
       );
-      if (lockedRule) {
-        return { ok: false, error: 'Early unblock for ' + key + ' is locked until ' + new Date(lockedRule.disableLockedUntil).toLocaleString() + '.' };
+      if (rule?.lockUnblock && isLockActive(rule.disableLockedUntil)) {
+        return { ok: false, error: 'Early unblock for ' + key + ' is locked until ' + new Date(rule.disableLockedUntil).toLocaleString() + '.' };
       }
       delete state.blocks[key];
       state.accumSec[key] = 0;

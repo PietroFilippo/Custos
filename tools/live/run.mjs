@@ -93,20 +93,12 @@ function hashTree(dir, hash = createHash('sha256'), sub = '') {
 const installedId = 'custos@pietrofilippo';
 const attachId = 'custos-live-test@pietrofilippo';
 function buildTestCopy(liveConfig) {
-  for (const generated of ['classifier-runtime.js', 'classifier-worker.js', 'sacred-art-list.js', 'models', 'wasm']) {
-    if (!existsSync(path.join(root, generated))) throw userFacing('Missing ' + generated + '; run `npm run build` first.');
+  const distDir = path.join(root, 'dist');
+  for (const required of ['manifest.json', 'classifier-runtime.js', 'classifier-worker.js', 'sacred-art-list.js', 'models', 'wasm']) {
+    if (!existsSync(path.join(distDir, required))) throw userFacing('Missing dist/' + required + '; run `npm run build` first.');
   }
   const target = mkdtempSync(path.join(tmpdir(), 'custos-live-ext-'));
-  const skip = new Set(['.git', 'node_modules', 'artifacts', 'design', 'dist', 'docs', 'test', 'tools', 'scripts', '.model-corpus', 'coverage']);
-  cpSync(root, target, {
-    recursive: true,
-    filter: source => {
-      const relative = path.relative(root, source);
-      if (!relative) return true;
-      const first = relative.split(path.sep)[0];
-      return !skip.has(first) && !first.startsWith('.env');
-    },
-  });
+  cpSync(distDir, target, { recursive: true });
   const manifest = JSON.parse(readFileSync(path.join(target, 'manifest.json'), 'utf8'));
   cpSync(path.join(here, 'bridge-background.js'), path.join(target, 'live-bridge-background.js'));
   cpSync(path.join(here, 'bridge-content.js'), path.join(target, 'live-bridge-content.js'));
@@ -183,6 +175,12 @@ function judge(page, bridge, browserApi) {
     const pending = media.filter(item => item.state === 'pending');
     const stuck = pending.filter(item => item.inView !== false);
     if (stuck.length) add('warn', 'Media decided', `${stuck.length} in view still pending after the wait${pending.length > stuck.length ? ` (and ${pending.length - stuck.length} further down the page)` : ''}`);
+    if (bridge.xProtection.model.enabled && bridge.classifier) {
+      const c = bridge.classifier;
+      const detail = `backend=${c.backend || 'unknown'}, requests=${c.requests}, cacheHits=${c.cacheHits}, safe=${c.safe}, protected=${c.protected}, errors=${c.errors}, timeouts=${c.timeouts}`;
+      if (c.errors > 0 || c.timeouts > 0) add('fail', 'Classifier health', detail);
+      else add('pass', 'Classifier health', detail);
+    }
   }
   // A cover the size of the screen hides the whole page and the buttons on it.
   const fullScreen = page.layers?.fullScreenCovers || [];
@@ -325,7 +323,7 @@ async function runAttach() {
   let token = existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() : '';
   if (!/^[0-9a-f]{32}$/.test(token)) {
     token = randomBytes(16).toString('hex');
-    writeFileSync(tokenFile, token + '\n');
+    writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
   }
 
   // Replace the test copy only when it changed, so a copy that is already
@@ -390,12 +388,15 @@ async function runAttach() {
     if (!authorized(request)) { response.writeHead(403, cors).end(); request.resume(); return; }
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     request.on('data', chunk => {
+      if (tooLarge) return;
       size += chunk.length;
-      if (size > 64 * 1024 * 1024) { response.writeHead(413, cors).end(); request.destroy(); return; }
+      if (size > 64 * 1024 * 1024) { tooLarge = true; response.writeHead(413, cors).end(); request.destroy(); return; }
       chunks.push(chunk);
     });
     request.on('end', () => {
+      if (tooLarge) return;
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { response.writeHead(400, cors).end(); return; }
       response.writeHead(204, cors).end();
@@ -441,6 +442,7 @@ Reports go to ${outDir}. Press Ctrl+C when you are done, then turn Custos back o
     if (!reports) console.log('\nNo report yet. Check that the test copy is loaded (step 2) and that an X tab is in front.');
   }, 90 * 1000);
   process.once('SIGINT', () => stop());
+  process.once('SIGTERM', () => stop());
   await stopped;
   clearTimeout(hint);
   server.close();

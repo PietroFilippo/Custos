@@ -34,10 +34,22 @@ export class BiDiSession {
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Set();
+    this.closed = false;
+    const rejectAll = reason => {
+      this.closed = true;
+      for (const { reject, timer } of this.pending.values()) {
+        clearTimeout(timer);
+        reject(new Error(reason));
+      }
+      this.pending.clear();
+    };
+    ws.addEventListener('close', () => rejectAll('WebDriver BiDi connection closed'));
+    ws.addEventListener('error', () => rejectAll('WebDriver BiDi socket error'));
     ws.addEventListener('message', event => {
       const message = JSON.parse(event.data);
       if (message.id && this.pending.has(message.id)) {
-        const { resolve, reject, method } = this.pending.get(message.id);
+        const { resolve, reject, method, timer } = this.pending.get(message.id);
+        clearTimeout(timer);
         this.pending.delete(message.id);
         if (message.type === 'error') reject(new Error(method + ': ' + message.error + ': ' + message.message));
         else resolve(message.result);
@@ -47,11 +59,21 @@ export class BiDiSession {
     });
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 30000) {
+    if (this.closed) return Promise.reject(new Error(method + ': WebDriver BiDi connection closed'));
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      this.pending.set(id, { resolve, reject, method });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(method + ': timed out after ' + timeoutMs + ' ms'));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, method, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
@@ -102,26 +124,31 @@ export async function launch({ browser = findBrowser(), profile, headless = true
   // (and the BiDi address it prints) attached until the browser closes.
   if (process.platform === 'win32') args.push('--wait-for-browser');
   const proc = spawn(browser, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '';
-  const wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('The browser did not start WebDriver BiDi in time.\n' + output.slice(-2000))), 45000);
-    const onData = chunk => {
-      output += chunk;
-      const match = output.match(/WebDriver BiDi listening on (ws:\/\/\S+)/);
-      if (match) { clearTimeout(timer); resolve(match[1]); }
-    };
-    proc.stderr.on('data', onData);
-    proc.stdout.on('data', onData);
-    proc.once('exit', code => { clearTimeout(timer); reject(new Error('The browser exited (' + code + ') before BiDi started. Is the profile in use?\n' + output.slice(-2000))); });
-  });
-  const ws = new WebSocket(wsUrl + '/session');
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', () => reject(new Error('Could not connect to ' + wsUrl)), { once: true });
-  });
-  const session = new BiDiSession(ws, proc);
-  await session.send('session.new', {
-    capabilities: { alwaysMatch: { acceptInsecureCerts: true, unhandledPromptBehavior: { default: 'ignore' } } },
-  });
-  return session;
+  try {
+    let output = '';
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('The browser did not start WebDriver BiDi in time.\n' + output.slice(-2000))), 45000);
+      const onData = chunk => {
+        output += chunk;
+        const match = output.match(/WebDriver BiDi listening on (ws:\/\/\S+)/);
+        if (match) { clearTimeout(timer); resolve(match[1]); }
+      };
+      proc.stderr.on('data', onData);
+      proc.stdout.on('data', onData);
+      proc.once('exit', code => { clearTimeout(timer); reject(new Error('The browser exited (' + code + ') before BiDi started. Is the profile in use?\n' + output.slice(-2000))); });
+    });
+    const ws = new WebSocket(wsUrl + '/session');
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', () => reject(new Error('Could not connect to ' + wsUrl)), { once: true });
+    });
+    const session = new BiDiSession(ws, proc);
+    await session.send('session.new', {
+      capabilities: { alwaysMatch: { acceptInsecureCerts: true, unhandledPromptBehavior: { default: 'ignore' } } },
+    });
+    return session;
+  } catch (error) {
+    try { proc.kill(); } catch {}
+    throw error;
+  }
 }

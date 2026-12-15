@@ -322,7 +322,7 @@ function setStatus(card, rule) {
   // Only rebuild action buttons when availability actually changes so 1 s ticks
   // never steal keyboard focus, drop in-flight clicks, or cancel armed confirms.
   const buttons = card.querySelector('.rule-buttons');
-  const unblockLocked = blockActive && rule.lockUnblock && locked;
+  const unblockLocked = blockActive && rule.lockUnblock && isLocked(rule.disableLockedUntil);
   const buttonKey = `${locked ? 'L' : 'U'}|${blockActive ? (unblockLocked ? 'BL' : 'BU') : 'N'}`;
   if (buttons.dataset.btnKey === buttonKey || buttons.querySelector('[data-armed="yes"]')) return;
   buttons.dataset.btnKey = buttonKey;

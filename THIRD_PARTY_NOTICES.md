@@ -2,9 +2,11 @@
 
 The production extension includes these locally bundled dependencies:
 
-- **NSFWJS 4.3.0** and its MobileNetV2Mid model assets — MIT License. Copyright Infinite Red, Inc. Source: <https://github.com/infinitered/nsfwjs>
-- **TensorFlow.js 4.22.0** — Apache License 2.0. Copyright The TensorFlow Authors. Source: <https://github.com/tensorflow/tfjs>
+- **NSFWJS 4.3.0** MobileNetV2Mid model assets — MIT License. Copyright Infinite Red, Inc. Source: <https://github.com/infinitered/nsfwjs>
+- **TensorFlow.js 4.22.0** (`@tensorflow/tfjs-core`, `@tensorflow/tfjs-converter`, `@tensorflow/tfjs-backend-webgl`, `@tensorflow/tfjs-backend-cpu`) — Apache License 2.0. Copyright The TensorFlow Authors. Source: <https://github.com/tensorflow/tfjs>
 - **TensorFlow.js WebAssembly backend 4.22.0** (`@tensorflow/tfjs-backend-wasm`, including its prebuilt `.wasm` binaries, which incorporate XNNPACK under the BSD 3-Clause License) — Apache License 2.0. Copyright The TensorFlow Authors. Source: <https://github.com/tensorflow/tfjs/tree/master/tfjs-backend-wasm>
+- **long 4.0.0** (transitive dependency of `@tensorflow/tfjs-converter`) — Apache License 2.0. Copyright Daniel Wirtz. Source: <https://github.com/dcodeIO/long.js>
+- **seedrandom 3.0.5** (transitive dependency of `@tensorflow/tfjs-core`) — MIT License. Copyright David Bau. Source: <https://github.com/davidbau/seedrandom>
 
 The full license texts ship with the extension in `licenses/` (`NSFWJS-MIT.txt`, `TensorFlow.js-Apache-2.0.txt`, `XNNPACK-BSD-3-Clause.txt`). TensorFlow.js publishes no NOTICE file. No dependency is loaded remotely at runtime.
 

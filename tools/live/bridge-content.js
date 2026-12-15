@@ -19,10 +19,12 @@
     const found = [];
     for (const element of document.querySelectorAll('img[src], video')) {
       if (element.closest(custosUi)) continue;
-      let url;
-      try { url = new URL(element.currentSrc || element.src || element.poster || ''); } catch { continue; }
       const isVideo = element.tagName === 'VIDEO';
-      if (!isVideo && !(url.hostname === 'pbs.twimg.com' && mediaPath.test(url.pathname))) continue;
+      let url = null;
+      try { url = new URL(element.currentSrc || element.src || element.poster || ''); } catch {
+        if (!isVideo) continue;
+      }
+      if (!isVideo && !(url?.hostname === 'pbs.twimg.com' && mediaPath.test(url.pathname))) continue;
       const rect = element.getBoundingClientRect();
       if (rect.width < 40 || rect.height < 40) continue;
       let where = isVideo ? 'video' : url.pathname;
@@ -247,7 +249,7 @@
       answer(reply);
       return;
     }
-    request(message).then(answer);
+    ask(message).then(answer);
   });
 
   // Attach mode: report each page once it has settled, again after scrolling

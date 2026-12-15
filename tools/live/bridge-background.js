@@ -168,7 +168,9 @@
     const background = {
       ok: true,
       xProtection: state.xProtection,
-      classifier: typeof xClassifierDiagnostics === 'object' ? xClassifierDiagnostics : null,
+      classifier: typeof xClassifierDiagnostics === 'object'
+        ? { ...xClassifierDiagnostics, backend: typeof TabCloserClassifier === 'object' ? TabCloserClassifier.backend?.() || 'unknown' : 'unknown' }
+        : null,
       metadataDeliveries: metadataDeliveries.filter(item => item.time >= since && item.tabId === tab.id),
       // This navigation, and everything since the tab loaded: X can show a
       // page it has seen before from its cache, without sending data again.
@@ -230,7 +232,9 @@
       return {
         ok: true,
         xProtection: state.xProtection,
-        classifier: typeof xClassifierDiagnostics === 'object' ? xClassifierDiagnostics : null,
+        classifier: typeof xClassifierDiagnostics === 'object'
+        ? { ...xClassifierDiagnostics, backend: typeof TabCloserClassifier === 'object' ? TabCloserClassifier.backend?.() || 'unknown' : 'unknown' }
+        : null,
         metadataDeliveries: metadataDeliveries.filter(item => item.time >= since),
         // Per tab: payloads Custos read (GraphQL and server-rendered) and the posts it recognized in them.
         xData: typeof xDataHealth === 'object' ? Object.fromEntries(xDataHealth) : null,
