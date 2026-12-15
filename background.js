@@ -23,6 +23,7 @@ const state = {
 };
 
 let closeTimer = null;
+let stateReadyPromise = null;
 let bootPromise = null;
 let stateQueue = Promise.resolve();
 let closeTimerGeneration = 0;
@@ -283,52 +284,71 @@ async function enforceAdultSites() {
 // request already asks for it. DuckDuckGo's HTML and Lite versions post the
 // query in the form body, so it is carried into the redirect URL.
 const safeSearchRules = [
-  { host: /^(?:www\.)?google\.(?:com|[a-z]{2,3}|com?\.[a-z]{2})$/, path: /^\/search$/, key: 'safe', value: 'active' },
-  { host: /^(?:www\.)?bing\.com$/, path: /^\/(?:images\/|videos\/)?search$/, key: 'adlt', value: 'strict' },
-  { host: /^(?:html\.|lite\.)?duckduckgo\.com$/, path: /^\/(?:html\/?|lite\/?)?$/, key: 'kp', value: '1', needsQuery: true },
-  { host: /^search\.brave\.com$/, path: /^\/(?:search|images|videos|news)$/, key: 'safesearch', value: 'strict' },
+  { host: /^(?:(?:www|images|m|encrypted)\.)?google\.(?:com|[a-z]{2,3}|com?\.[a-z]{2})$/, path: /^\/search\/?$/, key: 'safe', value: 'active' },
+  { host: /^(?:(?:www|m|cn)\.)?bing\.com$/, path: /^\/(?:images\/|videos\/)?search\/?$/, key: 'adlt', value: 'strict' },
+  { host: /^(?:(?:www|start|html|lite)\.)?duckduckgo\.com$/, path: /^\/(?:html\/?|lite\/?)?$/, key: 'kp', value: '1', needsQuery: true },
+  { host: /^search\.brave\.com$/, path: /^\/(?:search|images|videos|news)\/?$/, key: 'safesearch', value: 'strict' },
 ];
 function safeSearchUrl(value, formData) {
   let url;
   try { url = new URL(value); } catch { return null; }
   const host = url.hostname.toLowerCase();
-  const rule = safeSearchRules.find(candidate => candidate.host.test(host) && candidate.path.test(url.pathname));
+  const pathname = url.pathname.toLowerCase();
+  const rule = safeSearchRules.find(candidate => candidate.host.test(host) && candidate.path.test(pathname));
   if (!rule) return null;
   if (rule.needsQuery && !url.searchParams.has('q')) {
     const postedQuery = formData?.q?.[0];
     if (typeof postedQuery !== 'string' || !postedQuery) return null;
     url.searchParams.set('q', postedQuery);
-  } else if (url.searchParams.get(rule.key) === rule.value) {
-    return null;
+  } else {
+    // Reject duplicate query parameters such as ?safe=active&safe=off where a
+    // backend may honor the last value while .get() only inspects the first.
+    const values = url.searchParams.getAll(rule.key);
+    if (values.length === 1 && values[0] === rule.value) return null;
   }
   url.searchParams.set(rule.key, rule.value);
   return url.href;
 }
 
+function checkAdultAndSafeSearchSync(details) {
+  const domain = adultSiteDomain(details.url);
+  if (domain) return details.type === 'sub_frame' ? { cancel: true } : { redirectUrl: adultBlockedUrl(domain) };
+  const safeSearch = state.adultSites.safeSearch && details.type === 'main_frame' ? safeSearchUrl(details.url, details.requestBody?.formData) : null;
+  return safeSearch ? { redirectUrl: safeSearch } : {};
+}
+
 // Firefox holds navigation while the event page loads its bundled list. Do not
-// enqueue this on stateQueue: a pending settings/tabs update may depend on it.
-browser.webRequest.onBeforeRequest.addListener(async details => {
+// enqueue this on stateQueue or wait for X tab restoration: once state (and,
+// if enabled, the list) are in memory, return synchronously without allocating
+// a Promise on every frame load.
+browser.webRequest.onBeforeRequest.addListener(details => {
   // "x.com." is "x.com": load the canonical host so no protection is skipped.
   if (details.type === 'main_frame') {
     try {
       const url = new URL(details.url);
       if (url.hostname.endsWith('.')) {
-        url.hostname = url.hostname.replace(/\.+$/, '');
-        return { redirectUrl: url.href };
+        const stripped = url.hostname.replace(/\.+$/, '');
+        if (stripped && stripped !== url.hostname) {
+          url.hostname = stripped;
+          return { redirectUrl: url.href };
+        }
       }
     } catch {}
   }
-  if (bootPromise) await bootPromise;
-  if (!state.adultSites.enabled) return {};
-  const domain = adultSiteDomain(details.url);
-  if (domain) return details.type === 'sub_frame' ? { cancel: true } : { redirectUrl: adultBlockedUrl(domain) };
-  const safeSearch = state.adultSites.safeSearch && details.type === 'main_frame' ? safeSearchUrl(details.url, details.requestBody?.formData) : null;
-  if (safeSearch) return { redirectUrl: safeSearch };
-  // A broken installed list must not silently disable an active locked policy.
-  if (!adultList && !await loadAdultList()) return details.type === 'sub_frame'
-    ? { cancel: true } : { redirectUrl: adultBlockedUrl(hostFromUrl(details.url) || '') + '&unavailable=1' };
-  const retried = adultSiteDomain(details.url);
-  return retried ? details.type === 'sub_frame' ? { cancel: true } : { redirectUrl: adultBlockedUrl(retried) } : {};
+  if (stateLoaded) {
+    if (!state.adultSites.enabled) return {};
+    if (adultList) return checkAdultAndSafeSearchSync(details);
+  }
+  return (async () => {
+    if (stateReadyPromise) await stateReadyPromise;
+    else if (bootPromise) await bootPromise;
+    if (!state.adultSites.enabled) return {};
+    if (adultList) return checkAdultAndSafeSearchSync(details);
+    // A broken installed list must not silently disable an active locked policy.
+    if (!await loadAdultList()) return details.type === 'sub_frame'
+      ? { cancel: true } : { redirectUrl: adultBlockedUrl(hostFromUrl(details.url) || '') + '&unavailable=1' };
+    return checkAdultAndSafeSearchSync(details);
+  })();
 }, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] }, ['blocking', 'requestBody']);
 
 function findBlock(host) {
@@ -353,16 +373,22 @@ async function clearCloseTimer() {
     clearTimeout(closeTimer);
     closeTimer = null;
   }
-  await browser.alarms.clear('autoclose').catch(() => {});
+  await Promise.all([
+    browser.alarms.clear('autoclose').catch(() => {}),
+    browser.alarms.clear('commit').catch(() => {}),
+  ]);
 }
 
 async function scheduleClose(remainingSec) {
   await clearCloseTimer();
   const generation = closeTimerGeneration;
-  const ms = Math.max(0, remainingSec * 1000);
+  const ms = Math.min(2147483647, Math.max(0, remainingSec * 1000));
   closeTimer = setTimeout(() => enqueueStateChange(() => {
     if (generation === closeTimerGeneration) return fireClose();
   }), ms);
+  // Periodic safety commit only while a tracked site is actively focused so
+  // idle sessions let the MV3 event page suspend cleanly.
+  browser.alarms.create('commit', { periodInMinutes: 0.5 });
   // Backup alarm in case event page unloads (Firefox MV3 allows 0.5 min minimum)
   if (remainingSec >= 30) {
     browser.alarms.create('autoclose', { delayInMinutes: remainingSec / 60 });
@@ -376,7 +402,9 @@ async function commitFocusElapsed() {
     state.accumSec[state.focus.domain] =
       (state.accumSec[state.focus.domain] ?? 0) + elapsed;
     state.focus.enteredAt = now;
+    return elapsed > 0;
   }
+  return false;
 }
 
 async function fireClose() {
@@ -414,7 +442,7 @@ async function triggerAutoClose(domainKey) {
 }
 
 async function handleFocusChange() {
-  await commitFocusElapsed();
+  const dirty = await commitFocusElapsed();
   state.focus = { tabId: null, domain: null, enteredAt: null };
   await clearCloseTimer();
 
@@ -427,7 +455,7 @@ async function handleFocusChange() {
     if (adultDomain) {
       await browser.tabs.update(tab.id, { url: adultBlockedUrl(adultDomain) }).catch(() => {});
       state.focus = { tabId: null, domain: null, enteredAt: null };
-      await persist();
+      if (dirty) await persist();
       return;
     }
     const blk = findBlock(host);
@@ -438,7 +466,7 @@ async function handleFocusChange() {
       );
       try { await browser.tabs.update(tab.id, { url }); } catch {}
       state.focus = { tabId: null, domain: null, enteredAt: null };
-      await persist();
+      if (dirty) await persist();
       return;
     }
   }
@@ -450,7 +478,7 @@ async function handleFocusChange() {
     const remaining = rule.closeAfterSec - accum;
     if (remaining <= 0) {
       state.focus = { tabId: null, domain: null, enteredAt: null };
-      await persist();
+      if (dirty) await persist();
       await triggerAutoClose(key);
       // Closing the active tab can expose a different tracked site.
       await handleFocusChange();
@@ -461,15 +489,20 @@ async function handleFocusChange() {
   } else {
     state.focus = { tabId: null, domain: null, enteredAt: null };
   }
-  await persist();
+  if (dirty) await persist();
 }
 
 // === Event listeners ===
 browser.tabs.onActivated.addListener(() => enqueueStateChange(handleFocusChange));
-browser.windows.onFocusChanged.addListener(() => enqueueStateChange(handleFocusChange));
-browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+browser.windows?.onFocusChanged?.addListener(() => enqueueStateChange(handleFocusChange));
+const onTabUpdated = (tabId, changeInfo, tab) => {
   if (changeInfo.url && tab.active) return enqueueStateChange(handleFocusChange);
-});
+};
+try {
+  browser.tabs.onUpdated.addListener(onTabUpdated, { properties: ['url'] });
+} catch {
+  browser.tabs.onUpdated.addListener(onTabUpdated);
+}
 browser.tabs.onRemoved.addListener(tabId => enqueueStateChange(async () => {
   if (state.focus.tabId === tabId) {
     await handleFocusChange();
@@ -563,18 +596,20 @@ function collectXPayloads(healthKey, payloads, { source, operation = null, focal
   let tweets = 0;
   const profileActive = xProfileActive();
   for (const payload of payloads) {
-    const media = TabCloserXMetadata.extractSensitiveMedia(payload);
-    const videoSources = TabCloserXMetadata.directVideoSources(payload);
-    metadata.urls.push(...media.urls);
-    metadata.tweetIds.push(...media.tweetIds);
-    Object.assign(metadata.videoSourcesByTweetId, videoSources.byTweet);
-    Object.assign(metadata.videoSourcesByPoster, videoSources.byPoster);
-    tweets += TabCloserXMetadata.countTweets(payload);
-    if (debug) regionalTweetIds.push(...TabCloserXMetadata.extractAgeVerificationTweetIds(payload));
+    const bundle = TabCloserXMetadata.extractPayloadBundle(payload, {
+      includeAccounts: profileActive,
+      includeAgeVerification: debug,
+    });
+    metadata.urls.push(...bundle.urls);
+    metadata.tweetIds.push(...bundle.tweetIds);
+    Object.assign(metadata.videoSourcesByTweetId, bundle.videoSources.byTweet);
+    Object.assign(metadata.videoSourcesByPoster, bundle.videoSources.byPoster);
+    tweets += bundle.tweets;
+    if (debug) regionalTweetIds.push(...bundle.ageVerificationTweetIds);
     // Account flags go only to this tab's page memory; nothing is stored.
     if (profileActive) {
-      metadata.accounts.push(...TabCloserXMetadata.extractAccounts(payload));
-      metadata.viewerHandle ??= TabCloserXMetadata.extractViewerHandle(payload) || undefined;
+      metadata.accounts.push(...bundle.accounts);
+      metadata.viewerHandle ??= bundle.viewerHandle || undefined;
     }
   }
   metadata.urls = [...new Set(metadata.urls)];
@@ -736,13 +771,22 @@ browser.webRequest.onBeforeRequest.addListener(
 );
 
 // === Local X / Twitter mature-media classification ===
-const xClassifierCache = new TabCloserXMediaUtils.LruCache(500);
+const xClassifierCache = new TabCloserXMediaUtils.LruCache(2000);
+// Raw 5-class scores keyed by MODEL_VERSION + normalized URL: independent of
+// DOM fingerprint, image/poster tag, and sensitivity preset so remounts,
+// quote cards, and preset changes never re-fetch or re-run inference.
+const xClassifierScoreCache = new TabCloserXMediaUtils.LruCache(2000);
 const xClassifierDiagnostics = { requests: 0, cacheHits: 0, safe: 0, protected: 0, errors: 0, timeouts: 0 };
-let xClassifierQueue = Promise.resolve();
+const xClassifierQueue = [];
+const maxConcurrentXInferences = 4;
+let activeXInferences = 0;
 const xClassifierInFlight = new Map();
+const xClassifierUrlInFlight = new Map();
 const xMediaLoadQueue = [];
-const maxConcurrentXMediaLoads = 4;
+const maxConcurrentXMediaLoads = 6;
 let activeXMediaLoads = 0;
+let classifierCanvas = null;
+let classifierCanvasContext = null;
 
 function isXPageUrl(value) {
   try {
@@ -764,10 +808,22 @@ function isApprovedXMediaUrl(value) {
   }
 }
 
+function drainXClassifierQueue() {
+  while (activeXInferences < maxConcurrentXInferences && xClassifierQueue.length) {
+    const task = xClassifierQueue.shift();
+    activeXInferences += 1;
+    Promise.resolve().then(task.work).then(task.resolve, task.reject).finally(() => {
+      activeXInferences -= 1;
+      drainXClassifierQueue();
+    });
+  }
+}
+
 function enqueueXClassification(work) {
-  const result = xClassifierQueue.then(work, work);
-  xClassifierQueue = result.catch(() => {});
-  return result;
+  return new Promise((resolve, reject) => {
+    xClassifierQueue.push({ work, resolve, reject });
+    drainXClassifierQueue();
+  });
 }
 
 function drainXMediaLoadQueue() {
@@ -788,12 +844,32 @@ function enqueueXMediaLoad(work) {
   });
 }
 
+function getClassifierCanvasContext(size) {
+  if (!classifierCanvas || classifierCanvas.width !== size || classifierCanvas.height !== size) {
+    classifierCanvas = document.createElement('canvas');
+    classifierCanvas.width = size;
+    classifierCanvas.height = size;
+    classifierCanvasContext = classifierCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!classifierCanvasContext) throw new Error('canvas is unavailable');
+  return classifierCanvasContext;
+}
+
 function preferredXFetchUrl(value) {
   // The model only sees 224px; never download the full-resolution variant.
+  // /media/ supports 360x360 (~4-10x smaller than medium/large/900x900);
+  // other pbs.twimg.com paths safely downscale to small.
   try {
     const url = new URL(value);
-    if (url.hostname === 'pbs.twimg.com' && /^(large|medium|orig|4096x4096)$/.test(url.searchParams.get('name') || '')) {
-      url.searchParams.set('name', 'small');
+    if (url.hostname === 'pbs.twimg.com') {
+      const name = url.searchParams.get('name') || '';
+      if (url.pathname.startsWith('/media/')) {
+        if (!name || /^(?:large|medium|orig|4096x4096|900x900|small)$/i.test(name)) {
+          url.searchParams.set('name', '360x360');
+        }
+      } else if (/^(?:large|medium|orig|4096x4096|900x900)$/i.test(name)) {
+        url.searchParams.set('name', 'small');
+      }
     }
     return url.href;
   } catch {
@@ -813,28 +889,33 @@ async function fetchXMediaBlob(fetchUrl, cache, signal) {
   return blob;
 }
 
+async function decodeResizedBitmap(blob, size) {
+  try {
+    return await createImageBitmap(blob, { resizeWidth: size, resizeHeight: size, resizeQuality: 'medium' });
+  } catch {
+    return createImageBitmap(blob);
+  }
+}
+
 async function imageDataFromXUrl(value) {
   if (!isApprovedXMediaUrl(value)) throw new Error('unapproved media URL');
+  const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
   const fetchUrl = preferredXFetchUrl(value);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
     let bitmap;
     try {
-      bitmap = await createImageBitmap(await fetchXMediaBlob(fetchUrl, 'force-cache', controller.signal));
+      bitmap = await decodeResizedBitmap(await fetchXMediaBlob(fetchUrl, 'force-cache', controller.signal), size);
     } catch (error) {
       if (controller.signal.aborted) throw error;
-      // A stale or truncated cache entry decodes as "object no longer usable";
-      // retry once bypassing the HTTP cache before failing closed.
-      bitmap = await createImageBitmap(await fetchXMediaBlob(fetchUrl, 'reload', controller.signal));
+      // Retry bypassing cache, falling back to the original URL if the resized
+      // variant was rejected by the CDN.
+      const fallbackUrl = fetchUrl !== value ? value : fetchUrl;
+      bitmap = await decodeResizedBitmap(await fetchXMediaBlob(fallbackUrl, 'reload', controller.signal), size);
     }
     try {
-      const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      if (!context) throw new Error('canvas is unavailable');
+      const context = getClassifierCanvasContext(size);
       context.drawImage(bitmap, 0, 0, size, size);
       return context.getImageData(0, 0, size, size);
     } finally {
@@ -857,6 +938,21 @@ function imageDataFromFrameMessage(msg) {
   return new ImageData(new Uint8ClampedArray(pixels), size, size);
 }
 
+function decisionResultFromScores(scores, sensitivity) {
+  const preset = TabCloserXVerdict.presetValues(sensitivity);
+  const predictions = Object.entries(scores).map(([className, probability]) => ({ className, probability }));
+  const decided = TabCloserXVerdict.decidePredictions(predictions, preset.threshold, preset.sexyWeight, preset.hentaiSolo);
+  return {
+    verdict: decided.verdict,
+    reason: decided.reason,
+    adultScore: Number.isFinite(decided.adultScore) ? decided.adultScore : null,
+    scores: decided.scores,
+    sensitivity,
+    threshold: preset.threshold,
+    modelVersion: TabCloserXVerdict.MODEL_VERSION,
+  };
+}
+
 async function classifyXMedia(msg, sender) {
   if (!state.xProtection.model.enabled || !isXPageUrl(sender?.tab?.url || sender?.url || '')) {
     return { verdict: 'protect', reason: 'invalid', modelVersion: TabCloserXVerdict.MODEL_VERSION };
@@ -870,8 +966,35 @@ async function classifyXMedia(msg, sender) {
     xClassifierDiagnostics.cacheHits += 1;
     return cached;
   }
+  const isFreshMark = mediaKey.startsWith('mark|');
+  const normalizedUrl = msg.kind === 'url' && typeof msg.url === 'string'
+    ? (TabCloserXMetadata.normalizeMediaUrl(msg.url) || msg.url)
+    : null;
+  const scoreKey = !isFreshMark && normalizedUrl ? TabCloserXVerdict.MODEL_VERSION + '|' + normalizedUrl : null;
+  if (scoreKey) {
+    const cachedScores = xClassifierScoreCache.get(scoreKey);
+    if (cachedScores) {
+      const result = decisionResultFromScores(cachedScores, sensitivity);
+      xClassifierCache.set(cacheKey, result);
+      xClassifierDiagnostics.cacheHits += 1;
+      return result;
+    }
+  }
   const inFlight = xClassifierInFlight.get(cacheKey);
   if (inFlight) return inFlight;
+  if (scoreKey) {
+    const sharedUrlJob = xClassifierUrlInFlight.get(scoreKey);
+    if (sharedUrlJob) {
+      const shared = await sharedUrlJob;
+      if (shared?.scores && shared.reason === 'visual') {
+        const adapted = shared.sensitivity === sensitivity ? shared : decisionResultFromScores(shared.scores, sensitivity);
+        xClassifierCache.set(cacheKey, adapted);
+        xClassifierDiagnostics.cacheHits += 1;
+        return adapted;
+      }
+      return shared;
+    }
+  }
 
   xClassifierDiagnostics.requests += 1;
   const job = (async () => {
@@ -895,6 +1018,9 @@ async function classifyXMedia(msg, sender) {
         modelVersion: TabCloserXVerdict.MODEL_VERSION,
       };
       xClassifierCache.set(cacheKey, result);
+      if (scoreKey && result.reason === 'visual' && result.scores) {
+        xClassifierScoreCache.set(scoreKey, result.scores);
+      }
       if (result.verdict === 'safe') xClassifierDiagnostics.safe += 1;
       else xClassifierDiagnostics.protected += 1;
       return result;
@@ -911,10 +1037,12 @@ async function classifyXMedia(msg, sender) {
     }
   })();
   xClassifierInFlight.set(cacheKey, job);
+  if (scoreKey) xClassifierUrlInFlight.set(scoreKey, job);
   try {
     return await job;
   } finally {
     if (xClassifierInFlight.get(cacheKey) === job) xClassifierInFlight.delete(cacheKey);
+    if (scoreKey && xClassifierUrlInFlight.get(scoreKey) === job) xClassifierUrlInFlight.delete(scoreKey);
   }
 }
 
@@ -985,11 +1113,7 @@ function videoFramePixels(video, crop) {
   const side = Math.min(width, height);
   if (crop && (!side || Math.max(width, height) / side < 1.3)) return null;
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) throw new Error('canvas is unavailable');
+  const context = getClassifierCanvasContext(size);
   if (crop) context.drawImage(video, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
   else context.drawImage(video, 0, 0, size, size);
   return context.getImageData(0, 0, size, size);
@@ -1152,6 +1276,7 @@ async function handleXControlMessage(msg, sender, verified = null) {
 
 // Menus persist across MV3 event-page restarts; create only on installation/update.
 browser.runtime.onInstalled?.addListener(async () => {
+  if (!browser.menus) return;
   await browser.menus.removeAll();
   browser.menus.create({ id: 'tabcloser-hide-text', title: 'Custos: hide this post’s text', contexts: ['all'], documentUrlPatterns: xTabUrlPatterns });
   browser.menus.create({ id: 'tabcloser-hide-media', title: 'Custos: hide this image / video', contexts: ['all'], documentUrlPatterns: xTabUrlPatterns });
@@ -1408,7 +1533,9 @@ async function handleMessage(msg, sender) {
     case 'getXProtectionDiagnostics':
       return {
         ...xClassifierDiagnostics,
+        backend: TabCloserClassifier.backend?.() || 'unknown',
         cacheSize: xClassifierCache.size,
+        scoreCacheSize: xClassifierScoreCache.size,
         inFlightRequests: xClassifierInFlight.size,
         queuedMediaLoads: xMediaLoadQueue.length,
         activeMediaLoads: activeXMediaLoads,
@@ -1467,15 +1594,20 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
 });
 
 // === Boot ===
-bootPromise = (async () => {
+stateReadyPromise = (async () => {
   await loadState();
   stateLoaded = true;
-  if (state.adultSites.enabled) await loadAdultList();
-  if (state.xProtection.model.enabled) TabCloserClassifier.warmUp();
-  await ensureExistingXTabsProtected();
-  await scheduleSafeMarkAlarm();
-  // Periodic safety commit (0.5 min = Firefox MV3 minimum for installed addons)
-  browser.alarms.create('commit', { periodInMinutes: 0.5 });
-  await enforceAdultSites();
-  await handleFocusChange();
+})();
+bootPromise = (async () => {
+  try {
+    await stateReadyPromise;
+    if (state.adultSites.enabled) await loadAdultList();
+    if (state.xProtection.model.enabled) TabCloserClassifier.warmUp();
+    await ensureExistingXTabsProtected();
+    await scheduleSafeMarkAlarm();
+    await enforceAdultSites();
+    await handleFocusChange();
+  } catch (error) {
+    console.warn('[Custos] Background startup error', error);
+  }
 })();

@@ -642,3 +642,43 @@ test('X 2026: server-rendered page data is answered in the reply, even before Fi
   assert.equal((await off.send({ type: 'xPagePayloads', scripts: [script] }, { url: 'https://x.com/home' })).metadata, null,
     'nothing is read while X protection is off');
 });
+
+test('URL score caching avoids duplicate inference across DOM fingerprints and sensitivity changes, while fresh marks still re-score', async () => {
+  let calls = 0;
+  const scores = { Drawing: 0.05, Hentai: 0.01, Neutral: 0.72, Porn: 0.1, Sexy: 0.12 };
+  const h = await start({
+    xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, safeMarksPerDay: 2 },
+    classify: () => {
+      calls += 1;
+      return { verdict: 'safe', reason: 'visual', adultScore: 0.16, scores };
+    },
+  });
+  const url = 'https://pbs.twimg.com/media/SHARED123?format=jpg&name=large';
+  const first = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: '100|images=1,videos=0|image|https://pbs.twimg.com/media/SHARED123', url }, xSender);
+  assert.equal(first.verdict, 'safe');
+  assert.equal(calls, 1);
+  // Different DOM fingerprint & image/poster prefix for the same normalized URL reuses raw scores:
+  const second = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: '200|images=1,videos=1|poster|https://pbs.twimg.com/media/SHARED123', url: 'https://pbs.twimg.com/media/SHARED123.jpg?name=900x900' }, xSender);
+  assert.equal(second.verdict, 'safe');
+  assert.equal(calls, 1, 'same normalized URL must reuse cached model scores');
+  // Switching to strict re-evaluates thresholds from cached raw scores without re-running inference:
+  assert.equal((await h.send({ type: 'saveXProtection', sensitivity: 'strict' }, settingsSender)).ok, true);
+  const strictRes = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: '300|images=1,videos=0|image|https://pbs.twimg.com/media/SHARED123', url }, xSender);
+  assert.equal(strictRes.verdict, 'protect', 'borderline scores protect under strict preset');
+  assert.equal(calls, 1, 'preset switch re-decides from cached raw scores');
+  // Mark verification bypasses the score cache and runs a fresh check:
+  await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: 'mark|100|https://pbs.twimg.com/media/SHARED123', url }, xSender);
+  assert.equal(calls, 2, 'mark verification must always re-score freshly');
+});
+
+test('SafeSearch rejects duplicate query parameters and case/trailing-slash bypasses, and onBeforeRequest stays synchronous when idle', async () => {
+  const h = await start();
+  // When adult blocking is off and state is loaded, onBeforeRequest returns synchronously (not a Promise):
+  const idleResult = h.events.adultRequest({ type: 'main_frame', url: 'https://example.org/' });
+  assert.equal(typeof idleResult?.then, 'undefined', 'disabled adult blocking should return synchronously without Promise allocation');
+  assert.equal((await h.send({ type: 'saveAdultSites', enabled: true, safeSearch: true }, settingsSender)).ok, true);
+  assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://www.google.com/search?q=test&safe=active&safe=off' })).redirectUrl, 'https://www.google.com/search?q=test&safe=active');
+  assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://www.bing.com/IMAGES/Search/?q=test' })).redirectUrl, 'https://www.bing.com/IMAGES/Search/?q=test&adlt=strict');
+  assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://images.google.com/search/?q=test' })).redirectUrl, 'https://images.google.com/search/?q=test&safe=active');
+  assert.equal((await h.events.adultRequest({ type: 'main_frame', url: 'https://search.brave.com/images/?q=test&safesearch=strict&safesearch=off' })).redirectUrl, 'https://search.brave.com/images/?q=test&safesearch=strict');
+});
