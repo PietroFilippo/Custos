@@ -131,7 +131,16 @@ function statusIdFor(node) {
     const overlayLink = linkLaidOver(node);
     if (overlayLink) return statusIdFromHref(overlayLink.getAttribute('href'));
   }
-  return statusIdFromHref(location.pathname);
+  return ownPlayer(node) ? null : statusIdFromHref(location.pathname);
+}
+
+// The address of the page tells the post of what nothing else does, as in X's
+// viewer. That does not go for a player beside the open post that has neither a
+// picture nor a file from X: the user adds that one to a reply, or it is in a chat.
+function ownPlayer(node) {
+  return node instanceof Element && !/\/(?:photo|video)\/\d/.test(location.pathname) &&
+    !node.closest('article, [role="article"], [role="dialog"], dialog, [aria-modal="true"]') &&
+    mediaElementsWithin(node, 'video').length > 0 && !sourceValues(node).some(TabCloserXMediaUtils.isXMediaUrl);
 }
 
 // The empty photo or video link X's late-2026 client lays over a media item, as
@@ -230,6 +239,15 @@ function pageLevel(element) {
 function mediaRootFor(node) {
   const root = findMediaRoot(node);
   return root && !pageLevel(root) ? root : null;
+}
+
+// The media under the pointer. X lays its own link over a photo, and the pointer
+// meets that link.
+function mediaRootAt(target) {
+  const root = mediaRootFor(target);
+  const link = root ? null : target.closest(mediaLinkSelector);
+  const covered = link ? postMediaWithin(link.parentElement) : [];
+  return root || (new Set(covered.map(mediaKeyFor)).size === 1 ? mediaRootFor(covered[0]) : null);
 }
 
 function findMediaRoot(node) {
@@ -2438,9 +2456,10 @@ document.addEventListener('keydown', event => {
   if (settings.blockLike && (event.key === 'l' || event.key === 'L') &&
       !event.ctrlKey && !event.metaKey && !event.altKey) {
     const active = document.activeElement;
-    if (active instanceof Element &&
-        !active.matches('input, textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]') &&
-        ownMediaProtected(active.closest('article'))) {
+    // X's late-2026 client focuses an element around the post's <article>.
+    const posts = active instanceof Element && !active.matches('input, textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')
+      ? [active.closest('article'), active.closest('[role="article"], [data-navigation-stop]')?.querySelector('article')] : [];
+    if (posts.some(post => ownMediaProtected(post))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       event.stopPropagation();

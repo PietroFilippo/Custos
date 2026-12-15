@@ -494,7 +494,7 @@
   // replaced by a quote.
   function contextMenuState() {
     const target = contextTarget?.isConnected ? contextTarget : null;
-    const root = target && mediaRootFor(target);
+    const root = target && mediaRootAt(target);
     const media = !!root && !!stableMediaVerificationKey(root) && root.dataset.tabcloserMediaState !== 'protected';
     const article = target?.closest('article, [role="article"]');
     const statusId = target && statusIdFor(target);
@@ -509,7 +509,7 @@
       const target = contextTarget;
       contextTarget = null;
       if (!target?.isConnected) { messagePanel('Right-click a post or its media first.'); return; }
-      const root = mediaRootFor(target);
+      const root = mediaRootAt(target);
       const key = message.scope === 'text' ? statusIdFor(target) : root && stableMediaVerificationKey(root);
       if (!key || (message.scope === 'text' && !target.closest('article, [role="article"]'))) {
         messagePanel('Choose a post, image, or video with a stable X link. Avatars and profile banners are not supported by manual hiding yet.'); return;

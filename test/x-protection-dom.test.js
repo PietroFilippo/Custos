@@ -2518,6 +2518,86 @@ test('X 2026 markup: Like is blocked on a post with hidden media; Unlike stays a
   } finally { h.dom.window.close(); }
 });
 
+test('X 2026 markup: the L shortcut does not like a post with hidden media', async () => {
+  const photo = id => `<a href="/nasa/status/${id}/photo/1"><div><img alt="Image" src="https://pbs.twimg.com/media/L${id}?format=jpg&name=small"></div></a>`;
+  // On its own page, the post has neither a role nor an address around it.
+  const open = post2026(827, photo(827)).replace(/role="article" data-href="[^"]*"/, 'tabindex="-1" data-navigation-stop');
+  const h = await startCoordinator(`<main>${open}${post2026(828, photo(828))}${post2026(829, photo(829))}</main>`, {
+    url: 'https://x.com/home',
+    config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, blockLike: true },
+    classify: message => (message.url.includes('L829') ? { verdict: 'safe', reason: 'visual' } : { verdict: 'protect', reason: 'visual', adultScore: 0.9 }),
+  });
+  try {
+    await flush(h.window, 12);
+    // X gives the focus to the element around the <article>, not to the article.
+    const pressL = id => {
+      const post = h.window.document.getElementById('post-' + id);
+      post.tabIndex = 0;
+      post.focus();
+      assert.equal(h.window.document.activeElement, post);
+      const event = new h.window.KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true });
+      post.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    assert.equal(pressL(828), true, 'a post in a timeline');
+    assert.equal(pressL(827), true, 'the post whose page is open');
+    assert.equal(pressL(829), false, 'a post that shows all of its media');
+  } finally { h.dom.window.close(); }
+});
+
+// X lays its own link over a photo, so the pointer never meets the photo.
+for (const [level, config] of [['on', { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } }], ['Off', { labeled: { enabled: false }, model: { enabled: false } }]]) {
+  test('X 2026 markup: a photo can be hidden by right-click, with the level ' + level, async () => {
+    const photo = index => `<div class="relative"><div inert class="h-full w-full"><div data-slot="xds-context-menu-trigger">
+      <img id="photo-${index}" alt="Image" src="https://pbs.twimg.com/media/Walk${index}?format=jpg&name=small"></div></div>
+      <a id="link-${index}" href="/nasa/status/830/photo/${index}" class="absolute inset-0 z-10"><span class="sr-only">View media</span></a></div>`;
+    const controls = { ok: true, posts: [], texts: [], media: [], revealDailySec: 0 };
+    const h = await startCoordinator(`<main>${post2026(830, `<div class="flex">${photo(1)}${photo(2)}</div>`)}</main>`, {
+      url: 'https://x.com/home', interactions: true, config,
+      controlMessage: message => (message.type === 'xControlHide' ? { ...controls, media: [message.key] } : controls),
+    });
+    const { document } = h.window;
+    const rightClick = async id => {
+      document.getElementById(id).dispatchEvent(new h.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      const [state] = (await h.sendContentMessage({ type: 'xContextMenuState' })).filter(Boolean);
+      return JSON.parse(JSON.stringify(state));
+    };
+    const stateOf = index => document.getElementById('photo-' + index).closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaReason;
+    try {
+      await flush(h.window, 12);
+      assert.deepEqual(await rightClick('link-2'), { media: true, text: true });
+      await h.sendContentMessage({ type: 'xManualHideSelection', scope: 'media' });
+      await flush(h.window, 12);
+      assert.equal(stateOf(2), 'manual', 'the photo under the pointer');
+      assert.notEqual(stateOf(1), 'manual', 'and no other one');
+      assert.deepEqual(await rightClick('link-2'), { media: false, text: true }, 'nothing to offer for what is hidden');
+    } finally { h.dom.window.close(); }
+  });
+}
+
+test('X 2026 markup: a video added to a reply is not taken for media of the hidden post on the page', async () => {
+  const still = 'https://pbs.twimg.com/amplify_video_thumb/831/img/still.jpg';
+  const h = await startCoordinator(`<main>${post2026(831, `<div role="group"><video id="post-video" poster="${still}" src="blob:https://x.com/831"></video></div>`)}
+    <form><div><video id="own" src="blob:https://x.com/own"></video><button id="remove" type="button"><svg></svg></button></div></form>
+    <aside><div><video id="docked" poster="${still}" src="blob:https://x.com/831-docked"></video></div></aside></main>`, {
+    url: 'https://x.com/nasa/status/831',
+    config: { labeled: { enabled: true }, model: { enabled: false } },
+  });
+  const { document } = h.window;
+  const stateOf = id => document.getElementById(id).closest('[data-tabcloser-media-state]')?.dataset.tabcloserMediaState;
+  try {
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['831'], videoSourcesByTweetId: {} } });
+    await flush(h.window, 12);
+    assert.equal(stateOf('post-video'), 'protected');
+    assert.equal(stateOf('docked'), 'protected', 'a player of X’s beside the post is still taken for the post’s');
+    assert.notEqual(stateOf('own'), 'protected');
+    let reached = 0;
+    document.querySelector('form').addEventListener('click', () => { reached += 1; });
+    document.getElementById('remove').dispatchEvent(new h.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.equal(reached, 1, 'its buttons work');
+  } finally { h.dom.window.close(); }
+});
+
 test('X 2026 markup: a press on covered media never reaches X; on safe media it does', async () => {
   const photo = id => `<a href="/nasa/status/${id}/photo/1"><div><img id="photo-${id}" alt="Image" src="https://pbs.twimg.com/media/Q${id}?format=jpg&name=small"></div></a>`;
   const h = await startCoordinator(`<main>${post2026(805, photo(805))}${post2026(806, photo(806))}</main>`, {
