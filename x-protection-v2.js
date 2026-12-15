@@ -84,6 +84,12 @@ function waitForEvent(target, successEvent, errorEvent, timeoutMs) {
   });
 }
 
+// The address of a picture or video file without its size, or as given when it
+// is no web address.
+function mediaAddress(value) {
+  return TabCloserXMetadata.normalizeMediaUrl(value) || value;
+}
+
 function statusIdFromHref(href) {
   return href.match(statusPathPattern)?.[1] || null;
 }
@@ -346,7 +352,11 @@ function genericMediaRootFor(element) {
   // this media, so a re-render never moves the verdict to another element.
   const marked = element.parentElement.closest('[data-tabcloser-media-state]');
   if (marked && !marked.matches(mediaSelector) && exclusiveTo(marked, key)) return marked;
-  if (marked && !marked.matches(mediaSelector) && !marked.matches(statusLinkSelector)) releaseRoot(marked);
+  if (marked && !marked.matches(mediaSelector) && !marked.matches(statusLinkSelector)) {
+    // Its other media needs a cell again as well.
+    releaseRoot(marked);
+    queueDiscovery(marked);
+  }
   const start = element.parentElement;
   const chain = [start];
   const letterState = { letters: 0 };
@@ -407,9 +417,12 @@ function mediaElementsWithin(root, selector) {
   ].filter(element => !extensionOwnedElement(element));
 }
 
+// The addresses of the media in a cell. An avatar or emoji in it says nothing of
+// the media, and the same one can be in several cells.
 function sourceValues(root) {
   const values = [];
   for (const element of mediaElementsWithin(root, mediaElementSelector)) {
+    if (element.tagName === 'IMG' && decorativeImage(element)) continue;
     for (const value of TabCloserXMediaUtils.preferredMediaSources(element)) {
       if (value && !values.includes(value)) values.push(value);
     }
@@ -417,11 +430,13 @@ function sourceValues(root) {
   return values;
 }
 
+// Names the media a root holds. A player that starts is no other media: X then
+// takes away its own copy of the thumbnail, and gives the player a blob: address.
 function rootFingerprint(root) {
-  const shape = 'images=' + mediaElementsWithin(root, 'img[src]').length +
-    ',videos=' + mediaElementsWithin(root, 'video').length;
-  return [statusIdFor(root) || 'none', shape,
-    ...sourceValues(root).map(value => TabCloserXMetadata.normalizeMediaUrl(value) || value)].join('|');
+  const videos = mediaElementsWithin(root, 'video');
+  const named = videos.some(video => video.poster);
+  const sources = sourceValues(root).filter(value => !named || !value.startsWith('blob:')).map(mediaAddress);
+  return [statusIdFor(root) || 'none', 'videos=' + videos.length, ...new Set(sources)].join('|');
 }
 
 function stableMediaVerificationKey(root) {
@@ -432,7 +447,7 @@ function stableMediaVerificationKey(root) {
     .find(Boolean);
   const stableSource = poster || sourceValues(root).find(value => value && !value.startsWith('blob:'));
   if (!stableSource) return null;
-  const normalized = TabCloserXMetadata.normalizeMediaUrl(stableSource) || stableSource;
+  const normalized = mediaAddress(stableSource);
   return tweetId + '|' + normalized;
 }
 
@@ -453,7 +468,7 @@ function rememberVerifiedSafeMedia(root, fullVideoVerified = false) {
 // What is remembered of this root's media, when that is enough to show it.
 function recallVerifiedSafeMedia(root) {
   const key = stableMediaVerificationKey(root);
-  if (!key || mediaElementsWithin(root, 'img[src], video').some(showsFormerPicture)) return null;
+  if (!key || showsFormerPicture(root)) return null;
   const framesTried = verifiedSafeMedia.has('video|' + key);
   const entry = (framesTried ? 'video|' : 'thumb|') + key;
   if (!verifiedSafeMedia.has(entry)) return null;
@@ -465,36 +480,39 @@ function recallVerifiedSafeMedia(root) {
   return { framesTried, pictureScore };
 }
 
-// A new address does not take the former picture off the screen: an <img>, and
-// the poster of a <video>, go on showing it until the new file has arrived.
-// `currentSrc` names the picture an <img> shows. Nothing does so for a poster,
-// so the observer below notes each <video> whose poster is replaced.
-const postersReplaced = new WeakSet();
+// An <img> or a player given another picture goes on showing the former one until
+// the new one has arrived and is decoded. Noted whenever its root is looked at.
+const pictureGiven = new WeakMap();
+const showingFormerPicture = new WeakSet();
 
-function showsFormerPicture(element) {
-  if (element.tagName === 'VIDEO') return postersReplaced.has(element);
-  const normalize = TabCloserXMetadata.normalizeMediaUrl;
-  if (!element.currentSrc || element.currentSrc === element.src) return false;
-  const sizes = (element.srcset || '').split(/,\s+/).map(size => size.trim().split(/\s/)[0]);
-  return ![element.src, ...sizes].some(address => normalize(address) === normalize(element.currentSrc));
+function notePictures(root) {
+  for (const element of mediaElementsWithin(root, 'img[src], video')) {
+    const picture = mediaAddress(element.tagName === 'VIDEO' ? element.poster : element.src);
+    if (!picture) continue;
+    if (pictureGiven.has(element) && pictureGiven.get(element) !== picture) showingFormerPicture.add(element);
+    pictureGiven.set(element, picture);
+  }
+}
+
+function showsFormerPicture(root) {
+  return mediaElementsWithin(root, 'img[src], video').some(element => showingFormerPicture.has(element));
 }
 
 async function formerPicturesGone(root, isActive) {
+  const pause = ms => new Promise(resolve => { setTimeout(resolve, ms); });
   for (const element of mediaElementsWithin(root, 'img[src], video')) {
-    // An <img> that is complete has nothing more to arrive.
-    while (showsFormerPicture(element) && !element.complete) {
-      if (element.tagName === 'VIDEO') {
-        // A copy of the poster arrives along with it.
-        const { poster } = element;
-        const copy = new Image();
-        copy.src = poster;
-        await copy.decode().catch(() => {});
-        await new Promise(resolve => { setTimeout(resolve, 50); });
-        if (element.poster === poster) postersReplaced.delete(element);
-      } else {
-        await waitForEvent(element, 'load', 'error', 10000).catch(() => {});
+    while (showingFormerPicture.has(element)) {
+      const { src, poster } = element;
+      // A poster reports nothing, but a copy of it arrives along with it.
+      const picture = poster ? Object.assign(new Image(), { src: poster }) : element;
+      while (picture.complete === false) {
+        await waitForEvent(picture, 'load', 'error', 10000).catch(() => {});
+        ensureClassificationActive(isActive);
       }
+      await Promise.race([picture.decode?.().catch(() => {}), pause(3000)]);
+      if (poster) await pause(50);
       ensureClassificationActive(isActive);
+      if (element.src === src && element.poster === poster) showingFormerPicture.delete(element);
     }
   }
 }
@@ -524,8 +542,7 @@ function rememberVisuallyProtectedTweet(tweetId) {
 }
 
 // A mature verdict on a video holds for every place its post shows up.
-function rememberVisuallyProtectedVideo(root) {
-  const tweetId = statusIdFor(root);
+function rememberVisuallyProtectedVideo(root, tweetId) {
   if (!tweetId) return;
   videoDecisionsByTweetId.set(tweetId, rootDecisions.get(root));
   trimOldestMapEntries(videoDecisionsByTweetId);
@@ -564,12 +581,23 @@ function overlayFor(root) {
 }
 
 // getComputedStyle forces a style recalculation of the page, so each host is
-// measured once when it first gets a cover, not on every redraw.
+// measured once, when it first gets a cover, and together with the others that
+// got one at the same time (a microtask runs before anything is painted).
+const unmeasuredHosts = new Set();
+
 function activateOverlayHost(host) {
   if (host.hasAttribute('data-tabcloser-overlay-host')) return;
   host.setAttribute('data-tabcloser-overlay-host', '');
-  const position = getComputedStyle(host).position;
-  if (!position || position === 'static') host.setAttribute('data-tabcloser-overlay-host', 'static');
+  if (!unmeasuredHosts.size) queueMicrotask(measureOverlayHosts);
+  unmeasuredHosts.add(host);
+}
+
+function measureOverlayHosts() {
+  const unpositioned = [...unmeasuredHosts].filter(host => /^(?:static)?$/.test(getComputedStyle(host).position));
+  unmeasuredHosts.clear();
+  for (const host of unpositioned) {
+    if (host.hasAttribute('data-tabcloser-overlay-host')) host.setAttribute('data-tabcloser-overlay-host', 'static');
+  }
 }
 
 function clearOverlayHost(host) {
@@ -619,7 +647,7 @@ function sacredArtKeyFor(root) {
   const tweetId = statusIdFor(root);
   if (tweetId) return '/status/' + tweetId;
   const stableSource = sourceValues(root)
-    .map(value => TabCloserXMetadata.normalizeMediaUrl(value) || value)
+    .map(mediaAddress)
     .find(value => value && !value.startsWith('blob:'));
   return stableSource || rootFingerprint(root);
 }
@@ -1088,8 +1116,6 @@ function candidateRootsWithin(container) {
   if (container instanceof Element) {
     const warningRoot = nativeWarningRootFor(container);
     if (warningRoot) roots.add(warningRoot);
-    const direct = mediaRootFor(container);
-    if (direct) roots.add(direct);
     if (container.matches(mediaSelector)) roots.add(container);
   }
   container.querySelectorAll?.(mediaSelector + ', a[href*="/status/"][href*="/photo/"] img, a[href*="/status/"][href*="/video/"] img, a[href*="/status/"][href*="/video/"] video').forEach(node => {
@@ -1105,6 +1131,9 @@ function candidateRootsWithin(container) {
     const root = mediaRootFor(element);
     if (root) roots.add(root);
   }
+  // Last, as the cell around `container` may just have been split.
+  const around = mediaRootFor(container);
+  if (around) roots.add(around);
   return [...roots];
 }
 
@@ -1349,7 +1378,7 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
     if (probe.readyState < 1) await waitForEvent(probe, 'loadedmetadata', 'error', 4000);
     const baseTimes = detachedVideoSampleTimes(probe.duration, TabCloserXVerdict.VIDEO_LOOKS.base);
     if (!baseTimes.length) throw new Error('detached video duration unavailable');
-    const mediaKey = TabCloserXMetadata.normalizeMediaUrl(source) || source;
+    const mediaKey = mediaAddress(source);
     const frames = [];
     const pictures = [];
     let samplesChecked = 0;
@@ -1449,7 +1478,7 @@ const inProbeLine = createLine(2);
 
 // `thumbnail` is the video's own thumbnail score, when it has been checked.
 function classifyDirectVideoSource(source, thumbnail) {
-  const normalized = TabCloserXMetadata.normalizeMediaUrl(source) || source;
+  const normalized = mediaAddress(source);
   const cacheKey = settings.sensitivity + '|' + normalized;
   const cached = directVideoVerdictCache.get(cacheKey);
   if (cached) {
@@ -1517,7 +1546,7 @@ function probeVideoInPage(source, thumbnail) {
 
 async function classifyVideoPoster(video, keyPrefix) {
   const poster = video.poster;
-  const normalized = TabCloserXMetadata.normalizeMediaUrl(poster) || poster;
+  const normalized = mediaAddress(poster);
   return classifyUrl(poster, keyPrefix + '|poster|' + normalized);
 }
 
@@ -1584,10 +1613,8 @@ function siblingsUndecided(root) {
   });
 }
 
-function spreadToSiblings(root) {
-  if (!settings.groupMedia) return;
-  const tweetId = statusIdFor(root);
-  if (!tweetId) return;
+function spreadToSiblings(root, tweetId) {
+  if (!settings.groupMedia || !tweetId || statusIdFor(root) !== tweetId) return;
   const triggers = groupTriggersByTweetId.get(tweetId) || new Set();
   triggers.add(groupKeyFor(root));
   groupTriggersByTweetId.delete(tweetId);
@@ -1685,6 +1712,9 @@ function protectUnsafeResult(root, reason) {
 // slow frame check of a video waits in a line of its own.
 async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
   const record = rootRecords.get(root);
+  // In X's viewer only the page address names the post, and the user may have
+  // gone on to the next one when the verdict comes.
+  const tweetId = statusIdFor(root);
   const isActive = () => mode === 'full' && root.isConnected && rootRecords.get(root)?.token === token &&
     !globalThis.TabCloserXInteractions?.manuallyHidden(root);
   try {
@@ -1736,7 +1766,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     const uncheckedStills = [];
     let uncheckedReason = null;
     for (const { address, check } of releasedByMark ? [] : stills) {
-      const still = TabCloserXMetadata.normalizeMediaUrl(address) || address;
+      const still = mediaAddress(address);
       if (seen.has(still)) continue;
       seen.add(still);
       let result;
@@ -1766,7 +1796,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       } else {
         recordDecision(result, 'image');
         protectUnsafeResult(root, result.reason || 'visual');
-        if ((result.reason || 'visual') === 'visual') spreadToSiblings(root);
+        if ((result.reason || 'visual') === 'visual') spreadToSiblings(root, tweetId);
         return;
       }
     }
@@ -1778,9 +1808,9 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     const thumbnail = isVideo ? highest?.adultScore : undefined;
     if (thumbnailVerdict && TabCloserXVerdict.decideVideo({ thumbnail, frames: [] }, settings.sensitivity).verdict !== 'safe') {
       recordDecision(thumbnailVerdict, 'video thumbnail');
-      rememberVisuallyProtectedVideo(root);
+      rememberVisuallyProtectedVideo(root, tweetId);
       protectUnsafeResult(root, 'visual');
-      spreadToSiblings(root);
+      spreadToSiblings(root, tweetId);
       return;
     }
 
@@ -1820,11 +1850,11 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         // without a second probe, and protect the whole tweet layer so the
         // post text is replaced along with the media.
         if (result.reason === 'visual') {
-          rememberVisuallyProtectedVideo(root);
+          rememberVisuallyProtectedVideo(root, tweetId);
           protectGroup(root, 'visual');
         } else {
           protectUnsafeResult(root, result.reason || 'visual');
-          if ((result.reason || 'visual') === 'visual') spreadToSiblings(root);
+          if ((result.reason || 'visual') === 'visual') spreadToSiblings(root, tweetId);
         }
         return;
       }
@@ -1840,10 +1870,10 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     if (thumbnailVerdict) {
       recordDecision({ ...thumbnailVerdict, fallback: directVideoSource ? 'Video check unavailable: ' + videoUnavailableReason : 'No direct video source available' }, 'video thumbnail');
       protectUnsafeResult(root, 'visual');
-      spreadToSiblings(root);
+      spreadToSiblings(root, tweetId);
       return;
     }
-    if (mediaElementsWithin(root, 'img[src], video').some(showsFormerPicture)) {
+    if (showsFormerPicture(root)) {
       leaveLane();
       await formerPicturesGone(root, isActive);
     }
@@ -1971,6 +2001,7 @@ const intersectionObserver = new IntersectionObserver(entries => {
 
 function discoverRoot(root) {
   if (pageLevel(root)) return;
+  if (root?.isConnected) notePictures(root);
   if (root?.isConnected && globalThis.TabCloserXInteractions?.manuallyHidden(root)) {
     setRootState(root, 'protected', 'manual');
     return;
@@ -2035,8 +2066,9 @@ function discoverRoot(root) {
   }
 }
 
-function discoverWithin(container) {
-  for (const root of candidateRootsWithin(container)) discoverRoot(root);
+function discoverWithin(container, roots = candidateRootsWithin(container)) {
+  // One that is queued was split meanwhile: its media is looked at next.
+  for (const root of roots) if (!discoveryQueue.has(root)) discoverRoot(root);
   // X can redraw a post's text without touching its media: put the quote
   // back for a layer whose media is already hidden.
   if (settings.replaceText && container instanceof Element) {
@@ -2086,7 +2118,10 @@ function flushDiscoveryQueue() {
     containers.push(container);
   }
   discoveryQueue.clear();
-  for (const container of containers) discoverWithin(container);
+  // All cells are found before the first is covered: finding them measures the
+  // page, which after a cover would have to be laid out again.
+  const found = containers.map(container => candidateRootsWithin(container));
+  containers.forEach((container, index) => discoverWithin(container, found[index]));
   if (observedRoots.size) sweepObservedRoots();
 }
 
@@ -2217,7 +2252,7 @@ function addSensitiveMetadata(metadata) {
   }
   for (const [rawPoster, entry] of Object.entries(metadata?.videoSourcesByPoster || {})) {
     if (!approvedXMediaUrl(entry?.url) || !/^https:\/\//.test(rawPoster)) continue;
-    const poster = TabCloserXMetadata.normalizeMediaUrl(rawPoster) || rawPoster;
+    const poster = mediaAddress(rawPoster);
     directVideoSourcesByPoster.delete(poster);
     directVideoSourcesByPoster.set(poster, entry.url);
     trimOldestMapEntries(directVideoSourcesByPoster);
@@ -2355,13 +2390,13 @@ function guardRecycledSafeRoot(root) {
   if (!previous || rootFingerprint(root) === previous.fingerprint) return;
   root.dataset.tabcloserMediaState = 'pending';
   root.dataset.tabcloserMediaReason = 'pending';
+  queueDiscovery(root);
 }
 
 new MutationObserver(mutations => {
   if (mode === 'off') return;
   for (const mutation of mutations) {
     if (mutation.type === 'attributes') {
-      if (mutation.attributeName === 'poster' && mutation.oldValue) postersReplaced.add(mutation.target);
       const root = mediaRootFor(mutation.target);
       guardRecycledSafeRoot(root);
       queueDiscovery(root);
@@ -2380,7 +2415,6 @@ new MutationObserver(mutations => {
   childList: true,
   subtree: true,
   attributes: true,
-  attributeOldValue: true,
   attributeFilter: ['src', 'srcset', 'poster', 'href'],
 });
 

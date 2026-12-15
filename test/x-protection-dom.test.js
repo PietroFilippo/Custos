@@ -52,6 +52,9 @@ async function startCoordinator(html, {
   }
   window.HTMLMediaElement.prototype.pause = function pause() {};
   window.HTMLMediaElement.prototype.load = function load() {};
+  // jsdom loads no pictures: here they are there at once.
+  Object.defineProperty(window.HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true });
+  window.HTMLImageElement.prototype.decode = () => Promise.resolve();
   // jsdom never loads image resources: paintings "decode" on the next timer
   // turn so decode-gated artwork application stays observable. Tests can set
   // window.__artImageLoader to control when a painting finishes loading.
@@ -2587,53 +2590,70 @@ test('Custos\'s own video probe is never treated as post media, wherever it sits
 });
 
 // Gecko goes on showing the former picture of a reused <img>, and naming it in
-// `currentSrc`, until the new file has arrived: until `arrive`, here.
+// `currentSrc`, until the new file has arrived and is decoded.
 function holdPictures(window) {
-  const shown = new WeakMap();
-  Object.defineProperty(window.HTMLImageElement.prototype, 'currentSrc', { configurable: true, get() {
-    if (!shown.has(this)) shown.set(this, this.src);
-    return shown.get(this);
-  } });
-  return async image => {
-    shown.set(image, image.src);
-    image.dispatchEvent(new window.Event('load'));
-    await flush(window, 12);
+  const pictures = window.HTMLImageElement.prototype;
+  const shown = new Map([...window.document.images].map(image => [image, image.src]));
+  const decoding = [];
+  Object.defineProperty(pictures, 'currentSrc', { configurable: true, get() { return shown.get(this) ?? this.src; } });
+  Object.defineProperty(pictures, 'complete', { configurable: true, get() { return this.currentSrc === this.src; } });
+  pictures.decode = () => new Promise(resolve => { decoding.push(resolve); });
+  return {
+    async arrive(image) {
+      shown.set(image, image.src);
+      image.dispatchEvent(new window.Event('load'));
+      await flush(window, 12);
+    },
+    async decode() {
+      for (const done of decoding.splice(0)) done();
+      await flush(window, 12);
+    },
   };
 }
 
 test('a reused <img> is judged by its new picture, and stays covered until that has replaced the former one', async () => {
-  let arrive;
+  let pictures;
   const h = await startCoordinator(controlFixture, {
-    prepare: window => { arrive = holdPictures(window); },
+    prepare: window => { pictures = holdPictures(window); },
     classify: message => (/Adult/.test(message.url) ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
   });
   try {
     const root = h.window.document.getElementById('controlled-image');
     const image = root.querySelector('img');
     const state = () => root.dataset.tabcloserMediaState;
-    const give = async name => { image.src = 'https://pbs.twimg.com/media/' + name + '?format=jpg&name=small'; await Promise.resolve(); };
+    const give = async (name, size = 'small') => { image.src = 'https://pbs.twimg.com/media/' + name + '?format=jpg&name=' + size; await Promise.resolve(); };
     assert.equal(state(), 'safe');
+    for (const time of ['first', 'remembered']) {
+      await give('Adult');
+      assert.equal(state(), 'pending', 'covered again before anything is painted');
+      await flush(h.window, 12);
+      assert.equal(state(), 'protected', 'judged by its new picture while it still shows the former one');
+      await pictures.arrive(image);
+      await give('Garden');
+      await flush(h.window, 12);
+      assert.equal(state(), 'pending', time + ': found safe, but the hidden picture is still on screen');
+      await pictures.arrive(image);
+      assert.equal(state(), 'pending', time + ': and goes on being so until the new one is decoded');
+      await pictures.decode();
+      assert.equal(state(), 'safe', time);
+    }
+    await give('Garden', 'large');
+    await flush(h.window, 12);
+    assert.equal(state(), 'safe', 'another size of a picture is no other picture');
+    // X can also do it while the post is out of the page, where nothing is observed.
     await give('Adult');
-    assert.equal(state(), 'pending', 'covered again before anything is painted');
     await flush(h.window, 12);
-    assert.equal(state(), 'protected', 'judged by its new picture while it still shows the former one');
-    await arrive(image);
+    await pictures.arrive(image);
+    const article = root.closest('article');
+    article.remove();
+    await flush(h.window, 12);
     await give('Garden');
+    h.window.document.body.appendChild(article);
     await flush(h.window, 12);
-    assert.equal(h.classificationMessages.at(-1).url.includes('Garden'), true);
-    assert.equal(state(), 'pending', 'found safe, but the hidden picture is still on screen');
-    await arrive(image);
+    assert.equal(state(), 'pending');
+    await pictures.arrive(image);
+    await pictures.decode();
     assert.equal(state(), 'safe');
-    await give('Adult');
-    await flush(h.window, 12);
-    await arrive(image);
-    assert.equal(state(), 'protected');
-    await give('Garden');
-    await flush(h.window, 12);
-    assert.equal(state(), 'pending', 'nor is media remembered as safe shown any sooner');
-    image.srcset = 'https://pbs.twimg.com/media/Garden?format=jpg&name=small 680w, https://pbs.twimg.com/media/Garden?format=jpg&name=large 2048w';
-    await arrive(image);
-    assert.equal(state(), 'safe', 'another size of the same picture is no former picture');
   } finally { h.dom.window.close(); }
 });
 
@@ -2642,10 +2662,18 @@ test('a reused <img> is judged by its new picture, and stays covered until that 
 for (const label of ['found adult', 'labelled by X']) {
   test('a reused <video> stays covered until its new poster has replaced a former one ' + label, async () => {
     const poster = id => 'https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/p.jpg';
-    const arrivals = [];
+    const copies = [];
     const h = await startCoordinator('<main id="slot"></main>', {
       url: 'https://x.com/home',
-      prepare: window => { window.Image = function HeldImage() { return { decode: () => new Promise(resolve => { arrivals.push({ address: this.src, resolve }); }) }; }; },
+      prepare(window) {
+        // However long that takes: waits of seconds end at once.
+        hurry(window);
+        window.Image = class extends window.EventTarget {
+          complete = false;
+          constructor() { super(); copies.push(this); }
+          decode() { return Promise.resolve(); }
+        };
+      },
       classify: message => (label === 'found adult' && /adult/.test(message.url)
         ? { verdict: 'protect', reason: 'visual', adultScore: 0.9 } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
     });
@@ -2659,44 +2687,153 @@ for (const label of ['found adult', 'labelled by X']) {
       const give = async (post, name) => {
         player.closest('article').querySelector('a').setAttribute('href', '/someone/status/' + post);
         player.querySelector('video').poster = poster(name);
-        await flush(h.window, 12);
+        await flush(h.window, 40);
       };
-      const arrive = async () => {
-        for (const { resolve } of arrivals.splice(0)) resolve();
+      assert.equal(state(), 'protected');
+      for (const time of ['first', 'remembered']) {
+        await give('542', 'garden');
+        assert.equal(state(), 'pending', time);
+        for (const copy of copies.splice(0)) { copy.complete = true; copy.dispatchEvent(new h.window.Event('load')); }
         await new Promise(resolve => { setTimeout(resolve, 80); });
         await flush(h.window, 12);
-      };
-      assert.equal(state(), 'protected');
-      await give('542', 'garden');
-      assert.equal(state(), 'pending');
-      assert.equal(arrivals.length, 1);
-      await arrive();
-      assert.equal(state(), 'safe');
-      await give('541', 'adult');
-      assert.equal(state(), 'protected');
-      await give('542', 'garden');
-      assert.equal(state(), 'pending', 'nor is a poster remembered as safe taken for the one on screen');
-      await arrive();
-      assert.equal(state(), 'safe', 'and it is shown once it is there');
+        assert.equal(state(), 'safe', time);
+        await give('541', 'adult');
+        assert.equal(state(), 'protected', time);
+      }
     } finally { h.dom.window.close(); }
   });
 }
 
-test('a picture that is complete is never waited for, whatever address the browser names', async () => {
-  // As when a <picture> chose the file from one of its <source>s.
-  const h = await startCoordinator('<main id="slot"></main>', {
-    prepare: window => {
-      Object.defineProperty(window.HTMLImageElement.prototype, 'currentSrc', { configurable: true, get() { return 'https://pbs.twimg.com/media/chosen?format=avif&name=small'; } });
-      Object.defineProperty(window.HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true });
-    },
-    classify: () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
-  });
+// X's late-2026 markup, which has no test IDs: the cell of a medium is whatever
+// holds only that one. A player has X's own copy of its thumbnail over it.
+const stillAddress = name => (/^\d/.test(name) ? 'https://pbs.twimg.com/amplify_video_thumb/' + name + '/img/p.jpg' : 'https://pbs.twimg.com/media/' + name + '?format=jpg&name=small');
+const bareMedium = (post, name, index = 1) => (/^\d/.test(name)
+  ? '<div role="group"><div class="player"><video poster="' + stillAddress(name) + '"></video><div class="cover"><img src="' + stillAddress(name) + '"></div><div class="controls"></div></div></div>'
+  : '<div class="relative"><div inert><img src="' + stillAddress(name) + '"></div><a href="/u/status/' + post + '/photo/' + index + '"></a></div>');
+const barePost = (post, ...names) => '<div role="article" data-href="/u/status/' + post + '"><article><div lang="en" dir="auto">Some words about the post</div>' +
+  '<div class="attached">' + names.map((name, index) => bareMedium(post, name, index + 1)).join('') + '</div></article></div>';
+const bareOptions = {
+  url: 'https://x.com/home',
+  classify: message => (/adult|\/9\d*\//i.test(message.url) ? { verdict: 'protect', reason: 'visual', adultScore: 0.95 } : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }),
+};
+// Any cell around a medium can cover it, not just its own.
+const bareState = (h, name) => {
+  const elements = [...h.window.document.querySelectorAll('img, video')].filter(element => !element.closest('.tabcloser-media-overlay') &&
+    (element.getAttribute('poster') || element.getAttribute('src')) === stillAddress(name));
+  return elements.map(element => {
+    const states = [];
+    for (let node = element; node; node = node.parentElement) if (node.dataset.tabcloserMediaState) states.push(node.dataset.tabcloserMediaState);
+    return states.length ? states.find(state => state !== 'safe') || 'safe' : 'no cell';
+  }).join();
+};
+
+test('media that was alone in its post gets a cell again when X adds more', async () => {
+  for (const [first, second] of [['7', 'GardenB'], ['GardenA', '8'], ['AdultA', 'GardenB'], ['GardenA', 'AdultB']]) {
+    const h = await startCoordinator('<main>' + barePost('321', first) + '</main>', bareOptions);
+    try {
+      const expected = name => (/Adult/.test(name) ? 'protected' : /^\d/.test(name) ? 'safe,safe' : 'safe');
+      assert.equal(bareState(h, first), expected(first));
+      h.window.document.querySelector('.attached').insertAdjacentHTML('beforeend', bareMedium('321', second, 2));
+      await Promise.resolve();
+      assert.doesNotMatch(bareState(h, first) + bareState(h, second), /no cell/, 'at once');
+      await flush(h.window, 20);
+      assert.deepEqual([bareState(h, first), bareState(h, second)], [expected(first), expected(second)], first + ', ' + second);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('with labels only, a labelled picture stays hidden when X adds another to its post', async () => {
+  const h = await startCoordinator('<main>' + barePost('322', 'GardenA') + '</main>', { ...bareOptions, config: { labeled: { enabled: true }, model: { enabled: false } } });
   try {
-    h.window.document.getElementById('slot').innerHTML = '<article><a href="/someone/status/543"><time>1h</time></a>' +
-      '<div id="photo" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/garden?format=jpg&name=small"></div></article>';
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [stillAddress('GardenA')], tweetIds: [] } });
+    assert.equal(bareState(h, 'GardenA'), 'protected');
+    h.window.document.querySelector('.attached').insertAdjacentHTML('beforeend', bareMedium('322', 'GardenB', 2));
     await flush(h.window, 12);
-    assert.equal(h.window.document.getElementById('photo').dataset.tabcloserMediaState, 'safe');
+    assert.equal(bareState(h, 'GardenA'), 'protected');
   } finally { h.dom.window.close(); }
+});
+
+test('pictures X puts in the place of one video each get a verdict of their own', async () => {
+  const h = await startCoordinator('<main>' + barePost('331', '7') + '</main>', bareOptions);
+  try {
+    const { document } = h.window;
+    document.querySelector('[data-href]').dataset.href = '/u/status/332';
+    document.querySelector('.attached').innerHTML = ['GardenA', 'AdultB', 'GardenC'].map((name, index) => bareMedium('332', name, index + 1)).join('');
+    await flush(h.window, 20);
+    assert.deepEqual(['GardenA', 'AdultB', 'GardenC'].map(name => bareState(h, name)), ['safe', 'protected', 'safe']);
+  } finally { h.dom.window.close(); }
+});
+
+test('a video that starts playing keeps its verdict while X rearranges the player', async () => {
+  const h = await startCoordinator('<main>' + barePost('341', '7') + '</main>', bareOptions);
+  try {
+    const { document } = h.window;
+    const video = document.querySelector('video');
+    const cell = video.closest('[data-tabcloser-media-state]');
+    const checks = h.classificationMessages.length;
+    const states = [];
+    new h.window.MutationObserver(() => states.push(cell.dataset.tabcloserMediaState)).observe(cell, { attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+    video.setAttribute('src', 'blob:https://x.com/3f1c');
+    document.querySelector('.cover').remove();
+    document.querySelector('.controls').innerHTML = '<div>0:07</div>';
+    await flush(h.window, 12);
+    assert.deepEqual([states, h.classificationMessages.length], [[], checks], 'neither covered nor checked again');
+    video.poster = stillAddress('9');
+    await flush(h.window, 12);
+    assert.equal(cell.dataset.tabcloserMediaState, 'protected', 'another video is');
+  } finally { h.dom.window.close(); }
+});
+
+test('an icon put into a shown cell never leaves it covered, nor stands for its media', async () => {
+  const icons = ['https://pbs.twimg.com/profile_images/1/a_normal.jpg', 'https://abs.twimg.com/emoji/v2/svg/1f600.svg', 'https://addon.example/badge.png'];
+  for (const icon of icons) {
+    const h = await startCoordinator('<main>' + barePost('351', 'GardenA', 'AdultB') + '</main>', bareOptions);
+    try {
+      const { document } = h.window;
+      const link = document.querySelector('a[href$="/photo/1"]');
+      link.insertAdjacentHTML('beforeend', '<img src="' + icon + '">');
+      await flush(h.window, 12);
+      assert.equal(bareState(h, 'GardenA'), 'safe', icon);
+    } finally { h.dom.window.close(); }
+  }
+  // The same avatar in every cell of a post: each is still judged by its media.
+  const badge = '<div class="badge"><img src="' + icons[0] + '"></div>';
+  const h = await startCoordinator('<main></main>', bareOptions);
+  try {
+    h.window.document.querySelector('main').innerHTML = barePost('352', 'GardenA').replace('<div inert>', badge + '<div inert>');
+    await flush(h.window, 12);
+    assert.equal(bareState(h, 'GardenA'), 'safe');
+    h.window.document.querySelector('main').innerHTML = barePost('352', 'AdultB').replace('<div inert>', badge + '<div inert>');
+    await flush(h.window, 12);
+    assert.equal(bareState(h, 'AdultB'), 'protected');
+  } finally { h.dom.window.close(); }
+});
+
+test('a verdict that comes after the user went on in X’s viewer stays with the post it was for', async () => {
+  const view = name => '<div class="view"><video poster="' + stillAddress(name) + '"></video></div>';
+  for (const groupMedia of [false, true]) {
+    let finish;
+    const h = await startCoordinator('<main></main><div role="dialog">' + view('7') + '</div>', { ...bareOptions, url: 'https://x.com/u/status/361/video/1', prepare: hurry,
+      config: { ...groupConfig, groupMedia },
+      classify: message => (/\/7\//.test(message.url) ? new Promise(resolve => { finish = resolve; }) : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }) });
+    try {
+      const { document, history } = h.window;
+      history.pushState(null, '', '/u/status/362/video/1');
+      document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', view('8'));
+      await flush(h.window, 12);
+      finish({ verdict: 'protect', reason: 'visual', adultScore: 0.95 });
+      await flush(h.window, 12);
+      assert.equal(bareState(h, '7'), 'protected');
+      document.querySelector('.view').remove();
+      await flush(h.window, 20);
+      assert.equal(bareState(h, '8'), 'safe', 'in the viewer, group ' + groupMedia);
+      document.querySelector('[role="dialog"]').remove();
+      history.pushState(null, '', '/home');
+      document.querySelector('main').innerHTML = barePost('361', '7') + barePost('362', '8');
+      await flush(h.window, 12);
+      assert.deepEqual([bareState(h, '7'), bareState(h, '8')], ['protected,protected', 'safe,safe'], 'on the timeline, group ' + groupMedia);
+    } finally { h.dom.window.close(); }
+  }
 });
 
 test('slow video checks never hold up pictures on the same page', async () => {
