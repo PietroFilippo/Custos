@@ -430,12 +430,13 @@
 
   // Late-2026 client profile header: the bio is the dir=auto block of the
   // header that holds the name (h1) and the following count; the website is
-  // its external link.
+  // its external link. On phones, X sends signed-out visitors of the two counts
+  // to its app, with the same path inside a longer address.
   function profileHeaderBios(handle) {
     const name = document.querySelector('main h1');
     let header = name?.parentElement;
     for (let depth = 0; header && depth < 8; depth += 1, header = header.parentElement) {
-      if (header.querySelector('a[href="/' + handle + '/following" i], a[href="/' + handle + '/verified_followers" i]')) break;
+      if (header.querySelector('a[href*="/' + handle + '/following" i], a[href*="/' + handle + '/verified_followers" i]')) break;
       if (header.matches('main, body')) return [];
     }
     if (!header || header.matches('main, body')) return [];

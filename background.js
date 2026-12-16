@@ -250,11 +250,15 @@ function serverClockEstimate() {
 // The system clock, put right by the servers': never more than a minute ahead
 // of them, and moved up to them when it is slow (a wrong time zone or date), or
 // locks and cooldowns would outlast what was asked.
+const nearEstimate = estimate => Math.min(Math.max(Date.now(), estimate), estimate + 60000);
+
+// The clock of this page stands still while a phone sleeps, or a computer that
+// does not run Windows. For cooldowns, what the system clock has counted since
+// the last answer then counts too, as it does after a start of this page. Locks
+// wait for a website.
 function trustedNow() {
-  const now = Date.now();
-  const estimate = serverClockEstimate();
-  if (estimate == null) return now;
-  return Math.min(Math.max(now, estimate), estimate + 60000);
+  if (!serverClock) return Date.now();
+  return nearEstimate(Math.max(serverClockEstimate(), serverClock.server + Date.now() - serverClock.wall));
 }
 
 // Two servers could share a wrong date, which must not end a long lock. Where
@@ -270,7 +274,7 @@ function lockNow() {
   const now = trustedNow();
   if (!serverClock) return now;
   if (serverClock.mono == null) return Math.min(now, serverClock.server);
-  return farBehind() ? Date.now() + SLOW_CLOCK_MS : now;
+  return farBehind() ? Date.now() + SLOW_CLOCK_MS : nearEstimate(serverClockEstimate());
 }
 
 // The day that the daily allowances count for. The system clock has no say in
@@ -599,6 +603,31 @@ function findBlock(host) {
 }
 
 // === Focus / active tab ===
+// Firefox for Android has no windows to ask, and calls the tab selected last
+// active whether it is on the screen or not: not under its home screen or its
+// list of tabs, and not while another app is in front. A page that another app
+// opened it never calls active at all. The pages themselves know, and from the
+// first time they are asked, they tell when it changes.
+function tellVisibility() {
+  if (!globalThis.custosTellsVisibility) {
+    globalThis.custosTellsVisibility = true;
+    const tell = () => browser.runtime.sendMessage({ type: 'pageVisibility' }).catch(() => {});
+    document.addEventListener('visibilitychange', tell);
+    addEventListener('resize', tell, { once: true });
+  }
+  return { visible: document.visibilityState === 'visible', width: outerWidth };
+}
+
+async function isOnScreen(tab) {
+  try {
+    const [{ result }] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: tellVisibility, injectImmediately: true });
+    // A page that has not been shown yet says it is visible, but has no size.
+    return result.visible && (tab.active || result.width > 0);
+  } catch {
+    return tab.active; // one that cannot be asked, like Reader View
+  }
+}
+
 async function getActiveTab() {
   try {
     if (browser.windows?.getLastFocused) {
@@ -607,8 +636,12 @@ async function getActiveTab() {
       const tabs = await browser.tabs.query({ active: true, windowId: win.id });
       return tabs[0] ?? null;
     }
-    const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-    return tabs[0] ?? null;
+    const tabs = (await browser.tabs.query({})).sort((a, b) => b.active - a.active);
+    for (const tab of tabs) {
+      const host = hostFromUrl(tab.url || '');
+      if (host && (findRule(host) || findBlock(host) || adultSiteDomain(tab.url)) && await isOnScreen(tab)) return tab;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -673,7 +706,7 @@ async function fireClose() {
   await handleFocusChange();
 }
 
-async function triggerAutoClose(domainKey) {
+async function triggerAutoClose(domainKey, shownTabId) {
   const rule = state.rules.find(r => r.enabled && normalizeRuleDomain(r.domain) === domainKey);
   if (!rule) {
     await persist();
@@ -685,13 +718,12 @@ async function triggerAutoClose(domainKey) {
   state.accumSec[domainKey] = 0;
   await persist();
 
-  // Close every tab whose host matches the rule (any window).
-  const tabs = await browser.tabs.query({});
-  const ids = [];
-  for (const t of tabs) {
-    const h = hostFromUrl(t.url || '');
-    if (h && hostMatches(h, rule.domain)) ids.push(t.id);
-  }
+  // Close every tab whose host matches the rule (any window). On Android the
+  // one in front shows the block page instead: closing the last tab freezes
+  // Firefox there (bug 1814148).
+  const tabs = (await browser.tabs.query({})).filter(tab => hostMatches(hostFromUrl(tab.url || ''), rule.domain));
+  const kept = browser.windows ? [] : tabs.filter(tab => tab.active || tab.id === shownTabId);
+  const ids = tabs.filter(tab => !kept.includes(tab)).map(tab => tab.id);
   if (ids.length) {
     try {
       await browser.tabs.remove(ids);
@@ -699,6 +731,21 @@ async function triggerAutoClose(domainKey) {
       console.warn('tabs.remove failed', e);
     }
   }
+  if (browser.windows) return;
+  // Pages that other apps opened stay, though Firefox says it closed them.
+  const left = (await browser.tabs.query({})).filter(tab => ids.includes(tab.id));
+  const url = browser.runtime.getURL(`blocked.html?domain=${encodeURIComponent(domainKey)}&until=${state.blocks[domainKey]?.until ?? 0}`);
+  await Promise.all([...kept, ...left].map(tab => browser.tabs.update(tab.id, { url }).catch(() => {})));
+}
+
+// "Close this tab" on the block page. Firefox for Android gets an empty tab
+// where that was the last one, and would freeze otherwise.
+async function closeBlockedTab({ tab, url }) {
+  if (!Number.isInteger(tab?.id) || url?.split(/[?#]/)[0] !== browser.runtime.getURL('blocked.html')) return;
+  await browser.tabs.remove(tab.id).catch(() => {});
+  if (browser.windows || !tab.active) return;
+  await new Promise(resolve => { setTimeout(resolve, 1500); });
+  if (!(await browser.tabs.query({ active: true })).length) await browser.tabs.create({}).catch(() => {});
 }
 
 async function handleFocusChange() {
@@ -742,7 +789,7 @@ async function handleFocusChange() {
       state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
       await mirrorSessionFocus();
       if (dirty) await persist();
-      await triggerAutoClose(key);
+      await triggerAutoClose(key, tab.id);
       // Closing the active tab can expose a different tracked site.
       await handleFocusChange();
       return;
@@ -761,7 +808,7 @@ async function handleFocusChange() {
 browser.tabs.onActivated.addListener(() => enqueueStateChange(handleFocusChange));
 browser.windows?.onFocusChanged?.addListener(() => enqueueStateChange(handleFocusChange));
 const onTabUpdated = (tabId, changeInfo, tab) => {
-  if (changeInfo.url && tab.active) return enqueueStateChange(handleFocusChange);
+  if (changeInfo.url && (tab.active || !browser.windows)) return enqueueStateChange(handleFocusChange);
 };
 try {
   browser.tabs.onUpdated.addListener(onTabUpdated, { properties: ['url'] });
@@ -783,6 +830,8 @@ browser.alarms.onAlarm.addListener(alarm => enqueueStateChange(async () => {
   } else if (alarm.name === 'commit') {
     // Periodic safety commit so accumulated time isn't lost if event page unloads.
     if (state.focus.domain && state.focus.enteredAt != null) {
+      // On a phone also in case the page could not tell that it left the screen.
+      if (!browser.windows) return handleFocusChange();
       await commitFocusElapsed();
       await persist();
     }
@@ -1417,9 +1466,27 @@ async function lookIntoXVideoInTime(url, thumbnail, sensitivity) {
   }
 }
 
+// Firefox for Android has 100 places for videos that WebGL reads, shared by all
+// websites, and gets them back only when it restarts. With none left, no video
+// plays any more, anywhere. Custos stops long before that, even if an update of
+// Custos clears the count midway, and judges further videos by their thumbnail.
+// The second half is for those whose thumbnail looks suspicious or is missing.
+// From version 164 on no video needs WebGL there.
+const PHONE_VIDEO_READS = 40;
+let videoReads = 0;
+async function mayReadVideo(urgent) {
+  if (browser.windows) return true;
+  const { videoReads: saved = 0 } = await browser.storage.session.get('videoReads');
+  videoReads = Math.max(videoReads, saved);
+  if (videoReads >= (urgent ? PHONE_VIDEO_READS : PHONE_VIDEO_READS / 2)) return false;
+  videoReads += 1;
+  await browser.storage.session.set({ videoReads });
+  return true;
+}
+
 // Judges a video by a few frames read straight out of its file. 'unsupported'
-// sends the page back to its own way of sampling the video; a check that ran
-// out of time is 'probe-unavailable'.
+// sends the page back to its own way of sampling the video, and `webgl` tells
+// whether WebGL may help it; a check that ran out of time is 'probe-unavailable'.
 async function classifyXVideo(msg, sender) {
   const failed = (reason, error) => ({ verdict: 'safe', reason, probeError: String(error?.message || error).slice(0, 200), samplesChecked: 0 });
   if (!state.xProtection.model.enabled || !isXPageUrl(sender?.tab?.url || sender?.url || '')) return failed('probe-unavailable', 'not allowed');
@@ -1428,6 +1495,7 @@ async function classifyXVideo(msg, sender) {
   if (url?.protocol !== 'https:' || url.hostname !== 'video.twimg.com') return failed('unsupported', 'not a video of X');
   const sensitivity = state.xProtection.model.sensitivity;
   const thumbnail = Number.isFinite(msg.thumbnail) ? msg.thumbnail : undefined;
+  const urgent = !(thumbnail < TabCloserXVerdict.SUSPICIOUS_SCORE);
   const key = [TabCloserXVerdict.MODEL_VERSION, sensitivity, TabCloserXMetadata.normalizeMediaUrl(url.href)].join('|');
   const decide = looks => TabCloserXVerdict.decideVideo({ thumbnail, frames: looks.frames }, sensitivity);
   // Looks taken next to a cleaner thumbnail may have stopped at three frames.
@@ -1445,7 +1513,7 @@ async function classifyXVideo(msg, sender) {
     if (!enough(looks)) looks = await look();
     return { ...decide(looks), reason: 'visual', probeError: null, ...looks };
   } catch (error) {
-    if (error instanceof TabCloserXVideoFrames.UnsupportedVideo) return failed('unsupported', error);
+    if (error instanceof TabCloserXVideoFrames.UnsupportedVideo) return { ...failed('unsupported', error), webgl: await mayReadVideo(urgent) };
     return failed('probe-unavailable', /^(?:Abort|Timeout)Error$/.test(error?.name) ? 'timed out' : error);
   }
 }
@@ -1524,10 +1592,10 @@ function waitForMediaEvent(target, name, timeoutMs) {
   });
 }
 
-// `video` is a <video> or a VideoFrame.
+// `video` is a <video>, a canvas holding one of its frames, or a VideoFrame.
 function videoFramePixels(video, crop) {
-  const width = video.videoWidth || video.displayWidth || 0;
-  const height = video.videoHeight || video.displayHeight || 0;
+  const width = video.videoWidth || video.displayWidth || video.width || 0;
+  const height = video.videoHeight || video.displayHeight || video.height || 0;
   const side = Math.min(width, height);
   if (crop && (!side || Math.max(width, height) / side < 1.3)) return null;
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
@@ -1538,6 +1606,8 @@ function videoFramePixels(video, crop) {
 }
 
 async function sampleVideoForMark(source) {
+  const webgl = await mayReadVideo(true);
+  TabCloserXMediaUtils.expectFrames(webgl);
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.muted = true;
@@ -1558,11 +1628,11 @@ async function sampleVideoForMark(source) {
         const seeked = waitForMediaEvent(video, 'seeked', 5000);
         video.currentTime = time;
         await seeked;
+        await TabCloserXMediaUtils.frameArrived(video);
       }
-      for (const crop of [false, true]) {
-        const pixels = videoFramePixels(video, crop);
-        if (pixels) results.push(await classifyPixels(pixels, state.xProtection.model.sensitivity));
-      }
+      const shown = TabCloserXMediaUtils.readableFrame(video, webgl);
+      const pictures = [videoFramePixels(shown, false), videoFramePixels(shown, true)].filter(Boolean);
+      for (const pixels of pictures) results.push(await classifyPixels(pixels, state.xProtection.model.sensitivity));
     }
     return { results, expectedFrames: times.length };
   } finally {
@@ -1611,8 +1681,10 @@ async function verifySafeMark(msg, sender) {
   let sampled;
   try {
     sampled = await sampleVideoForMark(videoSource.href);
-  } catch {
-    return { ok: false, error: 'Custos could not check this video again. Try later.' };
+  } catch (error) {
+    return { ok: false, error: error instanceof TabCloserXMediaUtils.UnreadableVideo
+      ? 'Firefox on a phone lets only some videos be checked. Restart Firefox, then try again.'
+      : 'Custos could not check this video again. Try later.' };
   }
   const checked = sampled.results.filter(frame => frame?.reason === 'visual');
   const minFrames = Math.min(3, Math.max(1, sampled.expectedFrames));
@@ -1680,9 +1752,6 @@ async function handleXControlMessage(msg, sender, verified = null) {
       const win = await browser.windows.getLastFocused();
       const [active] = await browser.tabs.query({ active: true, windowId: win.id });
       if (!win.focused || active?.id !== sender.tab.id) return { ok: false, error: 'Keep the X tab focused to reveal.' };
-    } else {
-      const [active] = await browser.tabs.query({ active: true, currentWindow: true });
-      if (active?.id !== sender.tab.id) return { ok: false, error: 'Keep the X tab focused to reveal.' };
     }
     const result = TabCloserXUserControls.begin(xUserControls, {
       postId: msg.postId, tabId: sender.tab.id, limitSec: state.xProtection.revealDailySec,
@@ -1702,6 +1771,24 @@ async function handleXControlMessage(msg, sender, verified = null) {
   }
   return { ok: false, error: 'Unknown control.' };
 }
+
+// A new installation starts with adult-site blocking and X protection on. An
+// update never changes what somebody has chosen, nor does installing again over
+// settings that are still there.
+browser.runtime.onInstalled?.addListener(({ reason }) => reason === 'install' ? enqueueStateChange(async () => {
+  const saved = await browser.storage.local.get(['adultSites', 'xProtection']);
+  if (!saved.adultSites && await loadAdultList({ force: true })) state.adultSites.enabled = true;
+  if (!saved.xProtection) state.xProtection.labeled.enabled = state.xProtection.model.enabled = true;
+  await persist();
+  warmUpForVisibleXTab();
+  await notifyXProtection();
+  await enforceAdultSites();
+  await handleFocusChange();
+}) : undefined);
+
+// Starts this page along with the browser, which then checks the tabs that were
+// opened before Custos could answer for them.
+browser.runtime.onStartup?.addListener(() => {});
 
 // Menus persist across MV3 event-page restarts; create only on installation/update.
 browser.runtime.onInstalled?.addListener(async () => {
@@ -2050,6 +2137,8 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
     if (!verified.ok) return verified;
     return enqueueStateChange(() => handleXControlMessage(msg, sender, verified));
   }
+  if (msg.type === 'pageVisibility') return enqueueStateChange(handleFocusChange);
+  if (msg.type === 'closeBlockedTab') return closeBlockedTab(sender);
   return enqueueStateChange(() => handleMessage(msg, sender));
 });
 

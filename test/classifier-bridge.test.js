@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // The page side of the classifier, with a worker the test controls and a
 // clock it can move.
-function startBridge() {
+function startBridge(userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0') {
   const workers = [];
   const timers = new Map();
   let now = 0, nextTimer = 0;
@@ -23,7 +23,7 @@ function startBridge() {
     }
   }
   const sandbox = {
-    Worker, Error, Map, Promise, console,
+    Worker, Error, Map, Promise, console, navigator: { userAgent },
     TabCloserXVerdict: require('../x-verdict.js'),
     browser: { runtime: { getURL: file => 'moz-extension://custos/' + file } },
     setTimeout: (run, delay) => { timers.set(++nextTimer, { run, at: now + delay }); return nextTimer; },
@@ -145,4 +145,27 @@ test('a worker that crashes or never loads the model does not leave images waiti
   bridge.workers.at(-1).ready();
   bridge.workers.at(-1).answer();
   assert.equal((await next).decision.verdict, 'safe');
+});
+
+test('a phone leaves its GPU alone and takes a second worker only while the first is busy', async () => {
+  const bridge = startBridge('Mozilla/5.0 (Android 16; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0');
+  bridge.warmUp();
+  const [first] = bridge.workers;
+  assert.equal(first.gpu, false);
+  first.ready();
+  for (let turn = 0; turn < 3; turn += 1) {
+    const image = bridge.classify();
+    first.answer();
+    assert.equal((await image).decision.verdict, 'safe');
+  }
+  assert.equal(bridge.workers.length, 1, 'one picture at a time needs one worker');
+  const together = [bridge.classify(), bridge.classify(), bridge.classify(), bridge.classify()];
+  const second = bridge.workers[1];
+  assert.equal(second.gpu, false);
+  second.ready();
+  assert.deepEqual([first.images.length - 3, second.images.length, bridge.workers.length], [2, 2, 2], 'they share the work');
+  for (const worker of [first, second]) for (const image of worker.images.slice(-2)) worker.answer(image.id);
+  for (const { decision } of await Promise.all(together)) assert.equal(decision.verdict, 'safe');
+  assert.equal(second.terminated, false, 'it stays for the next pictures');
+  assert.equal(bridge.backend(), 'wasm');
 });

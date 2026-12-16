@@ -16,8 +16,8 @@ const visuallyProtectedTweetIds = new Set();
 // Posts whose “Not sensitive” marks changed, and when, as an operation ID.
 const marksChangedIn = new Map();
 const directVideoSourcesByTweetId = new Map();
-// Per-video sources keyed by the normalized poster the page also renders.
-const directVideoSourcesByPoster = new Map();
+// Each video's file and post, by the normalized poster the page also renders.
+const directVideosByPoster = new Map();
 // Roots waiting for the IntersectionObserver; swept when X removes them.
 const observedRoots = new Set();
 const directVideoSourceWaitersByTweetId = new Map();
@@ -131,7 +131,11 @@ function statusIdFor(node) {
     const overlayLink = linkLaidOver(node);
     if (overlayLink) return statusIdFromHref(overlayLink.getAttribute('href'));
   }
-  return ownPlayer(node) ? null : statusIdFromHref(location.pathname);
+  if (ownPlayer(node)) return null;
+  // X's video viewer on phones goes on to other posts when it is swiped. The
+  // address names the one on the screen only; X's data knows the others.
+  return (/\/mediaviewer\b/.test(location.pathname) && directVideosByPoster.get(posterKeyFor(node))?.tweetId) ||
+    statusIdFromHref(location.pathname);
 }
 
 // The address of the page tells the post of what nothing else does, as in X's
@@ -847,15 +851,26 @@ function paintingCredit(url) {
   return getSacredArtIndex().byFile.get(file) || null;
 }
 
+// Android's Back button closes what is on top, if the page says that something
+// is. Returns what to call when it was closed another way.
+function closeOnBack(close) {
+  if (typeof CloseWatcher !== 'function') return () => {};
+  const watcher = new CloseWatcher();
+  watcher.addEventListener('close', close);
+  return () => watcher.destroy();
+}
+
 // Clicking censored media opens our own viewer with the painting, never X's
 // photo modal (which would show the real media).
 let lightbox = null;
 let lightboxOpener = null;
+let forgetLightboxBack = null;
 
 function closeLightbox() {
   if (!lightbox) return;
   lightbox.remove();
   lightbox = null;
+  forgetLightboxBack();
   const opener = lightboxOpener;
   lightboxOpener = null;
   if (opener?.isConnected && typeof opener.focus === 'function') {
@@ -903,6 +918,7 @@ function openLightbox(url) {
   }
   lightbox.append(figure, close);
   lightbox.addEventListener('click', closeLightbox);
+  forgetLightboxBack = closeOnBack(closeLightbox);
   document.documentElement.appendChild(lightbox);
   close.focus({ preventScroll: true });
 }
@@ -1360,7 +1376,7 @@ function posterKeyFor(root) {
 }
 
 function isVideoStill(key) {
-  return !!key && (videoThumbnailPattern.test(key) || directVideoSourcesByPoster.has(key));
+  return !!key && (videoThumbnailPattern.test(key) || directVideosByPoster.has(key));
 }
 
 // X's own link to a media item, ending in /photo/1 or /video/1: around it,
@@ -1380,7 +1396,7 @@ function isVideoRoot(root) {
 // The file of a root's video: from X's data, or, where that is missing, the one
 // a GIF's player names itself. (Other players are given a blob: address.)
 function knownVideoSource(root) {
-  return directVideoSourcesByPoster.get(posterKeyFor(root)) || directVideoSourcesByTweetId.get(statusIdFor(root)) ||
+  return directVideosByPoster.get(posterKeyFor(root))?.url || directVideoSourcesByTweetId.get(statusIdFor(root)) ||
     sourceValues(root).find(value => /^https:\/\/video\.twimg\.com\/[^?]+\.mp4/.test(value)) || null;
 }
 
@@ -1416,7 +1432,7 @@ async function directVideoSourceForRoot(root, waitForDetail) {
   if (!waitForDetail || pageTweetId !== tweetId) return null;
   const waited = await waitForDirectVideoSource(tweetId);
   // Multi-video posts only arrive keyed by poster; look again after waking.
-  return directVideoSourcesByPoster.get(posterKeyFor(root)) || waited;
+  return directVideosByPoster.get(posterKeyFor(root))?.url || waited;
 }
 
 function detachedVideoSampleTimes(duration, fractions) {
@@ -1452,13 +1468,13 @@ async function seekDetachedVideoProbe(probe, time) {
   const seeked = waitForEvent(probe, 'seeked', 'error', 4000);
   probe.currentTime = time;
   await seeked;
-  if (probe.readyState < 2) await waitForEvent(probe, 'loadeddata', 'error', 3000);
+  await TabCloserXMediaUtils.frameArrived(probe);
 }
 
 // The fallback for a video the background cannot read frames from: looks at
 // frames of a hidden copy of it until the verdict is clear.
 // TabCloserXVerdict.decideVideo weighs the frames and the thumbnail together.
-async function sampleDetachedVideoSource(source, control, thumbnail) {
+async function sampleDetachedVideoSource(source, control, thumbnail, webgl) {
   const probe = document.createElement('video');
   control.probe = probe;
   probe.className = 'tabcloser-video-probe';
@@ -1504,8 +1520,9 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
         const frameKey = 'direct-video|' + mediaKey + '|t=' + times[index];
         // Both pictures are copied (under 0.2 ms) before the seek to the next
         // frame, which then runs while this frame is being classified.
-        const whole = pixelsFromDrawable(probe);
-        const center = centerCropPixelsFromDrawable(probe);
+        const shown = TabCloserXMediaUtils.readableFrame(probe, webgl);
+        const whole = pixelsFromDrawable(shown);
+        const center = centerCropPixelsFromDrawable(shown);
         const nextSeek = index + 1 < times.length
           ? seekDetachedVideoProbe(probe, times[index + 1]).then(() => null, error => error)
           : null;
@@ -1542,6 +1559,7 @@ async function sampleDetachedVideoSource(source, control, thumbnail) {
       samplesChecked,
     };
   } catch (error) {
+    if (error instanceof TabCloserXMediaUtils.UnreadableVideo) throw error;
     throw new Error(probe.error?.message || error?.message || 'Video check failed');
   } finally {
     disposeDetachedVideoProbe(probe);
@@ -1589,7 +1607,12 @@ function classifyDirectVideoSource(source, thumbnail) {
   // The same frames, judged next to this thumbnail.
   if (existing) return existing.then(result => (result.reason === 'visual' ? classifyDirectVideoSource(source, thumbnail) : result));
   const job = checkVideoFrames(source, thumbnail)
-    .catch(error => ({ verdict: 'safe', reason: 'probe-unavailable', probeError: String(error?.message || error).slice(0, 200), samplesChecked: 0 }))
+    .catch(error => ({
+      verdict: 'safe',
+      reason: error instanceof TabCloserXMediaUtils.UnreadableVideo ? 'unsupported' : 'probe-unavailable',
+      probeError: String(error?.message || error).slice(0, 200),
+      samplesChecked: 0,
+    }))
     .then(result => {
       // A check that could not finish is tried again by the next surface.
       if (result.reason !== 'visual') return result;
@@ -1611,10 +1634,14 @@ function classifyDirectVideoSource(source, thumbnail) {
 async function checkVideoFrames(source, thumbnail) {
   const result = await browser.runtime.sendMessage({ type: 'classifyXVideo', url: source, thumbnail });
   if (!result) throw new Error('no answer');
-  return result.reason === 'unsupported' ? inProbeLine(() => probeVideoInPage(source, thumbnail)) : result;
+  if (result.reason !== 'unsupported') return result;
+  return inProbeLine(() => {
+    TabCloserXMediaUtils.expectFrames(result.webgl);
+    return probeVideoInPage(source, thumbnail, result.webgl);
+  });
 }
 
-function probeVideoInPage(source, thumbnail) {
+function probeVideoInPage(source, thumbnail, webgl) {
   const control = { probe: null };
   let timeout = null;
   const timedOut = new Promise((_, reject) => {
@@ -1634,7 +1661,7 @@ function probeVideoInPage(source, thumbnail) {
       arm(extraMs);
     };
   });
-  return Promise.race([sampleDetachedVideoSource(source, control, thumbnail), timedOut]).finally(() => {
+  return Promise.race([sampleDetachedVideoSource(source, control, thumbnail, webgl), timedOut]).finally(() => {
     if (timeout != null) clearTimeout(timeout);
     disposeDetachedVideoProbe(control.probe);
   });
@@ -1841,6 +1868,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     let thumbnailVerdict = null;
     let highest = null;
     let fullVideoVerified = false;
+    let framesOutOfReach = false;
     let videoUnavailableReason = '';
     let decisionRecorded = false;
     const recordDecision = (result, source) => {
@@ -1964,9 +1992,11 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
         fullVideoVerified = true;
       } else {
         videoUnavailableReason = result.probeError || 'Video check incomplete';
+        framesOutOfReach = result.reason === 'unsupported';
         // One that failed at once, with the connection gone for a moment or
         // the graphics reset, gets the two further tries of any failed check.
-        if (result.reason !== 'visual' && !ranOutOfTime(result.probeError) && retriesLeft(root)) {
+        // They are no use where the browser cannot read its frames.
+        if (result.reason !== 'visual' && !framesOutOfReach && !ranOutOfTime(result.probeError) && retriesLeft(root)) {
           protectUnsafeResult(root, 'error');
           return;
         }
@@ -2026,7 +2056,8 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
       return;
     }
     // Shown although its check failed every time: see the 'playing' listener.
-    record.unfinished = !record.lastTry && !releasedByMark && (unchecked || (!!directVideoSource && !fullVideoVerified));
+    record.unfinished = !record.lastTry && !releasedByMark &&
+      (unchecked || (!!directVideoSource && !fullVideoVerified && !framesOutOfReach));
     if (highest && !decisionRecorded) recordDecision(highest, isVideo ? 'video thumbnail' : 'image');
     // A release by mark is never cached as verified safe: removing the mark
     // must bring the cover back. Nor is one that nothing was checked for.
@@ -2438,10 +2469,11 @@ function addSensitiveMetadata(metadata) {
   for (const [rawPoster, entry] of Object.entries(metadata?.videoSourcesByPoster || {})) {
     if (!TabCloserXMediaUtils.isXMediaUrl(entry?.url) || !/^https:\/\//.test(rawPoster)) continue;
     const poster = mediaAddress(rawPoster);
-    directVideoSourcesByPoster.delete(poster);
-    directVideoSourcesByPoster.set(poster, entry.url);
-    trimOldestMapEntries(directVideoSourcesByPoster, maxVideoAddresses);
-    if (entry.tweetId != null) directVideoTweetIds.add(String(entry.tweetId));
+    const tweetId = entry.tweetId == null ? null : String(entry.tweetId);
+    directVideosByPoster.delete(poster);
+    directVideosByPoster.set(poster, { url: entry.url, tweetId });
+    trimOldestMapEntries(directVideosByPoster, maxVideoAddresses);
+    if (tweetId) directVideoTweetIds.add(tweetId);
   }
   // Wake detail-page waiters once every poster of the batch is known.
   for (const entry of Object.values(metadata?.videoSourcesByPoster || {})) {
@@ -2505,6 +2537,9 @@ function blockPendingOrProtectedActivation(event) {
   // beyond the media root that carries the state attribute.
   const root = event.target.closest('[data-tabcloser-media-state="pending"], [data-tabcloser-media-state="protected"], [data-tabcloser-overlay-host]');
   if (!root) return;
+  // X's photo viewer on phones goes by these alone when it is swiped to the
+  // next photo. They open nothing there, as they can in a timeline.
+  if (event.type.startsWith('touch') && event.target.closest('[role="dialog"], [aria-modal="true"]')) return;
   if (!press) event.preventDefault();
   event.stopImmediatePropagation();
   event.stopPropagation();
@@ -2528,6 +2563,10 @@ function blockPendingOrProtectedActivation(event) {
 window.addEventListener('click', blockPendingOrProtectedActivation, true);
 window.addEventListener('auxclick', blockPendingOrProtectedActivation, true);
 for (const type of pressEventTypes) window.addEventListener(type, blockPendingOrProtectedActivation, { capture: true, passive: true });
+// A finger held on a cover would open X's own menu for the photo beneath it.
+window.addEventListener('contextmenu', event => {
+  if (event.pointerType === 'touch') blockPendingOrProtectedActivation(event);
+}, true);
 document.addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') blockPendingOrProtectedActivation(event);
   // X's "L" hotkey likes the focused tweet; block it for censored posts, but

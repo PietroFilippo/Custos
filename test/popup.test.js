@@ -7,21 +7,23 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const now = 100000;
 const rule = (domain, extra = {}) => ({ domain, id: domain, enabled: true, closeAfterSec: 180, ...extra });
-async function start(t, { rules = [], blocks = {}, accumSec = {}, focus = {}, adultSites = {}, xProtection = {}, lockNow, trustedNow, url = 'https://untracked.test' } = {}) {
+async function start(t, { rules = [], blocks = {}, accumSec = {}, focus = {}, adultSites = {}, xProtection = {}, lockNow, trustedNow, url = 'https://untracked.test', windows, otherTabs = [] } = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'popup.html'), 'utf8'), { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
   const data = { rules, blocks, accumSec, focus, adultSites, xProtection, lockNow, trustedNow };
   let refresh;
+  const opened = [];
   w.Date.now = () => now;
   w.setInterval = callback => { refresh = callback; };
   w.browser = {
-    runtime: { getURL: value => 'moz-extension://test/' + value, sendMessage: async () => data, openOptionsPage: async () => {} },
-    tabs: { query: async () => [{ id: 1, url }] },
+    runtime: { getURL: value => 'moz-extension://test/' + value, sendMessage: async () => data, openOptionsPage: async () => { opened.push('a new tab'); } },
+    tabs: { query: async () => [{ id: 1, url }, ...otherTabs], update: async (id, change) => { opened.push([id, change.active]); } },
+    windows,
   };
   for (const file of ['common.js', 'popup.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
   await new Promise(resolve => setImmediate(resolve));
-  return { document: w.document, data, async refresh() { await refresh(); await new Promise(resolve => setImmediate(resolve)); } };
+  return { document: w.document, data, opened, async refresh() { await refresh(); await new Promise(resolve => setImmediate(resolve)); } };
 }
 
 test('a blocked site appears once, without a reset progress bar', async t => {
@@ -198,4 +200,20 @@ test('overview counts enabled timer domains once including cooldowns, and exclud
   assert.match(overview.textContent, /2 enabled/);
   assert.match(overview.textContent, /1 locked/);
   assert.equal(overview.querySelector('button, input'), null);
+});
+
+test('“Open settings” goes back to the settings tab of a phone instead of opening one more', async t => {
+  const settingsTab = { id: 7, url: 'moz-extension://test/options.html#x-protection' };
+  for (const [options, expected] of [
+    [{ otherTabs: [settingsTab] }, [[7, true]]],
+    [{}, ['a new tab']],
+    // Firefox on a computer does that by itself.
+    [{ otherTabs: [settingsTab], windows: {} }, ['a new tab']],
+  ]) {
+    const h = await start(t, options);
+    assert.equal(h.document.documentElement.classList.contains('android'), !options.windows);
+    h.document.querySelector('#openOptions').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.opened.map(item => (Array.isArray(item) ? [...item] : item)), expected);
+  }
 });

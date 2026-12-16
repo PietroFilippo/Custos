@@ -18,7 +18,7 @@ function startWorker(gpu, { onReady = () => {}, onFailure }) {
     gpu,
     ready: false,
     backend: 'unknown',
-    idle: () => images.size === 0,
+    waiting: () => images.size,
     end() {
       thread.onmessage = thread.onerror = null;
       thread.terminate();
@@ -76,37 +76,45 @@ function startWorker(gpu, { onReady = () => {}, onFailure }) {
 // rest of the session. Compiling the GPU's shaders takes seconds, and Firefox
 // suspends this page whenever nothing happened for half a minute, so a second
 // worker on WebAssembly, ready in about half a second, answers until then.
+//
+// A phone's processor is quicker than its GPU (200 against 250 ms a picture on
+// a Galaxy A35) and ready at once, and some of those GPUs calculate wrongly
+// without saying so (bugs 1980347 and 1983036). There both workers use
+// WebAssembly, the second one only while the first is busy.
+const onPhone = /Android/.test(navigator.userAgent);
 let main = null;
-let starter = null;
+let helper = null;
 let failures = 0;
 
 function mainWorker() {
-  main ??= startWorker(failures < 3, {
-    onReady: retireStarter,
+  main ??= startWorker(!onPhone && failures < 3, {
+    onReady: retireHelper,
     onFailure: () => { main = null; failures += 1; },
   });
   return main;
 }
 
-function retireStarter() {
-  if (!main?.ready || !starter?.idle()) return;
-  starter.end();
-  starter = null;
+function helperWorker() {
+  helper ??= startWorker(false, { onFailure: () => { helper = null; } });
+  return helper;
+}
+
+function retireHelper() {
+  if (onPhone || !main?.ready || !helper || helper.waiting()) return;
+  helper.end();
+  helper = null;
 }
 
 function classifyImageData(imageData, sensitivity) {
   let target = mainWorker();
-  if (target.gpu && !target.ready) {
-    starter ??= startWorker(false, { onFailure: () => { starter = null; } });
-    target = starter;
-  }
-  return target.classify(imageData, sensitivity).finally(retireStarter);
+  if (onPhone ? target.waiting() > (helper?.waiting() ?? 0) : target.gpu && !target.ready) target = helperWorker();
+  return target.classify(imageData, sensitivity).finally(retireHelper);
 }
 
 globalThis.TabCloserClassifier = {
   classifyImageData,
   warmUp: () => { mainWorker(); },
-  backend: () => (main?.ready ? main : starter || main)?.backend || 'unknown',
+  backend: () => (main?.ready ? main : helper || main)?.backend || 'unknown',
   modelName: config.MODEL_NAME,
   modelVersion: config.MODEL_VERSION,
 };

@@ -288,3 +288,10 @@ test('mutation bursts are batched and extension-owned artwork is excluded from d
   assert.match(observer, /queueDiscovery\(/);
   assert.doesNotMatch(observer, /discoverWithin\(node\)/, 'observer callbacks must not synchronously scan every added subtree');
 });
+
+test('while a finger holds the reveal button, the panel around it is see-through but stays held', () => {
+  const phones = stylesheet.slice(stylesheet.lastIndexOf('@media (pointer: coarse)'));
+  assert.match(phones, /\[data-tabcloser-revealing\] > \* \{ visibility: hidden !important; \}/);
+  // Hidden with the rest, the button would lose the finger and end the reveal.
+  assert.match(phones, /\[data-tabcloser-revealing\] :is\(\.tabcloser-hold, \.tabcloser-meter\) \{ visibility: visible !important; \}/);
+});

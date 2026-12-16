@@ -22,7 +22,7 @@ test('catholic-quotes.js has clean UTF-8 typography, unique quotations, and vali
 });
 
 test('blocked.js syncs live unblocks, guards invalid until params, and handles unavailable recovery', async t => {
-  async function loadBlocked(query, stateReply) {
+  async function loadBlocked(query, stateReply, { windows, sent = [] } = {}) {
     const dom = new JSDOM(fs.readFileSync(path.join(root, 'blocked.html'), 'utf8'), {
       url: 'moz-extension://test/blocked.html' + query,
       runScripts: 'outside-only',
@@ -30,9 +30,10 @@ test('blocked.js syncs live unblocks, guards invalid until params, and handles u
     t.after(() => dom.window.close());
     const w = dom.window;
     w.setInterval = () => 0;
+    w.setTimeout = callback => { w.later = callback; return 1; };
     w.browser = {
-      runtime: { sendMessage: async () => stateReply, openOptionsPage: async () => {} },
-      tabs: { getCurrent: async () => ({ id: 1 }), remove: async () => {} },
+      runtime: { sendMessage: async message => { sent.push(message.type); return stateReply; }, openOptionsPage: async () => {} },
+      windows,
     };
     for (const file of ['common.js', 'blocked.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
     await new Promise(resolve => setImmediate(resolve));
@@ -55,6 +56,29 @@ test('blocked.js syncs live unblocks, guards invalid until params, and handles u
   });
   assert.equal(recovered.getElementById('title').textContent, 'Navigation has resumed');
   assert.match(recovered.getElementById('statement').textContent, /available again/);
+
+  // The wording is right before Custos has answered, which can take seconds on a phone
+  const starting = await loadBlocked('?reason=adult&domain=adult.example', null);
+  assert.equal(starting.getElementById('title').textContent, 'This site is blocked');
+  assert.equal(starting.getElementById('badge').textContent, 'Adult-site protection');
+  assert.equal(starting.getElementById('countdown').hidden, true);
+
+  // On a phone, this page also takes the place of a site whose time is up, without a block
+  const limit = await loadBlocked('?domain=x.com&until=0', {
+    rules: [{ domain: 'x.com', enabled: true, closeAfterSec: 180, blockAfterClose: false, blockDurationSec: 1800 }], blocks: {}, trustedNow: Date.now(),
+  });
+  assert.equal(limit.getElementById('title').textContent, 'Your time is up');
+  assert.equal(limit.getElementById('statement').textContent, 'You have used the 3 minutes of your timer. It starts again when you go back.');
+
+  // A page inside another app cannot be closed from here: a phone then says how to leave
+  for (const windows of [undefined, {}]) {
+    const sent = [];
+    const page = await loadBlocked('?reason=adult&domain=adult.example', { adultSites: { enabled: true }, trustedNow: Date.now() }, { windows, sent });
+    page.getElementById('closeTab').click();
+    assert.equal(sent.at(-1), 'closeBlockedTab');
+    page.defaultView.later?.();
+    assert.equal(page.getElementById('leaveNote').hidden, !!windows);
+  }
 
   // A lock past its date that still waits for a website says so
   const ended = Date.now() - 60000;

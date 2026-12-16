@@ -1,3 +1,5 @@
+const onAndroid = !browser.windows;
+document.documentElement.classList.toggle('android', onAndroid);
 const $current = document.getElementById('current');
 const $active = document.getElementById('active');
 const $activeMore = document.getElementById('activeMore');
@@ -244,8 +246,12 @@ async function render() {
 
 $activeMore.addEventListener('click', () => { showAllActive = !showAllActive; render(); });
 $blockMore.addEventListener('click', () => { showAllBlocks = !showAllBlocks; render(); });
-document.getElementById('openOptions').addEventListener('click', () => {
-  browser.runtime.openOptionsPage();
+document.getElementById('openOptions').addEventListener('click', async () => {
+  // Firefox for Android would open one more settings tab every time.
+  const url = browser.runtime.getURL('options.html');
+  const open = onAndroid && (await browser.tabs.query({})).find(tab => tab.url?.split(/[?#]/)[0] === url);
+  if (open) await browser.tabs.update(open.id, { active: true });
+  else browser.runtime.openOptionsPage();
   window.close();
 });
 // Extensions do not run in private windows unless the user allows it there.

@@ -73,7 +73,7 @@
         current = current.slice('view-source:'.length).trim();
         continue;
       }
-      if (/^about:reader\?/i.test(current)) {
+      if (/^(?:about:reader|moz-extension:\/\/[^/]+\/readerview\.html)\?/i.test(current)) {
         try {
           const inner = new URL(current).searchParams.get('url');
           if (inner) {

@@ -16,7 +16,10 @@
 
   <main class="scroll">
     <p id="error" class="error" role="status" hidden>Unable to refresh. Retrying…</p>
-    <p id="privateNote" class="notice" hidden>Not active in private windows. Allow it in about:addons → Custos.</p>
+    <p id="privateNote" class="notice" hidden>
+      <span class="on-computer">Not active in private windows. Allow it in about:addons → Custos.</span>
+      <span class="on-phone">Not active in private tabs. Allow it in the Firefox menu: Extensions → Manage extensions → Custos → Run in private browsing.</span>
+    </p>
     <section aria-labelledby="protectionTitle">
       <h2 id="protectionTitle">Protection</h2>
       <ul id="protection" class="overview"></ul>
