@@ -468,6 +468,7 @@
     stopReveal();
     if (panelRoot) closePanel();
     snapshot = next;
+    setTrustedNow(next.trustedNow);
     posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set((next.media || []).map(canonicalKey));
     mediaPosts = new Set([...media].map(key => key.split('|')[0]));
     const previousActive = safeActive;

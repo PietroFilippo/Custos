@@ -161,7 +161,8 @@ function renderProtection(s, enabled, now) {
 
 function renderState(s, page) {
   const host = page.host;
-  const now = Number.isFinite(s.trustedNow) ? s.trustedNow : Date.now();
+  setTrustedNow(s.trustedNow);
+  const now = trustedNowMs();
   // Old installations may already contain duplicate domains. Show the same
   // enabled rule that enforcement uses until the user resolves them in settings.
   const enabled = [...new Map(s.rules.filter(r => r.enabled).map(r => {
@@ -182,7 +183,7 @@ function renderState(s, page) {
     $current.appendChild(el('div', { class: 'row blocked' }, [
       el('div', { class: 'row-top' }, [el('div', { class: 'dom' }, host), el('span', { class: 'pill pill-blocked' }, 'Blocked')]),
       el('div', { class: 'row-detail' }, el('span', null, s.adultSites.error || 'Blocked by adult-site protection.')),
-      el('p', { class: 'row-note' }, isLocked(s.adultSites.lockUntil, s, now) ? 'Protection is locked until ' + formatLockDate(s.adultSites.lockUntil) + '.' : 'Manage it in settings.'),
+      el('p', { class: 'row-note' }, isLocked(s.adultSites.lockUntil, s, now) ? 'Protection is locked ' + lockedUntilText(s.adultSites.lockUntil) + '.' : 'Manage it in settings.'),
     ]));
   } else if (currentBlock) {
     const unblockLocked = s.rules.some(r =>

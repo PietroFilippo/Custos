@@ -160,6 +160,7 @@ async function startCoordinator(html, {
   };
 
   prepare?.(window);
+  window.eval(readFileSync(path.join(root, 'common.js'), 'utf8'));
   window.eval(coordinator);
   if (interactions) window.eval(readFileSync(path.join(root, 'x-interactions.js'), 'utf8'));
   await flush(window);
@@ -2305,13 +2306,12 @@ test('the painting viewer credits the work and links to its museum', async () =>
 });
 
 const borderlineVerdict = { verdict: 'protect', reason: 'visual', adultScore: 0.6, scores: { NSFL: 0, NSFW: 0.6, SFW: 0.4 } };
-const withCommon = window => window.eval(readFileSync(path.join(root, 'common.js'), 'utf8'));
 
 test('“Not sensitive” marks: two-step request, hidden while pending, released once active, re-covered on removal', async () => {
   const key = '123|https://pbs.twimg.com/media/fixture.jpg';
   const messages = [];
   const controls = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 2, safeMarksLeft: 2 };
-  const h = await startCoordinator(controlFixture, { interactions: true, prepare: withCommon, classify: () => borderlineVerdict,
+  const h = await startCoordinator(controlFixture, { interactions: true, classify: () => borderlineVerdict,
     controlMessage(message) {
       messages.push(message);
       if (message.type !== 'xControlMarkSafe') return controls;
@@ -2353,14 +2353,14 @@ test('“Not sensitive” marks are not offered for confident detections, X labe
     return h.window.document.querySelector('.tabcloser-control-panel').textContent;
   };
   const allowed = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 2, safeMarksLeft: 2 };
-  const confident = await startCoordinator(controlFixture, { interactions: true, prepare: withCommon, controlMessage: () => allowed,
+  const confident = await startCoordinator(controlFixture, { interactions: true, controlMessage: () => allowed,
     classify: () => ({ ...borderlineVerdict, adultScore: 0.95, scores: { NSFL: 0, NSFW: 0.95, SFW: 0.05 } }) });
   try {
     const text = await panelText(confident);
     assert.match(text, /too confident/);
     assert.equal(text.includes('Mark not sensitive'), false);
   } finally { confident.dom.window.close(); }
-  const offLocked = await startCoordinator(controlFixture, { interactions: true, prepare: withCommon, classify: () => borderlineVerdict,
+  const offLocked = await startCoordinator(controlFixture, { interactions: true, classify: () => borderlineVerdict,
     controlMessage: () => ({ ...allowed, safeMarksPerDay: 0, safeMarksLeft: 0, allowanceLocked: true, allowanceLockUntil: Date.now() + 86400000 }) });
   try {
     const text = await panelText(offLocked);
@@ -2368,7 +2368,7 @@ test('“Not sensitive” marks are not offered for confident detections, X labe
     assert.equal(text.includes('Mark not sensitive'), false);
   } finally { offLocked.dom.window.close(); }
   const labelled = await startCoordinator(controlFixture.replace('<img src=', '<span>Warning: Nudity</span><img src='), {
-    interactions: true, prepare: withCommon, controlMessage: () => allowed, classify: () => borderlineVerdict });
+    interactions: true, controlMessage: () => allowed, classify: () => borderlineVerdict });
   try {
     assert.equal(labelled.window.document.querySelector('[data-tabcloser-media-state="protected"]').dataset.tabcloserMediaReason, 'metadata');
     assert.equal((await panelText(labelled)).includes('Not sensitive?'), false, 'X labels cannot be marked');
@@ -2452,7 +2452,7 @@ test('a hidden quoted photo does not hide the media of the post that quotes it',
 
 test('when the photo that hid its post is marked not sensitive, the others are checked again on their own', async () => {
   const controls = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 1, safeMarksLeft: 1 };
-  const h = await startCoordinator(twoPhotoPost, { config: groupConfig, interactions: true, prepare: withCommon, controlMessage: () => controls,
+  const h = await startCoordinator(twoPhotoPost, { config: groupConfig, interactions: true, controlMessage: () => controls,
     classify: message => message.url?.includes('aaa') ? borderlineVerdict : { verdict: 'safe', reason: 'visual' } });
   const state = id => h.window.document.getElementById(id).dataset;
   try {
@@ -2475,7 +2475,7 @@ test('a video hidden by the classifier can be marked, is released once the mark 
     '<a href="/example/status/400/video/1"><div id="video-root" data-testid="videoComponent"><video poster="' + posterUrl + '" src="blob:https://x.com/v"></video></div></a></article>';
   const messages = [];
   const controls = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 2, safeMarksLeft: 2 };
-  const h = await startCoordinator(html, { interactions: true, prepare: withCommon, classify: () => borderlineVerdict,
+  const h = await startCoordinator(html, { interactions: true, classify: () => borderlineVerdict,
     controlMessage(message) {
       messages.push(message);
       if (message.type !== 'xControlMarkSafe') return controls;
@@ -3377,7 +3377,7 @@ test('a mark counts wherever its post is when it takes effect or is removed', as
   for (const { label, names, groupMedia = false, marked, after } of cases) for (const where of ['on the page', 'away, built anew', 'away, put back']) {
     const post = barePost('351', ...names);
     const h = await startCoordinator('<main>' + post + '</main>', {
-      url: 'https://x.com/home', interactions: true, prepare: withCommon, controlMessage: () => controls,
+      url: 'https://x.com/home', interactions: true, controlMessage: () => controls,
       config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, groupMedia },
       classify: message => (/Flag|79/.test(message.url || '') ? { ...borderlineVerdict, adultScore: 0.7 } : harmless),
       classifyVideo: () => ({ ...harmlessClip, verdict: 'protect', adultScore: 0.8 }),
@@ -3537,7 +3537,7 @@ test('a playing video goes on after a change of settings covered it for a moment
 test('Custos never starts a video it found sensitive, not even once a mark releases it', async () => {
   const controls = { ok: true, posts: [], media: [], revealDailySec: 0, safeMarks: [], safeMarksPerDay: 2, safeMarksLeft: 2 };
   const h = await startCoordinator('<main>' + barePost('374', '7') + '</main>', { ...bareOptions, interactions: true,
-    prepare(window) { withCommon(window); withPlayback(window); },
+    prepare: withPlayback,
     classify: () => borderlineVerdict, controlMessage: () => controls });
   try {
     const video = h.window.document.querySelector('video');
@@ -3919,7 +3919,7 @@ test('what was hidden in an open tab stays hidden after an update of Custos, and
   const manual = { ok: true, posts: [], texts: ['604'], media: ['604|https://pbs.twimg.com/media/Manual'], revealDailySec: 0 };
   const harmless = () => ({ verdict: 'safe', reason: 'visual', adultScore: 0.02 });
   for (const model of [true, false]) {
-    const options = { url: 'https://x.com/home', interactions: true, prepare: withCommon, classify: harmless, controlMessage: () => manual,
+    const options = { url: 'https://x.com/home', interactions: true, classify: harmless, controlMessage: () => manual,
       config: { labeled: { enabled: true }, model: { enabled: model, sensitivity: 'balanced' }, sacredArt: true } };
     const former = await startCoordinator('<main></main>', { ...options, classifyVideo: () => fileVerdict('protect', 0.9) });
     const states = h => ['601', '602', '603', '604'].map(id => h.window.document.getElementById('cell-' + id).dataset.tabcloserMediaState);

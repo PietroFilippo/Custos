@@ -91,19 +91,35 @@ function formatDuration(totalSec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+// Locks go by the websites' time, but their dates are chosen and shown by this
+// computer's clock, which may be hours off: "until 14:00" is when it says 14:00.
+let clockOffsetMs = 0;
+
+function setTrustedNow(ms) {
+  if (Number.isFinite(ms)) clockOffsetMs = ms - Date.now();
+}
+
+function trustedNowMs() {
+  return Date.now() + clockOffsetMs;
+}
+
+// To the nearest minute, because the websites' time is only known to a second or two.
+const shownDate = until => new Date(Math.round((until - clockOffsetMs) / 60000) * 60000);
+
 // Lock copy shared by settings, the popup, and the block page.
 // Long locks show their year so "until 3 Nov" is never ambiguous.
-const otherYear = until => new Date(until).getFullYear() !== new Date().getFullYear();
+const yearOf = date => (date.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {});
 
 function formatLockDate(until) {
-  return new Date(until).toLocaleString(undefined, {
-    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-    ...(otherYear(until) ? { year: 'numeric' } : {}),
+  const date = shownDate(until);
+  return date.toLocaleString(undefined, {
+    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...yearOf(date),
   });
 }
 
 function formatShortDate(until) {
-  return new Date(until).toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(otherYear(until) ? { year: 'numeric' } : {}) });
+  const date = shownDate(until);
+  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...yearOf(date) });
 }
 
 // "4 d 11 h", "3 h 5 min", "12 min"; never rounds a live lock down to zero.
@@ -116,10 +132,17 @@ function formatTimeLeft(ms) {
   return days + ' d' + (hours % 24 ? ' ' + (hours % 24) + ' h' : '');
 }
 
-// Beside a lock's date. A lock can outlast it for a moment: the system clock
-// alone does not end a lock, a website has to confirm the time first.
+// A lock can outlast its date for a moment: the system clock alone does not end
+// one, a website has to confirm the time first.
+const confirmTime = 'open any website to confirm the time';
+
 function lockTimeLeft(ms) {
-  return ms > 0 ? formatTimeLeft(ms) + ' left' : 'open any website to confirm the time';
+  return ms > 0 ? formatTimeLeft(ms) + ' left' : confirmTime;
+}
+
+// "Locked " + this, where no time left is shown beside it.
+function lockedUntilText(until) {
+  return 'until ' + formatLockDate(until) + (until > trustedNowMs() ? '' : ' (' + confirmTime + ')');
 }
 
 // Single unit for compact chips: "6 d", "4 h", "12 min".

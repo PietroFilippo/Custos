@@ -33,7 +33,6 @@ const levelLabels = { off: 'Off', labels: 'X labels only', classifier: 'Labels +
 const lockPresets = [['1 hour', 3600], ['1 day', 86400], ['1 week', 604800], ['30 days', 2592000]];
 
 let snapshot = { rules: [], accumSec: {}, blocks: {}, focus: {}, xProtection: {} };
-let clockOffsetMs = 0;
 // Set while locks wait for a website to confirm the time: the last time known.
 let heldLockMs = null;
 let workingRules = null;
@@ -41,8 +40,6 @@ let saveT = null;
 let manualListKey = '';
 let safeListKey = '';
 let revealDraft = false;
-
-const nowMs = () => Date.now() + clockOffsetMs;
 
 function el(tag, attrs, children) {
   const e = document.createElement(tag);
@@ -107,14 +104,14 @@ function armConfirm(button, confirmLabel, onConfirm) {
 }
 
 function isLocked(until) {
-  return Number.isFinite(until) && until > (heldLockMs ?? nowMs());
+  return Number.isFinite(until) && until > (heldLockMs ?? trustedNowMs());
 }
 
 function durationSecUntilDate(dateInput) {
   if (!dateInput.value) return null;
   const target = new Date(dateInput.value).getTime();
   if (!Number.isFinite(target)) return null;
-  return Math.round((target - nowMs()) / 1000);
+  return Math.round((target - Date.now()) / 1000);
 }
 
 function minutesText(sec) {
@@ -210,14 +207,14 @@ function lockControl({ label = 'Lock…', title, scope, help, onLock }) {
 function lockBanner(until, help, title = 'Locked until ' + formatLockDate(until)) {
   return el('div', { class: 'lock-banner' }, el('div', null, [
     el('strong', null, title),
-    el('span', { class: 'lock-left' }, ' · ' + lockTimeLeft(until - nowMs())),
+    el('span', { class: 'lock-left' }, ' · ' + lockTimeLeft(until - trustedNowMs())),
     el('span', { class: 'help' }, help),
   ]));
 }
 
 // A lock banner's "time left" changes each minute; only then is it redrawn.
 function lockKey(until) {
-  return isLocked(until) ? 'locked:' + until + ':' + Math.max(0, Math.ceil((until - nowMs()) / 60000)) : 'open';
+  return isLocked(until) ? 'locked:' + until + ':' + Math.max(0, Math.ceil((until - trustedNowMs()) / 60000)) : 'open';
 }
 
 // === Snapshot ===
@@ -236,7 +233,7 @@ function defaultRule() {
 
 async function refreshSnapshot() {
   snapshot = await browser.runtime.sendMessage({ type: 'getState' });
-  if (Number.isFinite(snapshot?.trustedNow)) clockOffsetMs = snapshot.trustedNow - Date.now();
+  setTrustedNow(snapshot?.trustedNow);
   heldLockMs = snapshot?.lockNow < snapshot?.trustedNow ? snapshot.lockNow : null;
 }
 
@@ -269,7 +266,7 @@ function render() {
 }
 
 function setStatus(card, rule) {
-  const now = nowMs();
+  const now = trustedNowMs();
   const key = normalizeRuleDomain(rule.domain);
   const accum = snapshot.accumSec?.[key] ?? 0;
   const applicableBlock = key ? activeBlockForHost(snapshot.blocks || {}, key, now) : null;
@@ -560,7 +557,7 @@ function sectionLocks() {
 }
 
 function renderGlance() {
-  const now = nowMs();
+  const now = trustedNowMs();
   const rules = (snapshot.rules || []).filter(rule => rule.enabled);
   const domains = [...new Set(rules.map(rule => normalizeRuleDomain(rule.domain)))];
   const blocked = domains.filter(domain => activeBlockForHost(snapshot.blocks || {}, domain, now)).length;
@@ -870,7 +867,8 @@ function renderSafeMarks(config, locks, controls) {
     const remove = el('button', { type: 'button', class: 'btn btn-sm', 'aria-label': 'Remove mark for post ' + postId }, 'Remove');
     const row = el('li', null, [
       el('span', null, [
-        el('span', { class: 'kind' }, mark.active ? 'Showing' : 'Shows ' + formatLockDate(mark.activeAt)),
+        el('span', { class: 'kind' }, mark.active ? 'Showing'
+          : 'Shows ' + (mark.activeAt > trustedNowMs() ? formatLockDate(mark.activeAt) : 'once a website confirms the time')),
         el('a', { href: 'https://x.com/i/status/' + postId, target: '_blank', rel: 'noopener noreferrer' }, 'x.com/i/status/' + postId),
       ]),
       remove,

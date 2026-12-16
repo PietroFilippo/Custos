@@ -385,9 +385,10 @@ function isLockActive(until) {
   return Number.isFinite(until) && until > lockNow();
 }
 
-// For refusals. A lock past its date still holds until a website confirms the time.
+// For refusals.
 function lockedUntil(until) {
-  return 'until ' + new Date(until).toLocaleString() + (until > trustedNow() ? '' : ' (open any website to confirm the time)');
+  setTrustedNow(trustedNow());
+  return lockedUntilText(until);
 }
 
 // One validator for every lock: whole minutes, never overflowing to a value
@@ -1471,7 +1472,7 @@ function xControlSnapshot(postId) {
   return {
     posts: Object.keys(xUserControls.posts), texts: Object.keys(xUserControls.texts), media: Object.keys(xUserControls.media),
     revealDailySec: state.xProtection.revealDailySec, revealPerPostSec: state.xProtection.revealPerPostSec,
-    locked: xControlsLocked(), ...remaining,
+    locked: xControlsLocked(), ...remaining, trustedNow: trustedNow(),
     safeMarks: TabCloserXUserControls.safeMarkList(xUserControls, lockNow()),
     safeMarksPerDay: state.xProtection.safeMarksPerDay,
     safeMarksLeft: TabCloserXUserControls.marksLeft(xUserControls, state.xProtection.safeMarksPerDay, dayNow()),

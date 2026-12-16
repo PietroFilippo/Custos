@@ -85,9 +85,41 @@ test('a lock past its date stays shown until a website has confirmed the time', 
   for (const text of banners()) assert.match(text, /open any website to confirm the time/);
   await h.tick();
   for (const text of banners()) assert.match(text, /open any website to confirm the time/);
+  state.xUserControls = { safeMarks: [{ key: '123|https://pbs.twimg.com/media/a.jpg', active: false, activeAt: until }] };
+  await h.tick();
+  assert.match(h.w.document.getElementById('xSafeMarks').textContent, /^Shows once a website confirms the time/);
   delete state.lockNow;
   await h.tick();
   assert.equal(banners().length, 0, 'both open once the time is confirmed');
+});
+
+test('a lock “until a date” ends when the computer’s clock says so, also when that is hours off', async t => {
+  const pad = value => String(value).padStart(2, '0');
+  const typed = date => date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  for (const slowBy of [0, 3 * 3600000, -3 * 3600000]) {
+    const state = { adultSites: { enabled: true }, get trustedNow() { return Date.now() + slowBy; } };
+    const h = await start(t, [], {}, state);
+    const { runtime } = h.w.browser, { sendMessage } = runtime;
+    let durationSec;
+    runtime.sendMessage = async msg => {
+      if (msg.type !== 'lockAdultSites') return sendMessage(msg);
+      ({ durationSec } = msg);
+      state.adultSites.lockUntil = Date.now() + slowBy + durationSec * 1000;
+      return { ok: true };
+    };
+    const box = h.w.document.querySelector('#adultLock');
+    box.querySelector('.btn-lock').click();
+    [...box.querySelectorAll('.presets button')].find(button => /Until a date/.test(button.textContent)).click();
+    const chosen = new Date(Math.ceil(Date.now() / 60000) * 60000 + 2 * 3600000);
+    box.querySelector('input[type="datetime-local"]').value = typed(chosen);
+    box.querySelector('.actions .btn-primary').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(Math.abs(Date.now() + durationSec * 1000 - chosen) < 2000, durationSec + ' s');
+    await h.tick();
+    assert.ok(box.querySelector('.lock-banner').textContent.includes(chosen.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })),
+      box.textContent);
+    assert.match(box.querySelector('.lock-left').textContent, / · (2 h|1 h 59 min|2 h 1 min) left/);
+  }
 });
 
 test('turning X protection on asks to reload open X tabs', async t => {

@@ -72,7 +72,7 @@ Profile protection works even when the media level is Off. It stays editable dur
 
 ### Trusted time
 
-Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted time: the device clock, put right by the `Date` header of real server responses. Once a server time has been seen, moving the system clock does not end a lock early, with the browser closed or not: after a start, locks, allowances, and marks wait until a website confirms the time again. A slow clock does not make them last longer either.
+Locks, cooldowns, the reveal day, and “Not sensitive” marks use a trusted time: the device clock, put right by the `Date` header of real server responses. Once a server time has been seen, moving the system clock does not end a lock early, with the browser closed or not: after a start, locks, allowances, and marks wait until a website confirms the time again. A slow clock does not make them last longer either, and a lock until a date ends when the device’s own clock shows that date.
 
 ## Limitations
 

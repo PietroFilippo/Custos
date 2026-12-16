@@ -55,6 +55,14 @@ test('blocked.js syncs live unblocks, guards invalid until params, and handles u
   });
   assert.equal(recovered.getElementById('title').textContent, 'Navigation has resumed');
   assert.match(recovered.getElementById('statement').textContent, /available again/);
+
+  // A lock past its date that still waits for a website says so
+  const ended = Date.now() - 60000;
+  const waiting = await loadBlocked('?domain=x.com&until=' + (Date.now() + 900000), {
+    rules: [{ domain: 'x.com', enabled: true, closeAfterSec: 180, blockDurationSec: 1800, lockUnblock: true, disableLockedUntil: ended }],
+    blocks: { 'x.com': { until: Date.now() + 900000 } }, trustedNow: Date.now(), lockNow: ended - 3600000,
+  });
+  assert.match(waiting.getElementById('lockNote').textContent, /open any website to confirm the time/);
 });
 
 test('x-interactions cancels active keyboard reveals on contextmenu and never wedges holding after abort', async t => {
@@ -90,7 +98,7 @@ test('x-interactions cancels active keyboard reveals on contextmenu and never we
       },
     },
   };
-  for (const file of ['x-protection-v2.js', 'x-interactions.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
+  for (const file of ['common.js', 'x-protection-v2.js', 'x-interactions.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
   await new Promise(resolve => w.setTimeout(resolve, 40));
 
   const rootEl = w.document.querySelector('[data-testid="tweetPhoto"]');
