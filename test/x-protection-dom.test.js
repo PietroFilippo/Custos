@@ -2693,8 +2693,9 @@ for (const [level, config] of [['on', { labeled: { enabled: true }, model: { ena
 test('X 2026 markup: a video added to a reply is not taken for media of the hidden post on the page', async () => {
   const still = 'https://pbs.twimg.com/amplify_video_thumb/831/img/still.jpg';
   const h = await startCoordinator(`<main>${post2026(831, `<div role="group"><video id="post-video" poster="${still}" src="blob:https://x.com/831"></video></div>`)}
-    <form><div><video id="own" src="blob:https://x.com/own"></video><button id="remove" type="button"><svg></svg></button></div></form>
-    <aside><div><video id="docked" poster="${still}" src="blob:https://x.com/831-docked"></video></div></aside></main>`, {
+    <form><div role="textbox" contenteditable="true"></div><div><video id="own" src="blob:https://x.com/own"></video><button id="remove" type="button"><svg></svg></button></div></form>
+    <aside><div><video id="docked" poster="${still}" src="blob:https://x.com/831-docked"></video></div></aside></main>
+    <div><div><video id="bare" src="blob:https://x.com/831-bare"></video></div></div>`, {
     url: 'https://x.com/nasa/status/831',
     config: { labeled: { enabled: true }, model: { enabled: false } },
   });
@@ -2704,7 +2705,7 @@ test('X 2026 markup: a video added to a reply is not taken for media of the hidd
     await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['831'], videoSourcesByTweetId: {} } });
     await flush(h.window, 12);
     assert.equal(stateOf('post-video'), 'protected');
-    assert.equal(stateOf('docked'), 'protected', 'a player of X’s beside the post is still taken for the post’s');
+    for (const id of ['docked', 'bare']) assert.equal(stateOf(id), 'protected', id + ': a player of X’s beside the post is still taken for the post’s');
     assert.notEqual(stateOf('own'), 'protected');
     let reached = 0;
     document.querySelector('form').addEventListener('click', () => { reached += 1; });

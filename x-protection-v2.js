@@ -136,11 +136,16 @@ function statusIdFor(node) {
 
 // The address of the page tells the post of what nothing else does, as in X's
 // viewer. That does not go for a player beside the open post that has neither a
-// picture nor a file from X: the user adds that one to a reply, or it is in a chat.
+// picture nor a file from X and shares its place with a text field: the user
+// adds that one to a reply, or it is in a chat.
 function ownPlayer(node) {
-  return node instanceof Element && !/\/(?:photo|video)\/\d/.test(location.pathname) &&
-    !node.closest('article, [role="article"], [role="dialog"], dialog, [aria-modal="true"]') &&
-    mediaElementsWithin(node, 'video').length > 0 && !sourceValues(node).some(TabCloserXMediaUtils.isXMediaUrl);
+  if (!(node instanceof Element) || /\/(?:photo|video)\/\d/.test(location.pathname) ||
+    node.closest('article, [role="article"], [role="dialog"], dialog, [aria-modal="true"]') ||
+    !mediaElementsWithin(node, 'video').length || sourceValues(node).some(TabCloserXMediaUtils.isXMediaUrl)) return false;
+  for (let place = node; place && !pageLevel(place) && !place.querySelector('article, [role="article"]'); place = place.parentElement) {
+    if (place.querySelector('textarea, [contenteditable], [role="textbox"]')) return true;
+  }
+  return false;
 }
 
 // The empty photo or video link X's late-2026 client lays over a media item, as
