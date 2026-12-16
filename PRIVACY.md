@@ -13,6 +13,8 @@ Custos saves its settings in your browser's extension storage (`browser.storage.
 - X protection settings, manual hides, “Not sensitive” marks, and the daily reveal usage;
 - the last server time Custos has seen, which keeps locks from ending early when the system clock is moved.
 
+While a site with a time limit is in front, Custos also keeps that site, its tab, and when counting started in the browser's session storage, which is cleared when the browser closes.
+
 This data never leaves your browser. Removing the add-on deletes it.
 
 ## What is processed and then discarded
@@ -32,7 +34,7 @@ The settings page has a link to Buy Me a Coffee, for those who want to support C
 
 | Permission | Why Custos needs it |
 |---|---|
-| Access to all websites | Count time on the sites you add, close their tabs at the limit, block adult domains, and enforce SafeSearch. |
+| Access to all websites | Count time on the sites you add, close their tabs at the limit, block adult domains, enforce SafeSearch, and protect media on X. |
 | `webRequest`, `webRequestBlocking` | Block adult domains, keep sites blocked by a timer from loading, and redirect search pages to SafeSearch before they load; read the `Date` header of responses. |
 | `webRequestFilterResponse` | Read X's responses for sensitive-content labels and account flags. |
 | `webNavigation`, `tabs` | Notice which site the focused tab shows, and send blocked sites to the block page. |

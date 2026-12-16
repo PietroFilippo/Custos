@@ -1,6 +1,6 @@
-# Project status — 15 December 2026
+# Project status — 16 December 2026
 
-## Current development milestone: 0.5.1
+## Current milestone: 0.5.1
 
 0.5.1 restores X protection after X's late-2026 rewrite of its web client, and adds a live check that runs Custos in Zen against the real x.com (`npm run live`, see `tools/live/README.md`). Before the fix, that check found that Custos read no posts from X's data and tracked none of the post media on screen (a profile, a video post, a photo post, a news account).
 
@@ -145,7 +145,7 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
-0.5.1 is ready but not yet submitted: it waits for the Buy Me a Coffee page it links to, which is hidden until payouts are set up. Then submit it as an update to the listed add-on, following `docs/AMO_LISTING.md`.
+0.5.1 was submitted to addons.mozilla.org on 16 December 2026 as an update of the listed add-on (tag `v0.5.1`), with the source archive, new listing texts and privacy policy, and the link to Buy Me a Coffee as contributions URL. Four screenshots are exchanged afterwards, because the API takes about one an hour.
 
 0.5.0 was submitted to addons.mozilla.org as a listed, Firefox-only add-on on 6 October 2026 (tag `v0.5.0`, commit `af0fd87`), with the source archive, listing text, and privacy policy (screenshots are added in the Developer Hub). It has been approved and is public.
 
@@ -155,4 +155,4 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 2. Smoke-test in Zen against live X, signed in: aliases in posts, user cells, hover cards, and profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. The live check covers discovery and covers; these need a look.
 3. Collect more adult videos and drawings that slip through or are wrongly hidden (the live report now lists every look and score), and measure both missed content and false positives before further threshold changes. The drawn adult test set has only 28 pictures. Keep private media out of Git.
 4. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.
-5. Complete the release checklist, including multiple-site Zen testing (repeat the source-archive rebuild on the commit that is tagged), then submit 0.5.1 as an update to the listed add-on following `docs/AMO_LISTING.md`.
+5. Once Mozilla has approved 0.5.1, install it from its AMO page in a clean profile, smoke-test it, and publish the release notes on GitHub, as `RELEASE_CHECKLIST.md` says.
