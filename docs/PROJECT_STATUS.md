@@ -1,6 +1,58 @@
 # Project status — 16 December 2026
 
-## Current milestone: 0.5.1
+## Current milestone: 0.5.2
+
+0.5.2 makes Custos work properly in Firefox for Android, and new installations start protected. AMO had offered Custos to phones since 0.5.0 by accident, without anybody having tried it. Version 0.5.1 was tried on a real phone first (Galaxy A35, Android 16, Firefox 162): timers, adult-site blocking, and the covers on X mostly worked; holding to reveal, the frames of videos, and timers in the background did not.
+
+What is different in Firefox for Android (checked on the phone or in Mozilla's source):
+
+- There is no `windows`, `menus`, `idle`, or `VideoDecoder`. Custos recognises a phone by the missing `browser.windows`.
+- The tab selected last is always “active”, also under the home screen, the list of tabs, or another app. Only the page knows: `document.visibilityState`. A page that another app opened is never active, is visible, and cannot be closed by an add-on.
+- Closing the last tab freezes Firefox (bug 1814148). About ten seconds after Firefox is left, Android freezes it, and `performance.now()` stands still while the phone sleeps.
+- A video drawn into a 2D canvas comes out transparent, without an error, before Firefox 164 (bugs 1526207 and 2096937). WebGL gets the frame, but every video it reads takes one of 100 places of the whole browser until Firefox restarts; with none left no video plays in any tab. Only one WebGL context may read a given video (bug 2101923), and “seeked” can come before the frame is there.
+- The popup opens as a whole page, and `openOptionsPage()` opens one more tab each time.
+- X's video viewer on phones (`/<user>/status/<id>/mediaviewer`) is a list of videos from several posts, without links to them; the address names the one on the screen.
+
+Changes on phones:
+
+- **Timers:** Custos asks the pages of limited and blocked sites whether they are on the screen, and they tell when that changes, also where another add-on hides that event from them to keep videos playing. At the limit the page in front, or inside another app, shows the block page, and the other tabs close. “Close this tab” leaves Firefox an empty tab where it was the last one, and says how to leave a page that cannot be closed.
+- **Hold to reveal:** Firefox answers a finger held still with its own menu after half a second, which ended every reveal; the button now keeps the touch to itself. While it is held, the panel turns see-through, because it covers half of the screen.
+- **Video frames** are read through WebGL where a canvas stays empty, and an empty frame is never judged. Custos stops at 40 videos until Firefox restarts, keeps 20 of them for videos whose thumbnail looks suspicious, and judges the rest by their thumbnail. A video that does not load costs none of them. What was seen in a video is kept until then too, so that a video met again, after a reload or a change of the settings, is neither read twice nor shown.
+- **X's viewers:** each video in the phone viewer goes by its own post, known from X's data, so a label, a manual hide, or a mark no longer lands on the video that happens to be on the screen. A covered photo can be swiped away in X's photo viewer, where a tap on it leaves X's buttons as they are. With a finger on a cover, X's timeline can be pulled down to refresh it and X's video viewer pulled shut. All of this also works if the cover goes away under the finger because its media turned out harmless. X's elements hear of the real touches for that, while the post and its photo do not, so a long press on a cover does not open X's menu for the photo beneath it.
+- **Back** closes the panel or the painting first, one at a time.
+- **Classifier:** WebAssembly in a worker, and a second worker while the first is busy. A phone's GPU is slower (250 ms instead of 200 ms a picture) and some calculate wrongly without saying so. A timeline with 24 pictures is checked in 2.4 s instead of 5.8 s.
+- **Popup, settings, and block page** fit the screen, name Android's menus, and have buttons large enough for a finger. The buttons of the lock dialog stand apart: a lock cannot be taken back. “Open settings” goes back to the settings tab that is open.
+
+Changes everywhere:
+
+- **On from the start:** a new installation has adult-site blocking on, and X protection at labels + classifier, Balanced. SafeSearch and all the rest stay off, and nothing is locked. An update changes no setting, nor does installing again over settings that are still there.
+- **Settings in two tabs:** each save sends the whole list of sites, so an older tab undid what a newer one had changed. A save now compares first, and shows the present list instead. A refused change is explained in the card that was edited, not only at the top of the page.
+- **Numbers of a locked site** count once the field is left, or its tab closed. Before, the 3 on the way to 30 minutes was saved, and a locked limit cannot go up again.
+- **Cooldowns go on during sleep** on phones, and on computers whose browser clock stops then, which is all but Windows. There a clock set ahead can open a blocked site until the next website gives the time, and then it closes again. Locks still wait for a website to confirm the time.
+- **Bios of flagged accounts** are hidden in the profile header that X sends to phones, too.
+
+### Validation of 0.5.2 (16 December 2026)
+
+- 402 automated tests pass (`npm test`), and `npm run lint:extension` reports no errors, warnings, or notices. 92 times a part of the fixes was taken out again, one at a time, and a test noticed every time.
+- `npm run live`, logged out, on X's website for computers and, with `--mobile`, on the one for phones: no failures or warnings, and every picture checked.
+- **On a phone** (Galaxy A35, Android 16, Firefox 162), signed in, with a test copy under an ID of its own:
+  - Three new installations start with both protections on and nothing locked.
+  - Media stays revealed for as long as the button is held, in the timeline and in X's photo viewer. Back closes the panel and the painting first. A covered photo can be swiped away, and the timeline and X's video viewer can be pulled down with a finger on a cover, also when the cover goes away halfway.
+  - Videos are judged by upright frames of their own. The 21st harmless video and the 41st in all are turned down at once. Each video takes exactly one of Firefox's 100 places, and X's own videos go on playing.
+  - A site's time counts only while its page is on the screen, also inside another app. At the limit the page in front shows the block page, and the other tabs close.
+  - An adult site (a dead domain from the list) shows the block page at once, also when Firefox had put the background page to sleep.
+  - The popup, the settings, the block page, and the lock dialog fit the screen. No lock was set on this phone; the tests and the simulation below cover locks.
+- **A simulated Firefox for Android** around the real background page, with the missing parts, tabs that are always “active”, and pages that freeze: in 400 random sessions every second on the screen counted, and no other.
+- **An adversarial review** of the whole change: four reviewers, and for each of them a checker who tried to refute what was found. All 14 findings were real (four in timers and locks, five in the settings, two in videos, three on X's pages). They are corrected, and so is a swipe or pull that stopped halfway when its cover went away, which a checker saw on the way.
+
+Known limits on phones:
+
+- X's own app and other browsers are not covered. Without a right-click menu nothing can be hidden by hand.
+- Of a video beyond the 40, a scene that its thumbnail does not show is missed.
+- Tabs that Firefox has unloaded do not show up for an add-on, so they stay in the list when a site's time is up. A block holds in them.
+- Reader View cannot be asked whether it is on the screen. While its tab is the selected one, time on Firefox's own home screen counts too, and leaving Firefox costs up to 40 seconds.
+
+## Previous milestone: 0.5.1
 
 0.5.1 restores X protection after X's late-2026 rewrite of its web client, and adds a live check that runs Custos in Zen against the real x.com (`npm run live`, see `tools/live/README.md`). Before the fix, that check found that Custos read no posts from X's data and tracked none of the post media on screen (a profile, a video post, a photo post, a news account).
 
@@ -155,4 +207,5 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 2. Smoke-test in Zen against live X, signed in: aliases in posts, user cells, hover cards, and profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. The live check covers discovery and covers; these need a look.
 3. Collect more adult videos and drawings that slip through or are wrongly hidden (the live report now lists every look and score), and measure both missed content and false positives before further threshold changes. The drawn adult test set has only 28 pictures. Keep private media out of Git.
 4. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.
-5. Settle Firefox for Android: the store offers Custos there by accident (see *Compatibility* in `docs/AMO_LISTING.md`), and it was never tested on a phone. Test it on a real one, then either support it properly or drop the `gecko_android` key in the next version.
+5. When Firefox 164 is out (about February 2027), check on a phone that a canvas gets a video's frames. Custos then reads them without WebGL by itself, and the limit of 40 videos no longer applies; the README, the store texts, and the block of code around `mayReadVideo()` can lose their notes about it once older versions have gone.
+6. The package is 47 MB, nearly all of it paintings. As WebP they would look the same at about 29 MB for everything, which matters most to phones on mobile data.
