@@ -9,7 +9,7 @@ What is different in Firefox for Android (checked on the phone or in Mozilla's s
 - There is no `windows`, `menus`, `idle`, or `VideoDecoder`. Custos recognises a phone by the missing `browser.windows`.
 - The tab selected last is always “active”, also under the home screen, the list of tabs, or another app. Only the page knows: `document.visibilityState`. A page that another app opened is never active, is visible, and cannot be closed by an add-on.
 - Closing the last tab freezes Firefox (bug 1814148). About ten seconds after Firefox is left, Android freezes it, and `performance.now()` stands still while the phone sleeps.
-- A video drawn into a 2D canvas comes out transparent, without an error, before Firefox 164 (bugs 1526207 and 2096937). WebGL gets the frame, but every video it reads takes one of 100 places of the whole browser until Firefox restarts; with none left no video plays in any tab. Only one WebGL context may read a given video (bug 2101923), and “seeked” can come before the frame is there.
+- A video drawn into a 2D canvas comes out transparent, without an error (bugs 1526207 and 2096937). Firefox Nightly 164 has a change that ends this; when regular Firefox gets it is open (bug 2103142). WebGL gets the frame, but every video it reads takes one of 100 places of the whole browser until Firefox restarts; with none left no video plays in any tab. Only one WebGL context may read a given video (bug 2101923), and “seeked” can come before the frame is there.
 - The popup opens as a whole page, and `openOptionsPage()` opens one more tab each time.
 - X's video viewer on phones (`/<user>/status/<id>/mediaviewer`) is a list of videos from several posts, without links to them; the address names the one on the screen.
 
@@ -27,13 +27,14 @@ Changes everywhere:
 
 - **On from the start:** a new installation has adult-site blocking on, and X protection at labels + classifier, Balanced. SafeSearch and all the rest stay off, and nothing is locked. An update changes no setting, nor does installing again over settings that are still there.
 - **Settings in two tabs:** each save sends the whole list of sites, so an older tab undid what a newer one had changed. A save now compares first, and shows the present list instead. A refused change is explained in the card that was edited, not only at the top of the page.
-- **Numbers of a locked site** count once the field is left, or its tab closed. Before, the 3 on the way to 30 minutes was saved, and a locked limit cannot go up again.
+- **Numbers of a locked site** count once the field is left, or its tab or the whole browser is closed. Before, the 3 on the way to 30 minutes was saved, and a locked limit cannot go up again.
 - **Cooldowns go on during sleep** on phones, and on computers whose browser clock stops then, which is all but Windows. There a clock set ahead can open a blocked site until the next website gives the time, and then it closes again. Locks still wait for a website to confirm the time.
 - **Bios of flagged accounts** are hidden in the profile header that X sends to phones, too.
+- **Private windows:** a picture checked for a private window no longer ends up in Firefox's cache on the disk. The background page that downloads it is never private itself, so it has to ask for that.
 
 ### Validation of 0.5.2 (16 December 2026)
 
-- 402 automated tests pass (`npm test`), and `npm run lint:extension` reports no errors, warnings, or notices. 92 times a part of the fixes was taken out again, one at a time, and a test noticed every time.
+- 403 automated tests pass (`npm test`), and `npm run lint:extension` reports no errors, warnings, or notices. 103 times a part of the fixes was taken out again, one at a time, and a test noticed every time.
 - `npm run live`, logged out, on X's website for computers and, with `--mobile`, on the one for phones: no failures or warnings, and every picture checked.
 - **On a phone** (Galaxy A35, Android 16, Firefox 162), signed in, with a test copy under an ID of its own:
   - Three new installations start with both protections on and nothing locked.
@@ -44,6 +45,8 @@ Changes everywhere:
   - The popup, the settings, the block page, and the lock dialog fit the screen. No lock was set on this phone; the tests and the simulation below cover locks.
 - **A simulated Firefox for Android** around the real background page, with the missing parts, tabs that are always “active”, and pages that freeze: in 400 random sessions every second on the screen counted, and no other.
 - **An adversarial review** of the whole change: four reviewers, and for each of them a checker who tried to refute what was found. All 14 findings were real (four in timers and locks, five in the settings, two in videos, three on X's pages). They are corrected, and so is a swipe or pull that stopped halfway when its cover went away, which a checker saw on the way.
+- **The finished package in real browsers** (Firefox 140 and 162): a new installation starts with both protections on and nothing locked. Updates from 0.5.0 and 0.5.1 keep every setting, lock, hide, and mark, and an X tab that is open goes on working. Of the 11 pictures checked in a private window, none is left in Firefox's cache on the disk; before, all 11 were.
+- **A last review of the corrections and the texts** found nothing that gets in the way of normal use on X, and one loss in the settings, corrected since: a number typed for a locked site when the browser was closed right after.
 
 Known limits on phones:
 
@@ -197,6 +200,8 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
+0.5.2 was submitted to addons.mozilla.org on 16 December 2026 (tag `v0.5.2`), as an update of the listed add-on, with the source archive, new listing texts, and a new privacy policy.
+
 0.5.1 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.1`), as an update of the listed add-on, with the source archive, new listing texts, screenshots, and privacy policy, and the link to Buy Me a Coffee as contributions URL. The update from 0.5.0 and a fresh install from the store were tested in a clean Firefox 162, and the release notes are on GitHub. On the same day the summary and description were rewritten so that the store's search finds them; see `docs/AMO_LISTING.md`.
 
 0.5.0 was submitted to addons.mozilla.org as a listed, Firefox-only add-on on 6 October 2026 (tag `v0.5.0`, commit `af0fd87`), with the source archive, listing text, and privacy policy (screenshots are added in the Developer Hub). It has been approved and is public.
@@ -207,5 +212,5 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 2. Smoke-test in Zen against live X, signed in: aliases in posts, user cells, hover cards, and profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. The live check covers discovery and covers; these need a look.
 3. Collect more adult videos and drawings that slip through or are wrongly hidden (the live report now lists every look and score), and measure both missed content and false positives before further threshold changes. The drawn adult test set has only 28 pictures. Keep private media out of Git.
 4. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.
-5. When Firefox 164 is out (about February 2027), check on a phone that a canvas gets a video's frames. Custos then reads them without WebGL by itself, and the limit of 40 videos no longer applies; the README, the store texts, and the block of code around `mayReadVideo()` can lose their notes about it once older versions have gone.
+5. Once Mozilla lets the change that Firefox Nightly 164 tests (`gfx.video.force-aimage-reader-android`) into regular Firefox (bug 2103142, no version set), check on a phone that a canvas gets a video's frames. Custos then reads them without WebGL by itself, and the limit of 40 videos no longer applies; the README, the store texts, and the block of code around `mayReadVideo()` can lose their notes about it once older versions have gone.
 6. The package is 47 MB, nearly all of it paintings. As WebP they would look the same at about 29 MB for everything, which matters most to phones on mobile data.

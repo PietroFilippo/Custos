@@ -38,7 +38,7 @@ AMO finds an add-on only when **all** the words somebody types stand in the same
 >
 > **Profile protection.** Blur the profile pictures and banners of accounts X marks as sensitive (or of everyone you don't follow), replace their names with an alias, and fold their replies.
 >
-> **On your phone too.** Custos works in Firefox for Android. It protects x.com in Firefox, not the X app, and it can look into fewer videos there.
+> **On your phone too.** Custos works in Firefox for Android. It protects x.com in Firefox, not the X app, and it can check fewer videos than on a computer.
 >
 > **Ready when you install it.** Adult-site blocking and X protection start on; timers and everything else wait for you. Nothing is locked until you lock it.
 >
@@ -64,7 +64,7 @@ AMO search only matches a listing in the language it is written in, so the listi
 
 ### Summary
 
-> Bloqueador de pornô e conteúdo adulto: bloqueie 937 mil sites de pornografia, limite o tempo em sites que distraem e esconda ou desfoque mídia NSFW no X (Twitter). As travas não cedem num momento de fraqueza. Nada do que você navega sai do navegador.
+> Bloqueador de pornô e conteúdo adulto: bloqueie 937 mil sites de pornografia, limite o tempo em sites que distraem e esconda ou desfoque mídia NSFW no X (Twitter). As travas não cedem num momento de fraqueza. Nada do que você acessa sai do navegador.
 
 ### Description
 
@@ -76,9 +76,9 @@ AMO search only matches a listing in the language it is written in, so the listi
 >
 > **Proteção no X (Twitter).** Esconda imagens, GIFs, vídeos e prévias de links sensíveis usando os próprios rótulos do X e um classificador que roda no seu dispositivo. A mídia escondida fica desfocada ou coberta por uma pintura sacra de domínio público, e um item escondido pode esconder o resto do post. O painel “Why hidden?” explica cada decisão.
 >
-> **Proteção de perfis.** Desfoque as fotos de perfil e as capas de contas que o X marca como sensíveis (ou de todos que você não segue), troque os nomes delas por um apelido e recolha as respostas delas.
+> **Proteção de perfis.** Desfoque as fotos de perfil e as capas de contas que o X marca como sensíveis (ou de todas as que você não segue), troque os nomes delas por um apelido e recolha as respostas delas.
 >
-> **No celular também.** O Custos funciona no Firefox para Android. Ele protege o x.com no Firefox, não o aplicativo do X, e lá consegue examinar menos vídeos.
+> **No celular também.** O Custos funciona no Firefox para Android. Ele protege o x.com no Firefox, não o aplicativo do X, e consegue examinar menos vídeos do que no computador.
 >
 > **Pronto ao instalar.** O bloqueio de sites adultos e a proteção no X já vêm ligados; os limites de tempo e o resto esperam por você. Nada fica travado até você travar.
 >
@@ -86,7 +86,7 @@ AMO search only matches a listing in the language it is written in, so the listi
 >
 > **Travas.** Trave os limites de tempo, o bloqueio de sites adultos, a proteção no X e a cota de revelação por uma hora, um dia, uma semana, 30 dias ou até uma data. Enquanto travada, a proteção só pode ficar mais rígida, e a forma como o conteúdo escondido aparece continua sendo escolha sua. Mudar o relógio do sistema não encerra uma trava antes da hora.
 >
-> **Atrito em vez de brechas.** Uma revelação rápida segurando um botão, com uma pequena cota diária, e marcações “Not sensitive” (não sensível) para erros do classificador, que só valem um dia depois.
+> **Atrito em vez de brechas.** Uma revelação rápida segurando um botão, com uma pequena cota diária, e marcações “Not sensitive” (não sensível) para erros do classificador, que só passam a valer um dia depois.
 >
 > **Privado por design.** Sem conta, sem telemetria, sem servidor. A mídia é verificada no seu dispositivo e descartada; as configurações ficam no seu navegador.
 >
@@ -103,18 +103,20 @@ AMO search only matches a listing in the language it is written in, so the listi
 > Custos now works properly in Firefox for Android. It could be installed there before, but had never been tested on a phone.
 >
 > - On phones: holding the reveal button works, video frames are really checked, a site's time counts only while its page is on the screen, and a site whose time is up shows the block page instead of leaving Firefox without a tab. The popup and settings fit the screen, and pictures on X are checked about twice as fast.
-> - On phones Custos can look into 40 videos until you restart Firefox; it judges the others by their thumbnail. A coming version of Firefox removes that limit.
+> - On phones Custos can check the frames of up to 40 videos until you restart Firefox; it judges the others by their thumbnail. Mozilla is testing a change in Firefox that would end this limit.
 > - New installations start with adult-site blocking and X protection on. If you already use Custos, your settings stay as they are.
-> - Settings open in two tabs no longer overwrite each other's changes, and a refused change is explained next to the site it is about.
+> - Two settings tabs open at once no longer overwrite each other's changes, and a refused change is explained next to the site it is about.
+> - Pictures checked for a private window no longer stay in Firefox's cache.
 
 ### Portuguese (pt-BR)
 
 > O Custos agora funciona direito no Firefox para Android. Antes já era possível instalá-lo lá, mas ele nunca tinha sido testado em um celular.
 >
 > - No celular: segurar o botão de revelar funciona, os quadros dos vídeos são examinados de verdade, o tempo de um site só conta enquanto a página está na tela, e um site cujo tempo acabou mostra a página de bloqueio em vez de deixar o Firefox sem nenhuma aba. O popup e as configurações cabem na tela, e as imagens no X são verificadas cerca de duas vezes mais rápido.
-> - No celular, o Custos consegue examinar 40 vídeos até você reiniciar o Firefox; os outros são avaliados pela miniatura. Uma próxima versão do Firefox acaba com esse limite.
+> - No celular, o Custos consegue examinar no máximo 40 vídeos até você reiniciar o Firefox; os outros são avaliados pela miniatura. A Mozilla está testando uma mudança no Firefox que acabaria com esse limite.
 > - Instalações novas já começam com o bloqueio de sites adultos e a proteção no X ligados. Se você já usa o Custos, suas configurações continuam como estão.
-> - Configurações abertas em duas abas não sobrescrevem mais as mudanças uma da outra, e uma mudança recusada é explicada ao lado do site em questão.
+> - Duas abas de configurações abertas ao mesmo tempo não sobrescrevem mais as mudanças uma da outra, e uma mudança recusada é explicada ao lado do site em questão.
+> - As imagens verificadas para uma janela privativa não ficam mais no cache do Firefox.
 
 ## Screenshots to upload
 
@@ -130,12 +132,12 @@ The files are in [docs/screenshots/](screenshots/), 1280×800, in upload order. 
 
 ## Notes for reviewers
 
-> **Source code.** The upload contains code bundled by esbuild (`classifier-runtime.js`, `classifier-worker.js`: `@tensorflow/tfjs-core`, `@tensorflow/tfjs-converter`, and the WebGL/WASM/CPU backends from TensorFlow.js 4.22.0, loading the image classifier in `model/`). The model is data, not code: a SwiftFormer-XS from <https://huggingface.co/OwenElliott/image-safety-classifier-xs> (MIT), converted by `scripts/convert-model.mjs`; details in `model/README.md`. The source archive is the tagged repository. To reproduce the package: Node.js 22, npm 10, `npm ci`, `npm run package`; the result is `artifacts/custos-<version>.zip`. Paintings are re-encoded at JPEG quality 82, `sacred-art-list.js` is generated from `assets/sacred-art/CREDITS.json`, and the files in `wasm/` come unchanged from the npm package `@tensorflow/tfjs-backend-wasm`. Every other file is copied with LF line endings. No build step downloads anything.
+> **Source code.** The upload contains code bundled by esbuild (`classifier-runtime.js`, `classifier-worker.js`: `@tensorflow/tfjs-core`, `@tensorflow/tfjs-converter`, and the WebGL/WASM/CPU backends from TensorFlow.js 4.22.0, loading the image classifier in `model/`). The model is data, not code: a SwiftFormer-XS from <https://huggingface.co/OwenElliott/image-safety-classifier-xs> (MIT), converted by `scripts/convert-model.mjs`; details in `model/README.md`. The source archive is the tagged repository. To reproduce the package: Node.js 22, npm 10, `npm ci`, `npm run package`; the result is `artifacts/custos-<version>.zip`. Paintings are re-encoded (JPEG 82) if smaller, `sacred-art-list.js` is generated from `assets/sacred-art/CREDITS.json`, and the files in `wasm/` come unchanged from the npm package `@tensorflow/tfjs-backend-wasm`. Every other file is copied with LF line endings. No build step downloads anything.
 >
-> **Permissions.** Host access to all sites: site timers and adult-domain blocking apply to any site the user adds or the bundled list contains; the `Date` header of HTTPS responses is read so that changing the system clock does not end a lock. `webRequestBlocking`: block adult domains, enforce active site-timer cooldowns (subframes too), and redirect search pages to SafeSearch before they load. `webRequestFilterResponse`: read X's GraphQL responses (on `x.com`, `api.x.com`, `twitter.com`, and `api.twitter.com`) for X's own sensitive-media labels and account flags; responses are passed through unchanged. Data inside server-rendered X pages is read the same way. `scripting`: start the content scripts in X tabs that were open before the add-on started; on Android (no `windows` API), ask the page of a limited or blocked site whether it is visible. `menus`: “Custos: hide…” items on X. `alarms`: closing a site's tabs at its limit, saving counted time, and delayed marks.
+> **Permissions.** Host access to all sites: site timers and adult-domain blocking apply to any site the user adds or the bundled list contains; the `Date` header of HTTPS responses is read so that changing the system clock does not end a lock. `webRequestBlocking`: block adult domains, enforce active site-timer cooldowns (subframes too), and redirect search pages to SafeSearch before they load. `webRequestFilterResponse`: read X's GraphQL responses (on `x.com`, `api.x.com`, `twitter.com`, and `api.twitter.com`) for X's own sensitive-media labels and account flags; responses are passed through unchanged. A content script reads the data in server-rendered X pages. `scripting`: start the content scripts in X tabs that were open before the add-on started; on Android (no `windows` API), ask the page of a limited or blocked site whether it is visible. `menus`: “Custos: hide…” items on X. `alarms`: closing a site's tabs at its limit, saving counted time, and delayed marks.
 >
-> **CSP.** `wasm-unsafe-eval` is required by the bundled TensorFlow.js WebAssembly backend (`wasm/`), the fallback when WebGL is unavailable, and what phones use. No remote code is loaded; model, WebAssembly binaries, and domain list are packaged.
+> **CSP.** `wasm-unsafe-eval` is required by the bundled TensorFlow.js WebAssembly backend (`wasm/`), used on phones and while WebGL is unavailable or starting. No remote code is loaded; model, WebAssembly binaries, and domain list are packaged.
 >
 > **Data.** No data is collected or transmitted (`data_collection_permissions: none`). The only requests the add-on makes are for media files on X's servers (`pbs.twimg.com`, `video.twimg.com`, and `*.video.pscp.tv` for thumbnails of live broadcasts), fetched without credentials and classified locally. For a video, `x-video-frames.js` reads the MP4 index and a few key frames with byte-range requests and decodes them with WebCodecs; if that fails, on Android (no WebCodecs), and for “Not sensitive” marks, a hidden `<video>` loads the file.
 >
-> **Testing.** Both protections are on after a new installation. X protection: open x.com and browse; media blurs until checked. Adult blocking: open any domain from `data/adult-domains.txt.gz`. Site timers: add a site in settings. In Firefox for Android, the popup is under Extensions in the menu.
+> **Testing.** Both protections are on after a new installation. X protection: open x.com/NASA (no login); media blurs until checked. Adult blocking: open any domain from `data/adult-domains.txt.gz`. Site timers: add a site in settings. In Firefox for Android, the popup is under Extensions in the menu.
