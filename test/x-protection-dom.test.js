@@ -3146,6 +3146,34 @@ test('a player without a poster yet, or with another one than its still, never h
   }
 });
 
+test('media is covered before it is painted, however many changes X made before it', async () => {
+  // A frame is painted when the test says so. Firefox holds timers back while a page loads.
+  let frames = [], held = null;
+  const h = await startCoordinator('<main></main>', {
+    url: 'https://x.com/home', config: { labeled: { enabled: true }, model: { enabled: false } },
+    prepare(window) {
+      const { setTimeout } = window;
+      window.requestAnimationFrame = work => frames.push(work);
+      window.setTimeout = (work, ...rest) => (held ? held.push(work) : setTimeout.call(window, work, ...rest));
+    },
+  });
+  try {
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['398', '399'] } });
+    held = [];
+    const add = async (post, name) => {
+      h.window.document.querySelector('main').insertAdjacentHTML('beforeend', barePost(post, name));
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    };
+    const paint = () => { const due = frames; frames = []; for (const work of due) work(); };
+    for (const [labelled, name] of [['398', 'GardenX'], ['399', 'GardenY']]) {
+      for (let change = 0; change < 60; change += 1) await add(String(400 + change), 'Garden' + change);
+      await add(labelled, name);
+      paint();
+      assert.equal(bareState(h, name), 'protected');
+    }
+  } finally { h.dom.window.close(); }
+});
+
 test('passes over the page that each cause the next one leave it its turns', async () => {
   const h = await startCoordinator('<main>' + barePost('325', 'GardenA') + '</main>', {
     ...bareOptions,

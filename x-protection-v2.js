@@ -2207,9 +2207,23 @@ function sweepObservedRoots() {
 const discoveryQueue = new Set();
 let discoveryScheduled = false;
 // Passes that followed each other before the page got a turn. A few are normal.
-// Should one ever keep causing the next, the page must not stand still for it.
+// Should one ever keep causing the next, the page must not stand still for it:
+// from then on there is one a turn, until a turn goes by without.
 const maxPassesInARow = 20;
 let passesInARow = 0;
+let turnAwaited = false;
+
+// Calls back when the page has had its turn, right before it is painted again.
+// The timer is for a page that is not: Firefox holds timers back during a load.
+function afterTurn(work) {
+  let done = false;
+  const once = () => {
+    if (!done) work();
+    done = true;
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(once);
+  setTimeout(once, 0);
+}
 
 function flushDiscoveryQueue() {
   if (!discoveryScheduled) return;
@@ -2240,12 +2254,18 @@ function queueDiscovery(container) {
   discoveryQueue.add(container);
   if (discoveryScheduled) return;
   discoveryScheduled = true;
-  if (!passesInARow) setTimeout(() => { passesInARow = 0; }, 0);
+  if (!turnAwaited) {
+    turnAwaited = true;
+    afterTurn(() => {
+      turnAwaited = false;
+      passesInARow = passesInARow > maxPassesInARow ? maxPassesInARow - 1 : 0;
+    });
+  }
   passesInARow += 1;
   // Coalesce mutation bursts into one microtask so discovery runs BEFORE the
   // browser paints the frame (preventing recycled-cell flashes and 4ms clamps).
   if (passesInARow <= maxPassesInARow) queueMicrotask(flushDiscoveryQueue);
-  else setTimeout(flushDiscoveryQueue, 100);
+  else afterTurn(flushDiscoveryQueue);
 }
 
 function scanKnownRootsForMetadata() {
