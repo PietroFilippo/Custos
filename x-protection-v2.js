@@ -1633,6 +1633,7 @@ function scheduleRetry(root) {
   const attempt = record.retries || 0;
   if (attempt >= retryDelaysMs.length) return;
   record.retries = attempt + 1;
+  record.retryDue = true;
   setTimeout(() => {
     if (mode === 'full' && rootRecords.get(root) === record) recheckRoot(root);
   }, retryDelaysMs[attempt]);
@@ -1673,11 +1674,13 @@ function layerSiblings(root) {
     statusIdFor(candidate) === tweetId);
 }
 
-// Siblings still being checked (held siblings already passed their own check).
+// Siblings still being checked, also after a failed check that is tried again
+// (held siblings already passed their own check).
 function siblingsUndecided(root) {
   return layerSiblings(root).some(sibling => {
     const state = sibling.dataset.tabcloserMediaState;
-    return (!state || state === 'pending') && rootRecords.get(sibling)?.status !== 'held';
+    const record = rootRecords.get(sibling);
+    return (!state || state === 'pending' || record?.retryDue) && record?.status !== 'held';
   });
 }
 

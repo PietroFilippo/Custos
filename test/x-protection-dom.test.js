@@ -2346,20 +2346,22 @@ test('with "hide all of a post’s media" on, a safe photo waits for its sibling
 
 test('a post seen again waits as a whole too: what is remembered as safe is covered, then shown with the rest', async () => {
   let finishA;
-  const h = await startCoordinator('<main>' + twoPhotoPost.replaceAll('photo-', 'first-') + '</main>', { config: groupConfig,
+  const h = await startCoordinator('<main>' + twoPhotoPost.replaceAll('photo-', 'first-') + '</main>', { config: groupConfig, prepare: hurry,
     classify: message => (/aaa/.test(message.url) ? new Promise(resolve => { finishA = () => resolve({ verdict: 'protect', reason: 'error' }); }) : { verdict: 'safe', reason: 'visual', adultScore: 0.01 }) });
   const state = id => h.window.document.getElementById(id).dataset.tabcloserMediaState;
+  const failEveryTry = async () => {
+    for (let tries = 0; tries < 3; tries += 1) { finishA(); await new Promise(resolve => { setTimeout(resolve, 100); }); }
+    await new Promise(resolve => { setTimeout(resolve, 600); });
+  };
   try {
     const main = h.window.document.querySelector('main');
-    finishA(); // Its first photo could not be checked, so only the second is remembered.
-    await new Promise(resolve => { setTimeout(resolve, 600); });
+    await failEveryTry(); // Its first photo can not be checked, so only the second is remembered.
     assert.equal(state('first-b'), 'safe');
     main.innerHTML = twoPhotoPost;
     await flush(h.window, 12);
     assert.equal(state('photo-b'), 'pending');
     assert.ok(h.window.document.getElementById('photo-b').closest('a').querySelector('.tabcloser-media-overlay'));
-    finishA();
-    await new Promise(resolve => { setTimeout(resolve, 600); });
+    await failEveryTry();
     assert.equal(state('photo-b'), 'safe');
   } finally { h.dom.window.close(); }
 });
@@ -3147,24 +3149,15 @@ test('photos a carousel clips are checked also when X rebuilds their post before
     const h = await startCoordinator('<main>' + post + '</main>', {
       url: 'https://x.com/home',
       config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' }, groupMedia },
-      // By then the last one's check is still running, or has failed.
+      // By then the last one's check is still running, or has failed every time.
       classify: message => (rebuilt || !/GardenC/.test(message.url) ? { verdict: 'safe', reason: 'visual', adultScore: 0.01 }
         : groupMedia ? { verdict: 'protect', reason: 'error' } : new Promise(() => {})),
-      prepare(window) {
-        // Only the first photo is on screen; the carousel clips the others.
-        window.IntersectionObserver = class {
-          constructor(callback) { this.callback = callback; }
-          observe(target) {
-            if (target.querySelector('img[src*="GardenA"]')) window.setTimeout(() => this.callback([{ isIntersecting: true, target }]), 0);
-          }
-          unobserve() {}
-          disconnect() {}
-        };
-      },
+      prepare(window) { hurry(window); carouselShowing('GardenA')(window); },
     });
     try {
       const states = () => ['GardenA', 'GardenB', 'GardenC'].map(name => bareState(h, name));
       await flush(h.window, 16);
+      if (groupMedia) await new Promise(resolve => { setTimeout(resolve, 600); });
       assert.deepEqual(states(), ['safe', 'safe', groupMedia ? 'protected' : 'pending']);
       rebuilt = true;
       h.window.document.querySelector('main').innerHTML = post;
@@ -3243,6 +3236,38 @@ test('media a carousel clips is looked at again although the rest of its post ha
         assert.deepEqual(states(h, ['GardenA', '78']), ['safe', 'safe'], 'after a late player, group ' + groupMedia);
       } finally { h.dom.window.close(); }
     }
+  }
+});
+
+test('with "hide all of a post’s media" on, a photo waits also for media whose check failed and is tried again', async () => {
+  const unread = { verdict: 'safe', reason: 'probe-unavailable', probeError: 'NetworkError when attempting to fetch resource.', samplesChecked: 0 };
+  const adult = { verdict: 'protect', reason: 'visual', adultScore: 0.95 };
+  for (const { name, other, check, frames, expected } of [
+    { name: 'a photo found adult at the second try', other: 'GardenB', check: tries => (tries === 1 ? { verdict: 'protect', reason: 'error' } : adult), expected: 'protected' },
+    { name: 'a flagged thumbnail, the file never readable', other: '79', check: () => borderlineVerdict, frames: () => unread, expected: 'protected' },
+    { name: 'adult frames at the second try', other: '79', check: () => harmless, frames: tries => (tries === 1 ? unread : { ...adult, samplesChecked: 6 }), expected: 'protected' },
+    { name: 'a photo that can never be checked', other: 'GardenB', check: () => ({ verdict: 'protect', reason: 'error' }), expected: 'safe' },
+  ]) {
+    let endWaits, checks = 0, looks = 0;
+    const h = await startCoordinator('<main></main>', { url: 'https://x.com/home', config: groupConfig,
+      prepare(window) { endWaits = heldWaits(window); },
+      classify: message => (message.url.includes('GardenA') ? harmless : check(checks += 1)), classifyVideo: () => frames(looks += 1),
+    });
+    try {
+      const shown = [];
+      let step = 'at first';
+      new h.window.MutationObserver(() => { if (bareState(h, 'GardenA') === 'safe') shown.push(step); })
+        .observe(h.window.document, { subtree: true, attributes: true, attributeFilter: ['data-tabcloser-media-state'] });
+      if (frames) await h.sendContentMessage(clipNamed('345', other));
+      h.window.document.querySelector('main').innerHTML = barePost('345', 'GardenA', other);
+      await flush(h.window, 24);
+      for (step of ['after the second try', 'after the third']) {
+        await endWaits();
+        await new Promise(resolve => { setTimeout(resolve, 520); });
+      }
+      assert.equal(bareState(h, 'GardenA'), expected, name);
+      assert.deepEqual([...new Set(shown)], expected === 'safe' ? ['after the third'] : [], name + ': when the photo was in sight');
+    } finally { h.dom.window.close(); }
   }
 });
 
