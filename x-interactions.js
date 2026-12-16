@@ -537,9 +537,10 @@
       // A changed src/href can change a media identity; added nodes may be
       // new posts. Text-only churn (counters, times) needs no scan.
       // A changed link can mean X reused this post's element for another
-      // post: rescan the whole post, including its text.
-      if (mutation.type === 'attributes') changed.add(mutation.target.closest?.('article, [role="article"]') || mutation.target);
-      else for (const node of mutation.addedNodes) if (node instanceof Element && !extensionOwnedElement(node)) changed.add(node);
+      // post, and what is added to one can split the cell of the media beside
+      // it: rescan the whole post, including its text.
+      const nodes = mutation.type === 'attributes' ? [mutation.target] : mutation.addedNodes;
+      for (const node of nodes) if (node instanceof Element && !extensionOwnedElement(node)) changed.add(node.closest('article, [role="article"]') || node);
     }
     if (!relevant) return;
     for (const target of changed) {

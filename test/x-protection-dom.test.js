@@ -2208,6 +2208,38 @@ test('what was hidden by hand is hidden again at once when X puts its post in ag
   }
 });
 
+test('media hidden by hand stays hidden when X adds a player or a photo beside it, also with protection off', async () => {
+  const controls = media => ({ ok: true, posts: [], texts: [], media, revealDailySec: 0 });
+  const player = poster => '<video src="blob:https://x.com/1"' + (poster ? ' poster="' + stillAddress('7') + '"' : '') + '></video>';
+  for (const [name, names, hidden, add, later] of [
+    ['its player, with the poster a moment later', ['7'], '7', box => box.insertAdjacentHTML('afterbegin', player()), box => box.querySelector('video').setAttribute('poster', stillAddress('7'))],
+    ['a second photo', ['GardenA'], 'GardenA', box => box.insertAdjacentHTML('beforeend', bareMedium('346', 'GardenB', 2)), () => {}],
+  ]) {
+    const still = /^\d/.test(hidden);
+    const post = barePost('346', ...names).replace(/<video[^>]*><\/video>/, '');
+    const h = await startCoordinator('<main>' + post + '</main>', { interactions: true, url: 'https://x.com/home',
+      config: { labeled: { enabled: false }, model: { enabled: false } }, controlMessage: () => controls(['346|' + metadata.normalizeMediaUrl(stillAddress(hidden))]) });
+    try {
+      const { document } = h.window;
+      const reason = () => [...document.querySelectorAll('main img')].find(image => image.getAttribute('src') === stillAddress(hidden))
+        .closest('[data-tabcloser-media-state="protected"]')?.dataset.tabcloserMediaReason;
+      const painted = async () => { for (let turn = 0; turn < 5; turn += 1) await Promise.resolve(); };
+      assert.equal(reason(), 'manual');
+      const box = document.querySelector(still ? '.player' : '.attached');
+      add(box);
+      await painted();
+      assert.equal(reason(), 'manual', name + ': before it is painted');
+      later(box);
+      await painted();
+      assert.equal(reason(), 'manual', name + ': afterwards');
+      await new Promise(resolve => h.window.setTimeout(resolve, 120));
+      await h.sendContentMessage({ type: 'xControlsChanged', snapshot: controls([]) });
+      await flush(h.window, 12);
+      assert.equal(document.querySelector('[data-tabcloser-media-state="protected"], .tabcloser-media-overlay, [data-tabcloser-overlay-host]'), null, name + ': shown again when the hide is removed');
+    } finally { h.dom.window.close(); }
+  }
+});
+
 const twoPosts = `
   <article><a href="/a/status/501"><time>1h</time></a><a href="/a/status/501/photo/1"><div id="first" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/first.jpg"></div></a></article>
   <article><a href="/b/status/502"><time>1h</time></a><a href="/b/status/502/photo/1"><div id="second" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/second.jpg"></div></a></article>`;
