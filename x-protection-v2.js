@@ -416,8 +416,7 @@ function genericMediaRootFor(element) {
 // A cell that turned out to hold more than one media file (X added a second
 // one later) loses its verdict; each file then gets a cell of its own.
 function releaseRoot(root) {
-  overlayFor(root)?.remove();
-  clearOverlayHost(overlayHostFor(root));
+  removeOverlay(root);
   restoreRootPlayback(root);
   untrackBlurSize(root);
   intersectionObserver.unobserve(root);
@@ -611,8 +610,19 @@ function overlayHostFor(root) {
   return postMediaWithin(parent).every(element => root.contains(element)) ? parent : cell;
 }
 
+// Where the cover of each cell was put. X can go on building a cell after that,
+// and overlayHostFor() then gives another element.
+const coverHosts = new WeakMap();
+
 function overlayFor(root) {
-  return [...overlayHostFor(root).children].find(child => child.classList?.contains('tabcloser-media-overlay')) || null;
+  const host = coverHosts.get(root) || overlayHostFor(root);
+  return [...host.children].find(child => child.classList?.contains('tabcloser-media-overlay')) || null;
+}
+
+function removeOverlay(root) {
+  overlayFor(root)?.remove();
+  clearOverlayHost(coverHosts.get(root) || overlayHostFor(root));
+  coverHosts.delete(root);
 }
 
 // getComputedStyle forces a style recalculation of the page, so each host is
@@ -928,6 +938,13 @@ function articleForStatusId(statusId) {
   return null;
 }
 
+// Media hidden by hand leaves the text of its post alone, unless it would be
+// hidden anyway.
+function replacesText(root) {
+  const reason = root.dataset.tabcloserMediaReason;
+  return reason === 'manual' ? metadataProtects(root) || visualVerdictProtects(root) : verdictReason(reason);
+}
+
 function applyQuoteFor(root) {
   if (!settings.replaceText || !(root instanceof Element)) return;
   const statusId = statusIdFor(root);
@@ -1055,14 +1072,11 @@ function setRootState(root, state, reason) {
   }
   root.dataset.tabcloserMediaState = state;
   root.dataset.tabcloserMediaReason = reason || '';
-  const host = overlayHostFor(root);
-  const existing = overlayFor(root);
   const article = root.closest('article');
   if (state === 'safe') {
     restoreRootPlayback(root);
     untrackBlurSize(root);
-    existing?.remove();
-    clearOverlayHost(host);
+    removeOverlay(root);
     resumeInterrupted(root);
     // Text comes back per tweet layer: a released quoted card restores its own
     // text without touching the quoting post. The protected element can live
@@ -1079,6 +1093,10 @@ function setRootState(root, state, reason) {
     updateLikeBlock(article);
     return;
   }
+  const existing = overlayFor(root);
+  const host = overlayHostFor(root);
+  if (coverHosts.has(root) && coverHosts.get(root) !== host) clearOverlayHost(coverHosts.get(root));
+  coverHosts.set(root, host);
   activateOverlayHost(host);
   if (state === 'protected') trackBlurSize(root);
   else untrackBlurSize(root);
@@ -1129,8 +1147,8 @@ function setRootState(root, state, reason) {
     overlay.appendChild(label);
   }
   overlay.title = reason || '';
-  if (!existing) host.appendChild(overlay);
-  if (state === 'protected' && mature && reason !== 'manual') applyQuoteFor(root);
+  if (overlay.parentElement !== host) host.appendChild(overlay);
+  if (state === 'protected' && replacesText(root)) applyQuoteFor(root);
   for (const player of mediaPlayersWithin(root)) blockMediaPlayback(player, !mature);
   updateLikeBlock(article);
   globalThis.TabCloserXInteractions?.decorate(root, state, reason);
@@ -2131,6 +2149,8 @@ function discoverRoot(root) {
     // the quote (idempotent) for confirmed-mature roots.
     const reason = root.dataset.tabcloserMediaReason;
     if (domState === 'protected' && (reason === 'visual' || reason === 'metadata' || reason === 'group')) applyQuoteFor(root);
+    // X has gone on building the cell since it was covered.
+    if (coverHosts.has(root) && coverHosts.get(root) !== overlayHostFor(root)) setRootState(root, domState, reason);
     // Its player may have been out of the page when X's data named the video.
     if (domState === 'safe' && framesOwed(root)) recheckRoot(root);
     return;
@@ -2157,8 +2177,9 @@ function discoverWithin(container, roots = candidateRootsWithin(container)) {
       if (!article || text.dataset.tabcloserQuoted === 'yes') continue;
       const layer = tweetLayerFor(text, article);
       const hidden = [...article.querySelectorAll('[data-tabcloser-media-state="protected"]')].find(root =>
-        tweetLayerFor(root, article) === layer && /^(?:visual|metadata)$/.test(root.dataset.tabcloserMediaReason || ''));
+        tweetLayerFor(root, article) === layer && replacesText(root));
       if (hidden) applyQuoteFor(hidden);
+      else if (text.nextElementSibling?.classList.contains('tabcloser-quote')) text.nextElementSibling.remove();
     }
   }
 }
@@ -2533,7 +2554,8 @@ new MutationObserver(mutations => {
           const safeAncestor = node.closest('[data-tabcloser-media-state="safe"]');
           if (safeAncestor) guardRecycledSafeRoot(safeAncestor);
         }
-        queueDiscovery(node);
+        // X's link over a photo can come after the photo it belongs to.
+        queueDiscovery(node.matches(mediaLinkSelector) ? node.parentElement : node);
       }
     }
   }

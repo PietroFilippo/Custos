@@ -2110,6 +2110,34 @@ test('a quote returns when X redraws only the hidden post\'s text', async () => 
   } finally { h.dom.window.close(); }
 });
 
+test('media that is flagged and also hidden by hand keeps the quote of its post, and no quote stays without its text', async () => {
+  const key = '123|https://pbs.twimg.com/media/fixture.jpg';
+  const controls = { ok: true, posts: [], texts: [], media: [], revealDailySec: 0 };
+  for (const labelled of [true, false]) {
+    const h = await startCoordinator(controlFixture, {
+      config: { labeled: { enabled: true }, model: { enabled: true }, replaceText: true }, interactions: true,
+      prepare(window) { window.TabCloserQuotes = [{ text: 'Test quote', author: 'Test Author' }]; },
+      controlMessage: () => controls,
+      classify: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.9 }),
+    });
+    try {
+      const document = h.window.document;
+      const text = () => document.querySelector('[data-testid="tweetText"]');
+      const quotes = () => [...document.querySelectorAll('.tabcloser-quote')].map(quote => quote.previousElementSibling === text());
+      if (labelled) await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['123'] } });
+      assert.equal(text().dataset.tabcloserQuoted, 'yes');
+      await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, media: [key] } });
+      assert.equal(document.getElementById('controlled-image').dataset.tabcloserMediaReason, 'manual');
+      const fresh = document.createElement('div');
+      fresh.setAttribute('data-testid', 'tweetText');
+      fresh.textContent = 'Original text';
+      text().replaceWith(fresh);
+      await flush(h.window, 12);
+      assert.deepEqual(quotes(), labelled ? [true] : [], labelled ? 'X’s own label still hides the text' : 'a photo hidden by hand leaves the text alone');
+    } finally { h.dom.window.close(); }
+  }
+});
+
 test('pending media removed before reaching the viewport is unregistered from the observer', async () => {
   const unobserved = [];
   const h = await startCoordinator(controlFixture, {
@@ -2742,6 +2770,33 @@ for (const [kind, open, close] of [['a photo', '<div data-slot="xds-context-menu
     assert.deepEqual(seen, [], 'X’s photo link never opens the viewer for covered media');
     assert.ok(document.querySelector('.tabcloser-control-panel'), 'the click opens “Why hidden?” instead');
   } finally { h.dom.window.close(); }
+});
+
+test('X 2026 markup: a cover moves along when X’s link layer comes after the photo, and leaves with its verdict', async () => {
+  for (const verdict of ['safe', 'protect']) {
+    let decide;
+    const h = await startCoordinator(`<main>${post2026(809, `<div class="relative" id="cell"><div inert=""><a aria-label="Image" href="/nasa/status/809/photo/1">
+        <img alt="Image" src="https://pbs.twimg.com/media/G809?format=jpg&name=small"></a></div></div>`)}</main>`, {
+      url: 'https://x.com/nasa/status/809',
+      config: { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'balanced' } },
+      classify: () => new Promise(resolve => { decide = resolve; }),
+      interactions: true,
+    });
+    try {
+      await flush(h.window, 12);
+      const document = h.window.document;
+      const covers = () => [...document.querySelectorAll('.tabcloser-media-overlay')].map(cover => cover.parentElement.id);
+      const hosts = () => [...document.querySelectorAll('[data-tabcloser-overlay-host]')].map(host => host.id);
+      assert.equal(covers().length, 1, 'covered while it is checked');
+      document.getElementById('cell').insertAdjacentHTML('beforeend', '<a class="absolute inset-0 z-10" href="/nasa/status/809/photo/1"><span class="sr-only">Open image</span></a>');
+      await flush(h.window, 12);
+      assert.deepEqual([covers(), hosts()], [['cell'], ['cell']], 'the cover is above the link now');
+      decide({ verdict, reason: 'visual' });
+      await flush(h.window, 12);
+      const expected = verdict === 'safe' ? [] : ['cell'];
+      assert.deepEqual([covers(), hosts()], [expected, expected], verdict);
+    } finally { h.dom.window.close(); }
+  }
 });
 
 test('X 2026 markup: media X places directly under <html> or <body> never makes the page a media cell', async () => {
