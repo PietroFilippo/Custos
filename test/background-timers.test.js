@@ -685,9 +685,36 @@ test('the date of a copy from a shared cache is not taken for the time', async (
   const h = await start({ serverClock: { server: last, wall: last }, startNow: last + 8 * 3600000 });
   h.events.headers({ url: 'https://wiki.example/', fromCache: false, responseHeaders: [{ name: 'date', value: new Date(last + 3600000).toUTCString() }, { name: 'age', value: '25200' }] });
   assert.equal((await h.state()).trustedNow, last + 8 * 3600000);
-  assert.equal((await h.state()).lockNow, last, 'still waiting for a fresh answer');
+  assert.equal((await h.state()).lockNow, last + 3600000, 'it is that late at least; the rest waits for a fresh answer');
   h.events.headers({ url: 'https://wiki.example/', fromCache: false, responseHeaders: [{ name: 'date', value: new Date(last + 8 * 3600000).toUTCString() }, { name: 'age', value: '3' }] });
   assert.equal((await h.state()).lockNow, last + 8 * 3600000);
+});
+
+test('a copy from a shared cache still tells that it is at least as late as its date', async () => {
+  const last = Date.UTC(2026, 11, 15, 12), HOUR = 3600000;
+  const copy = (h, date, age, url = 'https://wiki.example/') => h.events.headers({ url, fromCache: false, responseHeaders: [{ name: 'date', value: new Date(date).toUTCString() }, { name: 'age', value: String(age) }] });
+  // Many networks send the present time with the age of the copy. A date is never
+  // later than now, so one that is the system clock's proves it right.
+  const h = await start({ serverClock: { server: last, wall: last }, startNow: last + 8 * HOUR });
+  copy(h, last + 8 * HOUR, 734683);
+  assert.equal((await h.state()).lockNow, last + 8 * HOUR);
+  // Others send the date the copy was made on. What ended before that is over.
+  const old = await start({ adultSites: { enabled: true, lockUntil: last + 4 * HOUR }, serverClock: { server: last, wall: last }, startNow: last + 8 * HOUR });
+  const off = () => old.send({ type: 'saveAdultSites', enabled: false }, { url: 'moz-extension://test/options.html' });
+  copy(old, last + 3 * HOUR, 5 * 3600);
+  assert.equal((await off()).ok, false);
+  assert.equal((await old.state()).lockNow, last + 3 * HOUR);
+  copy(old, last + 2 * HOUR, 6 * 3600, 'https://other.example/');
+  assert.equal((await old.state()).lockNow, last + 3 * HOUR, 'an older copy changes nothing');
+  copy(old, last + 5 * HOUR, 3 * 3600, 'https://third.example/');
+  assert.equal((await off()).ok, true);
+  assert.equal((await old.state()).trustedNow, last + 8 * HOUR);
+  // Neither ends a lock early on a clock that was set ahead.
+  const ahead = await start({ adultSites: { enabled: true, lockUntil: last + 48 * HOUR }, serverClock: { server: last, wall: last }, startNow: last + 72 * HOUR });
+  copy(ahead, last + HOUR, 72 * 3600);
+  copy(ahead, last + HOUR, 71 * 3600, 'https://other.example/');
+  assert.equal((await ahead.state()).lockNow, last + HOUR);
+  assert.equal((await ahead.send({ type: 'saveAdultSites', enabled: false }, { url: 'moz-extension://test/options.html' })).ok, false);
 });
 
 test('a cooldown that ended while the browser was closed does not hold its site', async () => {

@@ -221,9 +221,7 @@ async function persist() {
     xProtection: state.xProtection,
     adultSites: state.adultSites,
   };
-  if (serverClock) {
-    payload.serverClock = { server: serverClock.server, wall: serverClock.wall, doubt: serverClock.doubt };
-  }
+  if (serverClock) payload.serverClock = storedServerClock();
   await browser.storage.local.set(payload);
 }
 
@@ -297,6 +295,10 @@ function trustedDeadlineNow() {
 }
 
 let savedServerClock = { mono: -Infinity, ahead: 0, doubt: 0 }; // when it was saved, and how far ahead the system clock was
+const storedServerClock = () => ({ server: serverClock.server, wall: serverClock.wall, doubt: serverClock.doubt });
+function saveServerClock() {
+  browser.storage.local.set({ serverClock: storedServerClock() }).catch(() => {});
+}
 // The answer that wakes this page arrives before the last time known has been
 // read. It waits for that, and is then judged like any other.
 let earlyAnswers = [];
@@ -315,8 +317,6 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
   }
   const server = Date.parse(header('date') || '');
   if (!Number.isFinite(server)) return;
-  // A copy from a shared cache can carry the date it was made on.
-  if (Number(header('age')) > 60) return;
   if (wallNow >= MIN_REAL_SERVER_EPOCH && server < MIN_REAL_SERVER_EPOCH) return;
 
   let host = '';
@@ -324,6 +324,17 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
   const expected = serverClockEstimate() ?? wallNow;
   const unconfirmed = serverClock != null && serverClock.mono == null;
   const near = time => Math.abs(server - time) <= 120000;
+  const heldAt = lockNow();
+  // A copy from a shared cache carries the present time or the date it was made
+  // on, and its age does not tell which. It proves the system clock right when it
+  // says the same. Otherwise it is only known to be that late, or later.
+  if (Number(header('age')) > 60 && !near(expected + (serverClock?.doubt ?? 0))) {
+    if (!unconfirmed || server <= serverClock.server || server >= expected) return;
+    serverClock = { ...serverClock, server, wall: serverClock.wall + server - serverClock.server };
+    releaseDueMarks(heldAt);
+    saveServerClock();
+    return;
+  }
   let doubt = 0;
   let hosts = [host];
   if (near(expected)) {
@@ -359,13 +370,12 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
     }
   }
 
-  const heldAt = lockNow();
   serverClock = { server, wall: wallNow, mono: monoNow, doubt, hosts };
   releaseDueMarks(heldAt);
   const ahead = wallNow - server;
   if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000 || !doubt !== !savedServerClock.doubt) {
     savedServerClock = { mono: monoNow ?? 0, ahead, doubt };
-    browser.storage.local.set({ serverClock: { server, wall: wallNow, doubt } }).catch(() => {});
+    saveServerClock();
   }
 }
 browser.webRequest.onHeadersReceived?.addListener(details => recordServerTime(details),
