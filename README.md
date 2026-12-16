@@ -2,7 +2,7 @@
 
 *Custody of the eyes for Firefox, on computers and Android phones.* Custos sets time limits on distracting sites, blocks known adult websites, and hides sensitive media on X (Twitter) with an on-device classifier. Nothing you browse or see is sent anywhere.
 
-*Formerly TabCloser.* Version **0.5.2**, Manifest V3, for Firefox 140 or later (142 or later on Android) and recent builds of Zen. See [Project status](docs/PROJECT_STATUS.md) for the state of development.
+*Formerly TabCloser.* Version **0.5.3**, Manifest V3, for Firefox 140 or later (142 or later on Android) and recent builds of Zen. See [Project status](docs/PROJECT_STATUS.md) for the state of development.
 
 > **Custos is not perfect.** Automatic detection can hide harmless media and can miss sensitive media, and the adult-site list can block a harmless site or miss a new one. Custos lowers exposure; it cannot guarantee that nothing gets through.
 
@@ -33,7 +33,7 @@ Click the toolbar icon for a status summary, and **Open settings** to change any
 ### Site timers
 
 - Each rule has a domain, a limit in minutes, an optional block after the tabs close, and an enable switch. A rule for `twitter.com` also covers `mobile.twitter.com`. If both have enabled rules, the more specific domain controls the timer.
-- Time counts only while the site's tab is focused; switching tabs or windows pauses it, and so does putting the computer to sleep. At the limit, every tab of that site closes. On a phone it counts only while the page is on the screen, and at the limit the page in front turns into the block page while the other tabs close.
+- Time counts only while the site's tab is focused; switching tabs or windows pauses it, and so does putting the computer to sleep. At the limit, every tab of that site closes, without the question whether to leave the page: a half-written text is lost there unless the site saves it as a draft. On a phone it counts only while the page is on the screen, and at the limit the page in front turns into the block page while the other tabs close.
 - Cooldowns cover subdomains too: a subdomain cannot escape a blocked parent domain, and the latest expiry wins.
 - Reset a timer or unblock a site early from settings. **Unblock now** asks for a second click. Deleting a site offers Undo for a few seconds.
 - **Lock…** protects an enabled rule. While it is locked the rule can only get stricter: a lower limit, a longer block, or locking early unblock. Its domain, enable switch, deletion, and timer reset are unavailable. In a new rule **A lock also prevents “Unblock now”** is on, so its block cannot be ended early during a lock either; turn it off before locking to keep early unblocking.

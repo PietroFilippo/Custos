@@ -1,7 +1,9 @@
 /* The list scrolls; header and footer stay pinned so a long list never blows
    the popup up to full screen height. */
 body {
-  width: min(344px, 100vw);
+  /* Never by the viewport: Firefox takes the size of the popup's window from
+     this, and measured while that window is still tiny, it stayed 16px wide. */
+  width: 344px;
   max-height: 520px;
   display: flex;
   flex-direction: column;

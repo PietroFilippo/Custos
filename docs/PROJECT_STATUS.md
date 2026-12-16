@@ -1,6 +1,20 @@
 # Project status — 16 December 2026
 
-## Current milestone: 0.5.2
+## Current milestone: 0.5.3
+
+0.5.3 corrects two faults in timers and popup; nothing else changes.
+
+- **The popup opened as an empty strip** of 16 pixels now and then, mostly at the first click after the browser started. Since 0.5.1 its width was `min(344px, 100vw)`: Firefox takes the size of the popup's window from its content, and here the content took its width from the window, which starts out tiny. The rest of the time it opened at 300 pixels instead of 344. The width is fixed again, as in 0.5.0.
+- **“Leave page?” stopped all timers.** When a page with something half written reached its limit, Firefox asked that question and `tabs.remove` waited for the answer, and with it every other timer and the settings page. After “Stay” the page could be used on until the next change of tabs. This was so since 0.5.0. Custos now takes the question from a page before it closes it or sends it to the block page (`leavePages()` in `background.js`); the page still hears that it is left, so a site that saves drafts at that moment still does. No page is waited for longer than 2.5 seconds.
+
+### Validation of 0.5.3 (16 December 2026)
+
+- 406 automated tests pass (`npm test`), and `npm run lint:extension` reports no errors, warnings, or notices. Eight times a part of the fixes was taken out again, and a test noticed every time. `npm run live`, logged out, has no failures.
+- **Popup:** in 25 fresh starts of Zen 1.26b each, 0.5.2 opened it as a strip of 16×520 pixels 12 times at the first or second click; 0.5.3 always at 344×504. It is as wide in Firefox 162, from the toolbar and from the extensions panel.
+- **Half-written pages** in Firefox 140 and 162 and Zen 1.26b, with a limit of 5 seconds: pages that ask by a listener, by `onbeforeunload`, from a frame, and under a strict content security policy close after 5 seconds without a question, and each still saved its draft. A page that hangs closes after 6.5 seconds. With 0.5.2 the question came, and settings and the next site's limit waited for it.
+- Known limit: a page whose own listener comes before Custos's (registered for the capturing phase) still asks. Nothing waits for it any more, and Custos tries again each time its tab is used.
+
+## Previous milestone: 0.5.2
 
 0.5.2 makes Custos work properly in Firefox for Android, and new installations start protected. AMO had offered Custos to phones since 0.5.0 by accident, without anybody having tried it. Version 0.5.1 was tried on a real phone first (Galaxy A35, Android 16, Firefox 162): timers, adult-site blocking, and the covers on X mostly worked; holding to reveal, the frames of videos, and timers in the background did not.
 
@@ -200,7 +214,7 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
-0.5.2 was submitted to addons.mozilla.org on 16 December 2026 (tag `v0.5.2`), as an update of the listed add-on, with the source archive, new listing texts, and a new privacy policy.
+0.5.2 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.2`), as an update of the listed add-on, with the source archive, new listing texts, and a new privacy policy.
 
 0.5.1 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.1`), as an update of the listed add-on, with the source archive, new listing texts, screenshots, and privacy policy, and the link to Buy Me a Coffee as contributions URL. The update from 0.5.0 and a fresh install from the store were tested in a clean Firefox 162, and the release notes are on GitHub. On the same day the summary and description were rewritten so that the store's search finds them; see `docs/AMO_LISTING.md`.
 
