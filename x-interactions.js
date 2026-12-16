@@ -2,26 +2,48 @@
 // changes presentation; it never marks media safe or resumes video playback.
 (() => {
   let snapshot = { posts: [], media: [], revealDailySec: 0, locked: false };
-  let posts = new Set(), texts = new Set(), media = new Set();
-  // "Not sensitive" marks: active ones release their image; pending ones show
-  // when they take effect.
-  let safeActive = new Set(), safePending = new Map();
+  let posts = new Set(), texts = new Set(), media = new Set(), mediaPosts = new Set(), hiddenPosts = new Set();
+  // "Not sensitive" marks by media key: active ones release their image;
+  // pending ones show when they take effect.
+  let safeActive = new Map(), safePending = new Map();
   let contextTarget = null, panel = null, panelRoot = null, allowanceText = null, holdButton = null, meter = null;
   let holding = false, requestGeneration = 0, lease = null, revealTimer = null, refreshTimer = null;
   let allowanceTimer = null;
   let revealStarted = 0, revealDuration = 0, revealPage = '';
   const marked = new Set();
   const manualRoots = new Set();
-  const manualTexts = new Map();
+  const manualTexts = new Map(); // each with its notice, once it has one
   const send = message => browser.runtime.sendMessage(message);
   const seconds = ms => ms > 0 && ms < 100 ? '<0.1' : (Math.max(0, ms || 0) / 1000).toFixed(1);
-  const textHidden = root => root?.matches?.('[data-testid="tweetText"]') && (posts.has(statusIdFor(root)) || texts.has(statusIdFor(root)));
+  // Post text: the outermost postTextSelector match (x-protection-v2.js).
+  const isPostText = node => !!node?.matches?.(postTextSelector) && !node.parentElement?.closest(postTextSelector);
+  const textHidden = root => isPostText(root) && (posts.has(statusIdFor(root)) || texts.has(statusIdFor(root)));
+  // Media keys are "<post>|<media URL>"; the URL part is compared normalized,
+  // so keys saved with an image extension still match the page's media.
+  const canonicalKey = key => {
+    const split = typeof key === 'string' ? key.indexOf('|') : -1;
+    if (split < 0) return key;
+    const url = key.slice(split + 1);
+    return key.slice(0, split + 1) + (TabCloserXMetadata.normalizeMediaUrl(url) || url);
+  };
 
+  // A player that X has given no poster yet could be any video of its post: it
+  // is hidden like the one that was hidden by hand there, until it has one.
   function manuallyHidden(root) {
-    return textHidden(root) || posts.has(statusIdFor(root)) || media.has(stableMediaVerificationKey(root));
+    const postId = statusIdFor(root);
+    if (textHidden(root) || posts.has(postId)) return true;
+    if (!media.size) return false;
+    const key = stableMediaVerificationKey(root);
+    return key ? media.has(key) : mediaPosts.has(postId) && TabCloserXCoordinator.isVideoRoot(root);
+  }
+  // The mark of this media, if it has one that covers it: a mark made when its
+  // thumbnail passed for a photo does not cover the video.
+  function markFor(root, marks) {
+    const mark = marks.get(stableMediaVerificationKey(root));
+    return mark && (mark.video || !TabCloserXCoordinator.isVideoRoot(root)) ? mark : null;
   }
   function markedNotSensitive(root) {
-    return safeActive.has(stableMediaVerificationKey(root));
+    return safeActive.size > 0 && !!markFor(root, safeActive);
   }
   function button(label, action) {
     const element = document.createElement('button');
@@ -31,7 +53,8 @@
     return element;
   }
   function isolateControls(element) {
-    for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup']) {
+    // X's late-2026 client also acts on mouse and touch presses.
+    for (const type of ['click', 'auxclick', 'dblclick', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
       element.addEventListener(type, event => {
         // Media controls can live inside X's photo link. Cancel its default
         // navigation and stop the event before reaching X's delegated handlers.
@@ -53,17 +76,20 @@
     const decision = TabCloserXCoordinator.decisionFor(root);
     if (!decision) return { kind: 'On-device classifier', text: 'The on-device model flagged this media during an earlier check in this page. Models can make mistakes.' };
     let text = 'The on-device model flagged the ' + decision.source + '.';
-    if (Number.isFinite(decision.adultScore)) text += ' Score ' + decision.adultScore.toFixed(3) + ', cutoff ' + decision.threshold.toFixed(2) + ' (' + decision.sensitivity + ').';
+    if (Number.isFinite(decision.adultScore)) text += ' Score ' + decision.adultScore.toFixed(2) + ', cutoff ' + decision.threshold.toFixed(2) + ' (' + decision.sensitivity + ').';
     if (decision.frames?.length) {
-      if (decision.aggregate === 'strong-consensus') text += ' Lenient video protection requires two full frames scoring at least ' + (decision.threshold * 2).toFixed(2) + '.';
-      text += ' Checked ' + decision.samplesChecked + ' frame(s); decision: ' + decision.aggregate + '. Frame scores: ' +
-        decision.frames.map(frame => frame.t + 's: ' + frame.squash + (frame.crop == null ? '' : ' / crop ' + frame.crop)).join('; ') + '.';
+      const looks = decision.frames.map(frame => Math.round(frame.t) + 's ' + frame.full.toFixed(2) +
+        (frame.crop == null ? '' : ' (center ' + frame.crop.toFixed(2) + ')'));
+      if (Number.isFinite(decision.thumbnailScore)) looks.unshift('thumbnail ' + decision.thumbnailScore.toFixed(2));
+      text += ' Checked: ' + looks.join(', ') + '.';
+      if (decision.sensitivity === 'lenient') text += ' In Lenient, two of these must reach the cutoff.';
     }
     if (decision.fallback) text += ' ' + decision.fallback + '; the thumbnail was used as a fallback.';
     return { kind: 'On-device classifier', text: text + ' Scores are model signals, not certainty. Harmless media can be flagged.' };
   }
-  function decorate(root, state) {
+  function decorate(root, state, reason) {
     if (state !== 'protected') return;
+    if (reason === 'manual') manualRoots.add(root);
     const overlay = overlayFor(root);
     if (!overlay || overlay.querySelector('.tabcloser-controls')) return;
     const tools = document.createElement('div');
@@ -80,7 +106,11 @@
     panel?.remove(); panel = null; panelRoot = null; holdButton = null; allowanceText = null; meter = null;
     // Return keyboard focus to the control that opened the panel without
     // scrolling the page back to it: the reader may have moved on.
-    (manualTexts.get(previousRoot) || overlayFor(previousRoot || document.documentElement))?.querySelector('button')?.focus({ preventScroll: true });
+    const collapsedButton = previousRoot?.querySelector?.(':scope > .tabcloser-collapsed-reply button');
+    const opener = manualTexts.get(previousRoot)?.querySelector('button') ||
+      collapsedButton ||
+      overlayFor(previousRoot || document.documentElement)?.querySelector('button');
+    opener?.focus({ preventScroll: true });
   }
   function panelSection(...children) {
     const section = document.createElement('div');
@@ -128,6 +158,10 @@
     const target = panel;
     const result = await send({ type: 'xControlGet', postId: statusIdFor(root) }).catch(() => null);
     if (target !== panel || !result?.ok || lease || holding) return;
+    // Keep daily mark quota fresh across local midnight while the tab stays open.
+    if (typeof result.safeMarksLeft === 'number') snapshot.safeMarksLeft = result.safeMarksLeft;
+    if (typeof result.safeMarksPerDay === 'number') snapshot.safeMarksPerDay = result.safeMarksPerDay;
+    if (Array.isArray(result.safeMarks)) snapshot.safeMarks = result.safeMarks;
     renderAllowance(result, root);
   }
   function openPanel(root) {
@@ -144,7 +178,6 @@
     meter.style.width = '0%';
     track.appendChild(meter);
     allowanceText = paragraph('Checking allowance…', 'tabcloser-allowance');
-    allowanceText.setAttribute('role', 'status');
     holdButton = button('Hold to reveal');
     holdButton.className = 'tabcloser-hold';
     holdButton.disabled = true;
@@ -202,7 +235,7 @@
     const status = paragraph('', 'tabcloser-control-note');
     status.setAttribute('role', 'status');
     const section = panelSection(heading, status);
-    const pendingAt = safePending.get(key);
+    const pendingAt = markFor(root, safePending)?.activeAt;
     if (pendingAt) {
       status.textContent = 'Marked not sensitive. It will show from ' + formatLockDate(pendingAt) + '.';
       const cancel = button('Cancel mark', async () => {
@@ -244,7 +277,7 @@
       status.textContent = 'Checking the ' + noun + ' again…';
       // The background samples the video file itself, so it needs its address.
       const videoSource = video ? await directVideoSourceForRoot(root, false).catch(() => null) : null;
-      const result = await send({ type: 'xControlMarkSafe', key, url: markUrl, videoSource }).catch(() => null);
+      const result = await send({ type: 'xControlMarkSafe', key, url: markUrl, video, videoSource }).catch(() => null);
       if (result?.ok) {
         applySnapshot(result);
         messagePanel('Marked not sensitive. This ' + noun + ' will show from ' + formatLockDate(result.activeAt) +
@@ -273,25 +306,30 @@
       return;
     }
     if (!holding || generation !== requestGeneration || !root.isConnected || page !== location.href || document.visibilityState !== 'visible' || !document.hasFocus()) {
+      holding = false;
       send({ type: 'xControlRevealEnd', token: result.token, postId: result.postId }).catch(() => {});
       return;
     }
     lease = result;
-    revealDuration = Math.min(result.durationMs, result.deadline - Date.now());
+    // The background measures the reveal too. Neither goes by the time of day.
+    revealDuration = result.durationMs;
     revealStarted = performance.now();
     revealPage = page;
     closeLightbox();
     if (revealDuration <= 0) { stopReveal(); return; }
     paintReveal();
+    const postCapMs = result.postLimitMs || perPostSec(snapshot) * 1000;
     revealTimer = setInterval(() => {
-      if (!panelRoot?.isConnected || statusIdFor(panelRoot) !== lease?.postId || revealPage !== location.href || document.visibilityState !== 'visible' || !document.hasFocus() || remainingReveal() <= 0) {
+      const rem = remainingReveal();
+      if (!panelRoot?.isConnected || statusIdFor(panelRoot) !== lease?.postId || revealPage !== location.href || document.visibilityState !== 'visible' || !document.hasFocus() || rem <= 0) {
         stopReveal(); return;
       }
-      if (allowanceText) allowanceText.textContent = 'Visible for ' + seconds(remainingReveal()) + 's more';
+      if (allowanceText) allowanceText.textContent = 'Visible for ' + seconds(rem) + 's more';
+      if (meter) meter.style.width = Math.min(100, (rem / postCapMs) * 100) + '%';
     }, 40);
   }
   function remainingReveal() {
-    return lease ? Math.max(0, Math.min(lease.deadline - Date.now(), revealDuration - (performance.now() - revealStarted))) : 0;
+    return lease ? Math.max(0, revealDuration - (performance.now() - revealStarted)) : 0;
   }
   function mark(element, attribute) {
     if (!element || element.hasAttribute(attribute)) return;
@@ -308,7 +346,7 @@
       for (const player of mediaPlayersWithin(root)) blockMediaPlayback(player);
     });
     // A collapsed reply from a flagged account unfolds for the same lease.
-    document.querySelectorAll('article[data-tabcloser-collapsed]').forEach(article => {
+    document.querySelectorAll('article[data-tabcloser-collapsed], [role="article"][data-tabcloser-collapsed]').forEach(article => {
       if (statusIdFor(article) === lease.postId) mark(article, 'data-tabcloser-collapse-revealed');
     });
     document.querySelectorAll('[data-tabcloser-hidden-text], .tabcloser-quote, .tabcloser-manual-text-notice').forEach(node => {
@@ -333,14 +371,60 @@
   let fullScan = true;
   function scanTargets() {
     if (fullScan) return [document];
-    const connected = [...pendingScan].filter(node => node.isConnected);
-    return connected.filter(node => !connected.some(other => other !== node && other.contains(node)));
+    const connected = new Set();
+    for (const node of pendingScan) if (node.isConnected) connected.add(node);
+    const out = [];
+    for (const node of connected) {
+      let ancestor = node.parentElement;
+      let nested = false;
+      while (ancestor) {
+        if (connected.has(ancestor)) { nested = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (!nested) out.push(node);
+    }
+    return out;
+  }
+  // Whatever is hidden by hand belongs to a post, and statusIdFor goes by links,
+  // wrappers, and the page's address. Where whole posts are added or changed, and
+  // none of them is one of those, nothing needs a closer look. The rest, such as
+  // the cells of a grid, gets one: there the link can be beside what was added.
+  const namesPost = '[href*="/status/"], [data-href*="/status/"]';
+  function mayHoldHidden(target) {
+    const isHidden = address => !!address && hiddenPosts.has(statusIdFromHref(address));
+    if (isHidden(location.pathname)) return true;
+    let whole = null;
+    for (let post = target.closest?.('article, [role="article"]'); post; post = post.parentElement?.closest('article, [role="article"]')) whole = post;
+    if (!whole && !target.querySelector('article, [role="article"]')) return true;
+    whole ??= target;
+    const names = [...whole.querySelectorAll(namesPost)];
+    for (let around = whole.closest?.(namesPost); around; around = around.parentElement?.closest(namesPost)) names.push(around);
+    return names.some(element => isHidden(element.getAttribute('href')) || isHidden(element.getAttribute('data-href')));
   }
   function textsWithin(target) {
-    const found = new Set(target.querySelectorAll ? target.querySelectorAll('[data-testid="tweetText"]') : []);
-    const own = target instanceof Element ? target.closest('[data-testid="tweetText"]') : null;
+    const found = new Set(target.querySelectorAll ? [...target.querySelectorAll(postTextSelector)].filter(isPostText) : []);
+    let own = target instanceof Element ? target.closest(postTextSelector) : null;
+    while (own?.parentElement?.closest(postTextSelector)) own = own.parentElement.closest(postTextSelector);
     if (own) found.add(own);
     return found;
+  }
+  // Text and, with protection off, media that were hidden by hand are hidden
+  // before they are painted. Their notices can wait for the refresh, and with
+  // protection on the media is covered along with the rest.
+  const needsManualCover = root => manuallyHidden(root) && (root.dataset.tabcloserMediaReason !== 'manual' || !overlayFor(root));
+  function hideText(text) {
+    text.dataset.tabcloserManualText = '';
+    text.setAttribute('data-tabcloser-hidden-text', '');
+    if (!manualTexts.has(text)) manualTexts.set(text, null);
+  }
+  function hideAtOnce(target) {
+    if (!target.isConnected || !mayHoldHidden(target)) return;
+    if (posts.size || texts.size) {
+      for (const text of textsWithin(target)) if (textHidden(text)) hideText(text);
+    }
+    if ((posts.size || media.size) && document.documentElement.dataset.tabcloserXProtection === 'off') {
+      for (const root of candidateRootsWithin(target)) if (needsManualCover(root)) setRootState(root, 'protected', 'manual');
+    }
   }
   function refresh() {
     fullScan = true;
@@ -348,13 +432,13 @@
   }
   function runRefresh() {
     refreshTimer = null;
-    const targets = scanTargets();
+    const targets = scanTargets().filter(mayHoldHidden);
     const full = fullScan;
     fullScan = false;
     pendingScan.clear();
     for (const [text, notice] of manualTexts) {
       if (!text.isConnected || !textHidden(text)) {
-        notice.remove(); manualTexts.delete(text);
+        notice?.remove(); manualTexts.delete(text);
         delete text.dataset.tabcloserManualText;
         if (text.dataset.tabcloserQuoted !== 'yes') text.removeAttribute('data-tabcloser-hidden-text');
       }
@@ -362,8 +446,7 @@
     if (posts.size || texts.size) {
       for (const text of targets.flatMap(target => [...textsWithin(target)])) {
         if (!textHidden(text)) continue;
-        text.dataset.tabcloserManualText = '';
-        text.setAttribute('data-tabcloser-hidden-text', '');
+        hideText(text);
         if (manualTexts.get(text)?.isConnected) continue;
         const notice = document.createElement('div');
         notice.className = 'tabcloser-controls tabcloser-manual-text-notice';
@@ -390,7 +473,7 @@
       for (const root of roots) {
         if (!manuallyHidden(root)) continue;
         manualRoots.add(root);
-        if (root.dataset.tabcloserMediaReason !== 'manual' || !overlayFor(root)) setRootState(root, 'protected', 'manual');
+        if (needsManualCover(root)) setRootState(root, 'protected', 'manual');
       }
     }
     // The coordinator decorates covers as it draws them; a full pass is only
@@ -405,27 +488,30 @@
     stopReveal();
     if (panelRoot) closePanel();
     snapshot = next;
-    posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set(next.media || []);
+    setTrustedNow(next.trustedNow);
+    posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set((next.media || []).map(canonicalKey));
+    mediaPosts = new Set([...media].map(key => key.split('|')[0]));
+    hiddenPosts = new Set([...posts, ...texts, ...mediaPosts]);
     const previousActive = safeActive;
     const marks = Array.isArray(next.safeMarks) ? next.safeMarks : [];
-    safeActive = new Set(marks.filter(mark => mark.active).map(mark => mark.key));
-    safePending = new Map(marks.filter(mark => !mark.active).map(mark => [mark.key, mark.activeAt]));
+    safeActive = new Map(marks.filter(mark => mark.active).map(mark => [canonicalKey(mark.key), mark]));
+    safePending = new Map(marks.filter(mark => !mark.active).map(mark => [canonicalKey(mark.key), mark]));
     refresh();
     refreshMarked(previousActive);
   }
-  // Re-check media whose mark just took effect or was removed. The cover
-  // stays up, as a pending check, until the new verdict arrives.
+  // Marks that just took effect or were removed. The cover stays up, as a
+  // pending check, until the new verdict arrives.
   function refreshMarked(previousActive) {
-    const changed = new Set([...safeActive].filter(key => !previousActive.has(key)));
-    for (const key of previousActive) if (!safeActive.has(key)) changed.add(key);
-    if (!changed.size) return;
-    document.querySelectorAll('[data-tabcloser-media-state]').forEach(root => {
-      if (!changed.has(stableMediaVerificationKey(root)) || manuallyHidden(root)) return;
-      TabCloserXCoordinator.recheckForMark(root);
-    });
+    const changes = new Map();
+    for (const [key, mark] of safeActive) if (!previousActive.has(key)) changes.set(key, { active: true, video: mark.video === true });
+    for (const [key, mark] of previousActive) if (!safeActive.has(key)) changes.set(key, { active: false, video: mark.video === true });
+    if (changes.size) TabCloserXCoordinator.marksChanged(changes);
   }
   document.addEventListener('contextmenu', event => {
-    contextTarget = event.target instanceof Element ? event.target : null;
+    // Opening a context menu during a keyboard hold must end the reveal so the
+    // revealed image cannot be saved or opened in a new tab.
+    if (lease || holding) stopReveal();
+    contextTarget = event.target instanceof Element ? event.target : event.target?.parentElement || null;
   }, true);
   document.addEventListener('pointerup', stopReveal, true);
   document.addEventListener('pointercancel', stopReveal, true);
@@ -433,29 +519,36 @@
   window.addEventListener('blur', stopReveal);
   window.addEventListener('pagehide', stopReveal);
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && panel) { event.preventDefault(); closePanel(); } }, true);
+  // What was right-clicked. With Shift held the browser shows its own menu, also
+  // where X would show another (over a video), and tells the page nothing.
+  function clickedElement({ targetElementId }) {
+    const told = Number.isInteger(targetElementId) && browser.menus;
+    const element = told ? browser.menus.getTargetElement(targetElementId) : contextTarget;
+    return element?.isConnected ? element : null;
+  }
   // Which manual hides make sense for what was right-clicked: none for media
   // that is already covered, or for post text that is already hidden or
   // replaced by a quote.
-  function contextMenuState() {
-    const target = contextTarget?.isConnected ? contextTarget : null;
-    const root = target && mediaRootFor(target);
+  function contextMenuState(message) {
+    const target = clickedElement(message);
+    const root = target && mediaRootAt(target);
     const media = !!root && !!stableMediaVerificationKey(root) && root.dataset.tabcloserMediaState !== 'protected';
-    const article = target?.closest('article');
+    const article = target?.closest('article, [role="article"]');
     const statusId = target && statusIdFor(target);
-    const texts = article && statusId ? [...article.querySelectorAll('[data-testid="tweetText"]')].filter(text => statusIdFor(text) === statusId) : [];
+    const texts = article && statusId ? [...article.querySelectorAll(postTextSelector)].filter(text => isPostText(text) && statusIdFor(text) === statusId) : [];
     const text = texts.some(item => !textHidden(item) && item.dataset.tabcloserQuoted !== 'yes' && !item.hasAttribute('data-tabcloser-hidden-text'));
     return { media, text };
   }
   browser.runtime.onMessage.addListener(message => {
-    if (message?.type === 'xContextMenuState') return Promise.resolve(contextMenuState());
+    if (message?.type === 'xContextMenuState') return Promise.resolve(contextMenuState(message));
     if (message?.type === 'xControlsChanged') applySnapshot(message.snapshot);
     if (message?.type === 'xManualHideSelection') {
-      const target = contextTarget;
+      const target = clickedElement(message);
       contextTarget = null;
-      if (!target?.isConnected) { messagePanel('Right-click a post or its media first.'); return; }
-      const root = mediaRootFor(target);
+      if (!target) { messagePanel('Right-click a post or its media first.'); return; }
+      const root = mediaRootAt(target);
       const key = message.scope === 'text' ? statusIdFor(target) : root && stableMediaVerificationKey(root);
-      if (!key || (message.scope === 'text' && !target.closest('article'))) {
+      if (!key || (message.scope === 'text' && !target.closest('article, [role="article"]'))) {
         messagePanel('Choose a post, image, or video with a stable X link. Avatars and profile banners are not supported by manual hiding yet.'); return;
       }
       send({ type: 'xControlHide', scope: message.scope, key }).then(result => {
@@ -467,17 +560,23 @@
   new MutationObserver(mutations => {
     if (!posts.size && !texts.size && !media.size && !lease) return;
     let relevant = false;
+    const changed = new Set();
     for (const mutation of mutations) {
       if (extensionOwnedElement(mutation.target)) continue;
       relevant = true;
       // A changed src/href can change a media identity; added nodes may be
       // new posts. Text-only churn (counters, times) needs no scan.
       // A changed link can mean X reused this post's element for another
-      // post: rescan the whole post, including its text.
-      if (mutation.type === 'attributes') pendingScan.add(mutation.target.closest?.('article') || mutation.target);
-      else for (const node of mutation.addedNodes) if (node instanceof Element && !extensionOwnedElement(node)) pendingScan.add(node);
+      // post, and what is added to one can split the cell of the media beside
+      // it: rescan the whole post, including its text.
+      const nodes = mutation.type === 'attributes' ? [mutation.target] : mutation.addedNodes;
+      for (const node of nodes) if (node instanceof Element && !extensionOwnedElement(node)) changed.add(node.closest('article, [role="article"]') || node);
     }
     if (!relevant) return;
+    for (const target of changed) {
+      hideAtOnce(target);
+      pendingScan.add(target);
+    }
     if (lease && (!panelRoot?.isConnected || statusIdFor(panelRoot) !== lease.postId || revealPage !== location.href)) stopReveal();
     if (refreshTimer == null && (pendingScan.size || lease)) refreshTimer = setTimeout(runRefresh, 50);
   }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'poster', 'href'] });

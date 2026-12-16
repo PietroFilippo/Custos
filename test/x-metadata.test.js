@@ -41,7 +41,7 @@ test('extracts the lowest-bandwidth direct MP4 for an unlabeled VPN video', () =
 });
 
 test('normalizes media URLs without transformation query strings', () => {
-  assert.equal(normalizeMediaUrl('https://pbs.twimg.com/media/abc.jpg?format=webp&name=small'), 'https://pbs.twimg.com/media/abc.jpg');
+  assert.equal(normalizeMediaUrl('https://pbs.twimg.com/media/abc.jpg?format=webp&name=small'), 'https://pbs.twimg.com/media/abc');
   assert.equal(normalizeMediaUrl('not a URL'), null);
 });
 
@@ -68,7 +68,7 @@ test('extracts labeled tweet IDs and image/video URLs', () => {
     },
   };
   assert.deepEqual(extractSensitiveMedia(payload), {
-    urls: ['https://pbs.twimg.com/media/a.jpg', 'https://video.twimg.com/ext_tw_video/a.mp4'],
+    urls: ['https://pbs.twimg.com/media/a', 'https://video.twimg.com/ext_tw_video/a.mp4'],
     tweetIds: ['123'],
   });
 });
@@ -81,7 +81,7 @@ test('does not label unrelated media from a sensitive sibling', () => {
     ],
   };
   assert.deepEqual(extractSensitiveMedia(payload), {
-    urls: ['https://pbs.twimg.com/media/a.jpg'],
+    urls: ['https://pbs.twimg.com/media/a'],
     tweetIds: ['1'],
   });
 });
@@ -134,7 +134,7 @@ test('maps a VPN-stable sensitive author flag to the media tweet instead of emit
   };
 
   assert.deepEqual(extractSensitiveMedia(payload), {
-    urls: ['https://pbs.twimg.com/amplify_video_thumb/2077224740972863488/img/poster.jpg'],
+    urls: ['https://pbs.twimg.com/amplify_video_thumb/2077224740972863488/img/poster'],
     tweetIds: ['2077225687815950690'],
   });
 });
@@ -170,17 +170,44 @@ test('a sensitive profile interstitial protects the author media tweet, other in
   }
 
   assert.deepEqual(extractSensitiveMedia(payloadWithInterstitial('2077225687815950692', 'sensitive_media_warning')), {
-    urls: ['https://pbs.twimg.com/amplify_video_thumb/2077224740972863489/img/poster.jpg'],
+    urls: ['https://pbs.twimg.com/amplify_video_thumb/2077224740972863489/img/poster'],
     tweetIds: ['2077225687815950692'],
   });
   assert.deepEqual(extractSensitiveMedia(payloadWithInterstitial('2077225687815950693', 'SensitiveMedia')), {
-    urls: ['https://pbs.twimg.com/amplify_video_thumb/2077224740972863489/img/poster.jpg'],
+    urls: ['https://pbs.twimg.com/amplify_video_thumb/2077224740972863489/img/poster'],
     tweetIds: ['2077225687815950693'],
   });
   assert.deepEqual(extractSensitiveMedia(payloadWithInterstitial('2077225687815950694', 'fake_account')),
     { urls: [], tweetIds: [] });
   assert.deepEqual(extractSensitiveMedia(payloadWithInterstitial('2077225687815950695', '')),
     { urls: [], tweetIds: [] });
+});
+
+test('a re-shared video counts as labeled when X flags the account it came from', () => {
+  const post = sourceUser => ({
+    data: { result: {
+      __typename: 'Tweet',
+      rest_id: '300',
+      core: { user_results: { result: { __typename: 'User', rest_id: '1', profile_metadata: { profile_interstitial_type: '' } } } },
+      legacy: { possibly_sensitive: false, full_text: 'shared' },
+      media_entities2: [{
+        media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/200/pu/img/poster.jpg',
+        additional_media_info: { source_user: { user_results: { result: { __typename: 'User', rest_id: '2', ...sourceUser } } } },
+        video_info: { variants: [] },
+      }],
+    } },
+  });
+  for (const flagged of [
+    { profile_metadata: { profile_interstitial_type: 'sensitive_media' } },
+    { legacy: { profile_interstitial_type: 'sensitive_media' } },
+    { legacy: { possibly_sensitive: true } },
+  ]) {
+    assert.deepEqual(extractSensitiveMedia(post(flagged)), {
+      urls: ['https://pbs.twimg.com/ext_tw_video_thumb/200/pu/img/poster'],
+      tweetIds: ['300'],
+    });
+  }
+  assert.deepEqual(extractSensitiveMedia(post({ profile_metadata: { profile_interstitial_type: '' } })), { urls: [], tweetIds: [] });
 });
 
 test('returns no signal for unlabeled mature-looking media metadata', () => {
@@ -250,7 +277,7 @@ test('treats an age-verification visibility prompt as sensitive only for its pai
   };
 
   assert.deepEqual(extractSensitiveMedia(payload), {
-    urls: ['https://pbs.twimg.com/amplify_video_thumb/restricted.jpg'],
+    urls: ['https://pbs.twimg.com/amplify_video_thumb/restricted'],
     tweetIds: ['2075297812791591371'],
   });
   assert.deepEqual(extractAgeVerificationTweetIds(payload), [
@@ -361,8 +388,8 @@ test('multi-video posts map each video by its poster and never by the post alone
   const sources = metadata.directVideoSources(payload);
   assert.equal(sources.byTweet['900'], undefined, 'a two-video post has no single source');
   assert.equal(sources.byTweet['901'], 'https://video.twimg.com/tweet_video/G.mp4');
-  assert.deepEqual(sources.byPoster['https://pbs.twimg.com/amplify_video_thumb/2/img/b.jpg'], { url: 'https://video.twimg.com/amplify_video/2/vid/b.mp4', tweetId: '900' });
-  assert.equal(sources.byPoster['https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg'].url, 'https://video.twimg.com/amplify_video/1/vid/a.mp4');
+  assert.deepEqual(sources.byPoster['https://pbs.twimg.com/amplify_video_thumb/2/img/b'], { url: 'https://video.twimg.com/amplify_video/2/vid/b.mp4', tweetId: '900' });
+  assert.equal(sources.byPoster['https://pbs.twimg.com/amplify_video_thumb/1/img/a'].url, 'https://video.twimg.com/amplify_video/1/vid/a.mp4');
   assert.deepEqual(metadata.extractDirectVideoSources(payload), sources.byTweet);
 });
 
@@ -376,4 +403,123 @@ test('diagnostics copy enum-like values but never free text', () => {
   assert.equal(serialized.includes('private post text'), false);
   assert.ok(serialized.includes('SensitiveMedia'), 'enum tokens stay readable');
   assert.ok(serialized.includes('string(46)'), 'free text is reduced to its length');
+});
+
+// X's late-2026 web client: media moved to media_entities2 (legacy.entities
+// only keeps link stubs), a user's flags sit at the user's root or in
+// profile_metadata, and pictures are avatar/banner.image_url.
+const tweet2026 = ({ id, sensitive = false, user = {} }) => ({
+  __typename: 'Tweet',
+  rest_id: id,
+  core: { user_results: { result: { __typename: 'User', rest_id: '42', core: { name: 'Someone', screen_name: 'someone' }, ...user } } },
+  legacy: {
+    possibly_sensitive: sensitive,
+    entities: { media: [{ expanded_url: `https://x.com/someone/status/${id}/photo/1` }] },
+  },
+  media_entities2: [{
+    __typename: 'ApiMediaEntity',
+    media_url_https: `https://pbs.twimg.com/media/P${id}.jpg`,
+    type: 'photo',
+  }],
+});
+
+test('X 2026 data: a sensitive post’s media is read from media_entities2', () => {
+  assert.deepEqual(extractSensitiveMedia({ data: { post: tweet2026({ id: '1001', sensitive: true }) } }), {
+    urls: ['https://pbs.twimg.com/media/P1001'],
+    tweetIds: ['1001'],
+  });
+  assert.deepEqual(extractSensitiveMedia({ data: { post: tweet2026({ id: '1002' }) } }), { urls: [], tweetIds: [] });
+});
+
+test('X 2026 data: an author flagged at the user root or by profile_metadata labels their media posts', () => {
+  assert.deepEqual(extractSensitiveMedia({ data: { post: tweet2026({ id: '1003', user: { possibly_sensitive: true } }) } }).tweetIds, ['1003']);
+  assert.deepEqual(extractSensitiveMedia({ data: { post: tweet2026({ id: '1004',
+    user: { profile_metadata: { profile_interstitial_type: 'sensitive_media' } } }) } }).tweetIds, ['1004']);
+  assert.deepEqual(extractSensitiveMedia({ data: { post: tweet2026({ id: '1005',
+    user: { profile_metadata: { profile_interstitial_type: 'fake_account' } } }) } }).tweetIds, []);
+});
+
+test('X 2026 data: accounts carry picture keys from avatar and banner image_url', () => {
+  const metadata = require('../x-metadata.js');
+  const [account] = metadata.extractAccounts({ data: { user: { __typename: 'User', rest_id: '77', possibly_sensitive: true,
+    core: { name: 'Name', screen_name: 'Some_One' },
+    avatar: { image_url: 'https://pbs.twimg.com/profile_images/123/abc_normal.jpg' },
+    banner: { image_url: 'https://pbs.twimg.com/profile_banners/77/1700000000' },
+    relationship_perspectives: { following: false } } } });
+  assert.deepEqual(account, { id: '77', handle: 'some_one', flagged: true, marker: false, following: false,
+    avatarKey: '/profile_images/123/', bannerKey: '/profile_banners/77/' });
+});
+
+test('image URLs from X’s data and from its pages normalize to the same key', () => {
+  for (const url of ['https://pbs.twimg.com/media/ABC.jpg', 'https://pbs.twimg.com/media/ABC.jpg?name=large',
+    'https://pbs.twimg.com/media/ABC?format=jpg&name=small', 'https://pbs.twimg.com/media/ABC?format=webp&name=900x900']) {
+    assert.equal(normalizeMediaUrl(url), 'https://pbs.twimg.com/media/ABC', url);
+  }
+  assert.equal(normalizeMediaUrl('https://video.twimg.com/amplify_video/1/vid/a.mp4?tag=12'), 'https://video.twimg.com/amplify_video/1/vid/a.mp4',
+    'video files keep their extension');
+});
+
+test('server-rendered pages: payloads are read from the string literals of inline scripts', () => {
+  const metadata = require('../x-metadata.js');
+  const payload = { data: { post: tweet2026({ id: '1006', sensitive: true }) } };
+  // As X streams them: a JSON string inside a JavaScript string literal.
+  const script = '($R=>$R[25].next($R[26]={kind:1,requestId:2,value:' + JSON.stringify(JSON.stringify(payload)) + '}))($R["tsr"]);';
+  const found = metadata.extractEmbeddedPayloads(script);
+  assert.equal(found.length, 1);
+  assert.deepEqual(found[0], payload);
+  assert.equal(metadata.countTweets(found[0]), 1);
+  assert.deepEqual(metadata.extractEmbeddedPayloads(JSON.stringify(payload)), [payload], 'a plain JSON script also counts');
+  assert.deepEqual(metadata.extractEmbeddedPayloads('window.x = "{\\"other\\":1}"; console.log("data")'), [], 'unrelated scripts give nothing');
+});
+
+test('GraphQL bodies: one document, multipart parts, or one document per line', () => {
+  const metadata = require('../x-metadata.js');
+  assert.deepEqual(metadata.parseGraphqlBody('{"data":{"a":1}}'), [{ data: { a: 1 } }]);
+  const multipart = '\r\n---\r\ncontent-type: application/json\r\n\r\n{"data":{"a":1}}\r\n---\r\ncontent-type: application/json\r\n\r\n{"incremental":[{"data":{"b":2}}]}\r\n-----\r\n';
+  assert.deepEqual(metadata.parseGraphqlBody(multipart), [{ data: { a: 1 } }, { incremental: [{ data: { b: 2 } }] }]);
+  assert.deepEqual(metadata.parseGraphqlBody('{"data":{"a":1}}\n{"data":{"b":2}}\n'), [{ data: { a: 1 } }, { data: { b: 2 } }]);
+  assert.deepEqual(metadata.parseGraphqlBody('not json'), []);
+});
+
+test('the signed-in account’s handle is read from viewer data only', () => {
+  const metadata = require('../x-metadata.js');
+  assert.equal(metadata.extractViewerHandle({ data: { viewer: { user_results: { result: { __typename: 'User', core: { screen_name: 'Me_Myself' } } } } } }), 'me_myself');
+  assert.equal(metadata.extractViewerHandle({ data: { user: { __typename: 'User', core: { screen_name: 'someone' } } } }), null);
+});
+
+test('single-pass extractPayloadBundle matches all individual extractors', () => {
+  const metadata = require('../x-metadata.js');
+  const payload = {
+    data: {
+      viewer: { user_results: { result: { __typename: 'User', rest_id: '1', core: { screen_name: 'Viewer_One' } } } },
+      entries: [
+        tweet2026({ id: '2001', sensitive: true, user: { possibly_sensitive: true, avatar: { image_url: 'https://pbs.twimg.com/profile_images/77/a.jpg' } } }),
+        {
+          result: {
+            mediaVisibilityResults: { blurred_image_interstitial: { interstitial_action: 'AgeVerificationPrompt' } },
+            tweet: {
+              __typename: 'Tweet',
+              rest_id: '2002',
+              legacy: {
+                possibly_sensitive: false,
+                extended_entities: {
+                  media: [{
+                    media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/2002/img/p.jpg',
+                    video_info: { variants: [{ content_type: 'video/mp4', bitrate: 256000, url: 'https://video.twimg.com/amplify_video/2002/vid/low.mp4' }] },
+                  }],
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  };
+  const bundle = metadata.extractPayloadBundle(payload, { includeAccounts: true, includeAgeVerification: true });
+  assert.deepEqual({ urls: bundle.urls, tweetIds: bundle.tweetIds }, metadata.extractSensitiveMedia(payload));
+  assert.deepEqual(bundle.videoSources, metadata.directVideoSources(payload));
+  assert.equal(bundle.tweets, metadata.countTweets(payload));
+  assert.deepEqual(bundle.accounts, metadata.extractAccounts(payload));
+  assert.equal(bundle.viewerHandle, metadata.extractViewerHandle(payload));
+  assert.deepEqual(bundle.ageVerificationTweetIds, metadata.extractAgeVerificationTweetIds(payload));
 });

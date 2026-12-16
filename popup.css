@@ -1,7 +1,7 @@
 /* The list scrolls; header and footer stay pinned so a long list never blows
    the popup up to full screen height. */
 body {
-  width: 344px;
+  width: min(344px, 100vw);
   max-height: 520px;
   display: flex;
   flex-direction: column;

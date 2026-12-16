@@ -7,11 +7,11 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const now = 100000;
 const rule = (domain, extra = {}) => ({ domain, id: domain, enabled: true, closeAfterSec: 180, ...extra });
-async function start(t, { rules = [], blocks = {}, accumSec = {}, focus = {}, adultSites = {}, xProtection = {}, url = 'https://untracked.test' } = {}) {
+async function start(t, { rules = [], blocks = {}, accumSec = {}, focus = {}, adultSites = {}, xProtection = {}, lockNow, trustedNow, url = 'https://untracked.test' } = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'popup.html'), 'utf8'), { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
-  const data = { rules, blocks, accumSec, focus, adultSites, xProtection };
+  const data = { rules, blocks, accumSec, focus, adultSites, xProtection, lockNow, trustedNow };
   let refresh;
   w.Date.now = () => now;
   w.setInterval = callback => { refresh = callback; };
@@ -47,6 +47,18 @@ test('internal browser pages have a friendly current-site description', async t 
   const h = await start(t, { url: 'about:addons' });
   assert.doesNotMatch(h.document.querySelector('#current').textContent, /has no timer/);
   assert.match(h.document.querySelector('#current').textContent, /browser|internal/i);
+});
+
+test('a lock’s date is shown by the computer’s clock, and says when it waits for a website', async t => {
+  const hour = 3600000, until = 5 * hour;
+  const note = async state => (await start(t, { adultSites: { enabled: true, lockUntil: until }, url: 'moz-extension://test/blocked.html?reason=adult&domain=adult.example', ...state })).document.querySelector('.row-note').textContent;
+  const at = time => new Date(time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  assert.ok((await note({ trustedNow: now })).includes(at(until)));
+  // Three hours slow: when the lock ends, that clock says three hours less.
+  const slow = await note({ trustedNow: now + 3 * hour });
+  assert.ok(slow.includes(at(until - 3 * hour)), slow);
+  assert.doesNotMatch(slow, /any website/);
+  assert.match(await note({ trustedNow: until + hour, lockNow: now }), /open any website to confirm the time/);
 });
 
 test('adult block pages never promise an expired cooldown', async t => {
@@ -146,6 +158,17 @@ test('overview distinguishes partial X locks and refreshes when a lock expires',
   await h.refresh();
   assert.match(overview(), /Off/);
   assert.doesNotMatch(overview(), /locked/);
+});
+
+test('a lock past its date stays shown, without a time, until a website has confirmed the time', async t => {
+  const until = now - 60000;
+  const h = await start(t, { rules: [rule('x.com', { disableLockedUntil: until })], lockNow: until - 3600000,
+    adultSites: { enabled: true, lockUntil: until }, xProtection: { labeled: { enabled: true, lockUntil: until }, model: { enabled: true, lockUntil: until } } });
+  const chips = () => [...h.document.querySelectorAll('.lock-chip')].map(node => node.textContent);
+  assert.deepEqual(chips(), ['Locked', 'Locked', 'Locked']);
+  h.data.lockNow = now;
+  await h.refresh();
+  assert.deepEqual(chips(), []);
 });
 
 test('overview distinguishes adult list failures, unlocked protection, and disabled protection', async t => {

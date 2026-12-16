@@ -48,6 +48,10 @@ function progressFor(rule, s) {
   return Math.min(100, (accum / rule.closeAfterSec) * 100);
 }
 
+// Locks go by the last time a website gave until one confirms it again.
+const isLocked = (until, s, now) => until > (Number.isFinite(s.lockNow) ? s.lockNow : now);
+const lockText = (label, until, now) => label + (until > now ? ' ' + formatTimeLeftShort(until - now) : '');
+
 function renderActive(rule, s, now, compact = true) {
   const key = normalizeRuleDomain(rule.domain);
   const accum = s.accumSec[key] ?? 0;
@@ -55,7 +59,7 @@ function renderActive(rule, s, now, compact = true) {
   const pct = progressFor(rule, s);
   const cls = pct > 90 ? 'danger' : pct > 60 ? 'warn' : '';
   const counting = s.focus?.domain === key && s.focus.enteredAt != null;
-  const locked = rule.disableLockedUntil > now;
+  const locked = isLocked(rule.disableLockedUntil, s, now);
 
   return el('div', { class: 'row' + (counting ? ' active' : '') + (compact ? ' compact' : '') }, [
     el('div', { class: 'row-top' }, [
@@ -69,7 +73,7 @@ function renderActive(rule, s, now, compact = true) {
     el('div', { class: 'row-detail' }, [
       el('span', null, [el('strong', null, formatDuration(accum)), ' of ' + formatDuration(limit) + ' used']),
       el('span', { class: 'meta' }, counting ? 'closes in ' + formatDuration(limit - accum)
-        : locked ? 'rule locked ' + formatTimeLeftShort(rule.disableLockedUntil - now) : 'resumes when focused'),
+        : locked ? lockText('rule locked', rule.disableLockedUntil, now) : 'resumes when focused'),
     ]),
   ]);
 }
@@ -120,9 +124,9 @@ function renderProtection(s, enabled, now) {
   const preset = ['lenient', 'balanced', 'strict'].includes(model.sensitivity) ? model.sensitivity : 'balanced';
   // The level lock is the classifier lock at the top level; otherwise a label
   // lock still keeps protection from being switched off.
-  const xLock = modelOn && model.lockUntil > now ? lockChip('Locked ' + formatTimeLeftShort(model.lockUntil - now))
-    : labelsOn && labeled.lockUntil > now ? lockChip('Labels locked ' + formatTimeLeftShort(labeled.lockUntil - now)) : null;
-  const lockedRules = enabled.filter(r => r.disableLockedUntil > now).length;
+  const xLock = modelOn && isLocked(model.lockUntil, s, now) ? lockChip(lockText('Locked', model.lockUntil, now))
+    : labelsOn && isLocked(labeled.lockUntil, s, now) ? lockChip(lockText('Labels locked', labeled.lockUntil, now)) : null;
+  const lockedRules = enabled.filter(r => isLocked(r.disableLockedUntil, s, now)).length;
   const blockedRules = enabled.filter(r => activeBlockForHost(s.blocks, normalizeRuleDomain(r.domain), now)).length;
   const adultAttention = adult.enabled && !!adult.error;
   const summaries = [
@@ -133,7 +137,7 @@ function renderProtection(s, enabled, now) {
       tone: adultAttention ? 'attention' : adult.enabled ? 'on' : 'off',
       detail: adult.enabled ? adultAttention ? 'Domain list unavailable · navigation held'
         : Number(adult.listCount || 0).toLocaleString() + ' known domains' + (adult.safeSearch ? ' · SafeSearch' : '') : 'Known-domain blocking off',
-      lock: adult.enabled && adult.lockUntil > now ? lockChip('Locked ' + formatTimeLeftShort(adult.lockUntil - now)) : null },
+      lock: adult.enabled && isLocked(adult.lockUntil, s, now) ? lockChip(lockText('Locked', adult.lockUntil, now)) : null },
     { id: 'timersOverview', name: 'Site timers', value: enabled.length ? `${enabled.length} enabled` : 'Off', tone: enabled.length ? 'on' : 'off',
       detail: enabled.length ? [lockedRules ? `${lockedRules} locked` : null, blockedRules ? `${blockedRules} blocked` : null].filter(Boolean).join(' · ') || 'Count only active tab time'
         : 'Add a site in settings to start' },
@@ -157,7 +161,8 @@ function renderProtection(s, enabled, now) {
 
 function renderState(s, page) {
   const host = page.host;
-  const now = Date.now();
+  setTrustedNow(s.trustedNow);
+  const now = trustedNowMs();
   // Old installations may already contain duplicate domains. Show the same
   // enabled rule that enforcement uses until the user resolves them in settings.
   const enabled = [...new Map(s.rules.filter(r => r.enabled).map(r => {
@@ -178,11 +183,13 @@ function renderState(s, page) {
     $current.appendChild(el('div', { class: 'row blocked' }, [
       el('div', { class: 'row-top' }, [el('div', { class: 'dom' }, host), el('span', { class: 'pill pill-blocked' }, 'Blocked')]),
       el('div', { class: 'row-detail' }, el('span', null, s.adultSites.error || 'Blocked by adult-site protection.')),
-      el('p', { class: 'row-note' }, s.adultSites.lockUntil > now ? 'Protection is locked until ' + formatLockDate(s.adultSites.lockUntil) + '.' : 'Manage it in settings.'),
+      el('p', { class: 'row-note' }, isLocked(s.adultSites.lockUntil, s, now) ? 'Protection is locked ' + lockedUntilText(s.adultSites.lockUntil) + '.' : 'Manage it in settings.'),
     ]));
   } else if (currentBlock) {
-    const blockingRule = s.rules.find(r => normalizeRuleDomain(r.domain) === currentBlock.key);
-    const unblockLocked = blockingRule?.lockUnblock && blockingRule.disableLockedUntil > now;
+    const unblockLocked = s.rules.some(r =>
+      (normalizeRuleDomain(r.domain) === currentBlock.key || hostMatches(currentBlock.key, r.domain)) &&
+      r.lockUnblock && isLocked(r.disableLockedUntil, s, now)
+    );
     $current.appendChild(renderBlock(currentKey, currentBlock.block, now, currentBlock.key, {
       compact: false, note: unblockLocked ? 'Early unblock is locked for this rule.' : null,
     }));
@@ -225,7 +232,7 @@ async function render() {
   const version = ++renderVersion;
   try {
     const [s, page] = await Promise.all([
-      browser.runtime.sendMessage({ type: 'getState' }), currentPage(),
+      browser.runtime.sendMessage({ type: 'getState', includeControls: false }), currentPage(),
     ]);
     if (version !== renderVersion) return;
     renderState(s, page);
@@ -247,4 +254,5 @@ browser.extension?.isAllowedIncognitoAccess?.()
   .catch(() => {});
 
 render();
-setInterval(render, 1000);
+setInterval(() => { if (document.visibilityState !== 'hidden') render(); }, 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') render(); });

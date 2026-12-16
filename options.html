@@ -26,6 +26,11 @@
     Timers, adult-site blocking, and X protection are all inactive there. To include them, open <code>about:addons</code>, choose Custos, and set <em>Run in Private Windows</em> to <em>Allow</em>.
   </p>
 
+  <p id="loadError" class="notice-banner" role="alert" hidden>
+    <strong>Custos could not read its settings.</strong>
+    They are still saved. This page tries again by itself; if this message stays, restart the browser.
+  </p>
+
   <nav id="glance" class="glance" aria-label="At a glance"></nav>
 
   <div class="shell">
@@ -44,7 +49,7 @@
             <h2 id="rulesTitle">Site timers</h2>
             <p class="help">Each site counts only while its tab is focused. At the limit its tabs close, and the site can stay blocked for a while. A rule for <code>example.com</code> also covers its subdomains.</p>
           </div>
-          <button id="addRule" class="btn btn-green" type="button">+ Add site</button>
+          <button id="addRule" class="btn btn-green" type="button" disabled>+ Add site</button>
         </div>
         <div id="rules"></div>
         <p class="help">“Unblock now” asks for a second click to confirm. Deleting a site shows an Undo notice for a few seconds.</p>
@@ -109,11 +114,12 @@
                 </div>
                 <div class="sens-note">
                   <span><strong>Balanced</strong> is the recommended starting point.</span>
-                  <span><strong>Strict</strong> hides more and misfires more; <strong>Lenient</strong> hides less and needs two strong video frames before blocking.</span>
+                  <span><strong>Strict</strong> hides more and misfires more; <strong>Lenient</strong> hides less, and hides a video only when two looks at it are both strong.</span>
                 </div>
               </div>
             </div>
           </div>
+          <p id="xReloadNote" class="status-line warn" role="status" hidden>Reload X tabs that are already open: what they loaded before this was on may stay visible.</p>
           <div id="xLevelLock" class="lock-row"></div>
         </div>
 
@@ -236,7 +242,7 @@
         <div class="group">
           <div class="group-head">
             <h3>Manual hides</h3>
-            <p class="help">Right-click a post or its media on X, then choose <strong>Custos: hide this post’s text</strong> or <strong>hide this image / video</strong>. Choices are saved on this device and still apply when the level is Off.</p>
+            <p class="help">Right-click a post or its media on X, then choose <strong>Custos: hide this post’s text</strong> or <strong>hide this image / video</strong>. On a video, hold Shift as you right-click, because X shows its own menu there. Choices are saved on this device and still apply when the level is Off.</p>
           </div>
           <details>
             <summary id="xManualSummary">0 saved hides</summary>
@@ -255,6 +261,7 @@
           <div><h3>Browser access</h3><p>Website access lets Custos enforce your rules and protect media on X. Locks protect settings inside Custos; the browser can still disable or remove the extension.</p></div>
           <div><h3>Not perfect</h3><p>Automatic checks can hide harmless content and miss some sensitive content. Custos lowers exposure; it cannot guarantee that nothing gets through.</p></div>
         </div>
+        <p class="about-support">Custos is free and has no paid features. If it helps you, you can <a href="https://buymeacoffee.com/custosaddon" target="_blank" rel="noopener noreferrer">leave a tip</a>. A review helps just as much.</p>
         <div class="about-links"><a href="https://github.com/PietroFilippo/Custos#readme" target="_blank" rel="noopener noreferrer">Usage &amp; project</a><a href="https://github.com/PietroFilippo/Custos/issues" target="_blank" rel="noopener noreferrer">Report an issue</a><a href="https://github.com/PietroFilippo/Custos/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">Privacy</a><a href="THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Third-party notices</a></div>
       </section>
     </main>

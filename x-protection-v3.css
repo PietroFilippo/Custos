@@ -33,6 +33,14 @@
   visibility: hidden !important;
 }
 
+/* The same fail-closed rule by media file, for markup without known test IDs
+   (X's late-2026 client): X's photos, video and GIF posters, link-card images,
+   thumbnails of live broadcasts, and videos stay hidden until they sit inside a
+   cell with a Custos verdict. */
+:where(html:not([data-tabcloser-x-protection="off"]):not([data-tabcloser-x-protection="labeled"])) :where(img[src^="https://pbs.twimg.com/media/"], img[src^="https://pbs.twimg.com/tweet_video_thumb/"], img[src^="https://pbs.twimg.com/ext_tw_video_thumb/"], img[src^="https://pbs.twimg.com/amplify_video_thumb/"], img[src^="https://pbs.twimg.com/card_img/"], img[src*=".video.pscp.tv/"], video):where(:not([data-tabcloser-media-state] *, .tabcloser-media-overlay *)) {
+  visibility: hidden !important;
+}
+
 /* Any root with a verdict ("safe", "pending", "protected") re-anchors
    visibility for its subtree; pending/protected control exposure via blur. */
 [data-tabcloser-media-state] {
@@ -58,6 +66,13 @@
   filter: blur(56px) saturate(0.6) brightness(0.55) !important;
   filter: blur(max(56px, calc(var(--tabcloser-media-side, 0px) * 0.12))) saturate(0.6) brightness(0.55) !important;
   transform: scale(1.2) !important;
+}
+
+/* Full screen lifts a player out of its cell, and out of the blur on that. One
+   that is covered while in full screen is blurred itself. */
+[data-tabcloser-media-state="pending"] :fullscreen,
+[data-tabcloser-media-state="protected"] :fullscreen {
+  filter: blur(max(56px, 12vmin)) saturate(0.6) brightness(0.55) !important;
 }
 
 [data-tabcloser-media-state="pending"],
@@ -235,7 +250,8 @@
   margin: 4px 0 !important;
 }
 .tabcloser-quote-author {
-  color: #8b98a5 !important;
+  color: inherit !important;
+  opacity: 0.72 !important;
   font-size: 13px !important;
   font-style: normal !important;
   margin-top: 4px !important;
@@ -317,25 +333,29 @@
 .tabcloser-manual-text-notice { padding: 8px 10px !important; border-radius: 8px !important; background: var(--tabcloser-surface-raised) !important; border: 1px solid var(--tabcloser-line-soft) !important; }
 
 /* Like stays visibly unavailable on posts whose media is hidden. */
-html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-testid="like"] {
+html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-testid="like"],
+html[data-tabcloser-block-like] article[data-tabcloser-like-blocked] [data-engagement-action="like"] button:not([aria-pressed="true"]) {
   cursor: not-allowed !important;
   opacity: 0.45 !important;
 }
 
 /* Profile protection. Picture and banner blur rules are generated per account
-   by x-profile-protection.js; larger pictures get a stronger radius. */
+   by x-profile-protection.js; larger pictures get a stronger radius. A blurred
+   picture does not open in X's viewer; one shown in any dialog anyway is
+   blurred and dimmed as strongly as a banner. */
 a[href$="/photo"] { --tabcloser-avatar-blur: 16px; }
-[aria-modal="true"] { --tabcloser-avatar-blur: 40px; }
+[aria-modal="true"], [role="dialog"], dialog { --tabcloser-avatar-blur: 40px; --tabcloser-avatar-dim: 0.7; }
 [data-tabcloser-hide] { display: none !important; }
-.tabcloser-bio-notice { color: var(--tabcloser-muted) !important; font-size: 14px !important; font-style: italic !important; margin: 8px 0 !important; }
+.tabcloser-bio-notice { color: inherit !important; opacity: 0.76 !important; font-size: 14px !important; font-style: italic !important; margin: 8px 0 !important; }
 .tabcloser-alias { white-space: nowrap !important; }
-article[data-tabcloser-collapsed]:not([data-tabcloser-collapse-revealed]) > :not(.tabcloser-collapsed-reply),
-article[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
+:is(article, [role="article"])[data-tabcloser-collapsed]:not([data-tabcloser-collapse-revealed]) > :not(.tabcloser-collapsed-reply),
+:is(article, [role="article"])[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
   display: none !important;
 }
 .tabcloser-collapsed-reply {
   align-items: center !important;
-  color: #b7bcc3 !important;
+  color: inherit !important;
+  opacity: 0.86 !important;
   display: flex !important;
   flex-wrap: wrap !important;
   font-size: 14px !important;
@@ -350,7 +370,7 @@ article[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
   height: 13px !important;
   width: 13px !important;
 }
-.tabcloser-collapsed-handle { color: #71767b !important; }
+.tabcloser-collapsed-handle { color: inherit !important; opacity: 0.75 !important; }
 
 /* Verdicts remain protected. CSS clips the reveal at its deadline even if a
    busy page delays the JS cleanup; returning to the tab never resumes it. */
@@ -379,5 +399,5 @@ article[data-tabcloser-collapse-revealed] > .tabcloser-collapsed-reply {
   .tabcloser-media-overlay .tabcloser-overlay-label { font-size: 0 !important; gap: 0 !important; padding: 5px !important; }
   .tabcloser-media-overlay .tabcloser-media-actions { top: 4px !important; right: 4px !important; }
   .tabcloser-media-overlay .tabcloser-media-actions button { font-size: 0 !important; line-height: 1 !important; margin: 0 !important; padding: 5px 8px !important; }
-  .tabcloser-media-overlay .tabcloser-media-actions button::before { content: "?" !important; font: 700 12px/1 system-ui, sans-serif !important; }
+  .tabcloser-media-overlay .tabcloser-media-actions button::before { content: "?" / "" !important; font: 700 12px/1 system-ui, sans-serif !important; }
 }

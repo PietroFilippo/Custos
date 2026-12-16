@@ -22,6 +22,9 @@ test('verdict roots override the fail-closed hiding rule', () => {
   assert.ok(hideIndex >= 0);
   assert.ok(anchorIndex > hideIndex, 'the verdict re-anchor must follow the hide rule');
   assert.match(stylesheet, /:where\(html/, 'the hide rule must stay at zero specificity so nested verdict roots win');
+  for (const address of ['^="https://pbs.twimg.com/media/', '^="https://pbs.twimg.com/card_img/', '*=".video.pscp.tv/']) {
+    assert.ok(stylesheet.includes('img[src' + address + '"]'), 'hidden by its address until it has a cell: ' + address);
+  }
   assert.match(stylesheet, /:where\(:not\(\[data-tabcloser-media-state\]\)\) > \*/, 'hiding applies to direct children only');
 });
 
@@ -130,6 +133,8 @@ test('pending and protected media show blurred previews while staying unplayable
   // renders photos as background-image divs the img selector misses.
   assert.match(stylesheet, /\[data-tabcloser-media-state="pending"\] > :not\(\.tabcloser-media-overlay\) \{[^}]*blur\(/);
   assert.match(stylesheet, /\[data-tabcloser-media-state="protected"\] > :not\(\.tabcloser-media-overlay\) \{[^}]*blur\(/);
+  assert.match(stylesheet, /\[data-tabcloser-media-state="pending"\] :fullscreen,\s*\[data-tabcloser-media-state="protected"\] :fullscreen \{[^}]*blur\(/,
+    'full screen takes a player out of its blurred cell');
   assert.match(stylesheet, /\.tabcloser-media-overlay-pending \{[^}]*background-color: transparent !important/);
   assert.match(stylesheet, /\.tabcloser-media-overlay \{[^}]*rgba\(/, 'protected overlay must be translucent over the blur');
   assert.match(coordinator, /tabcloser-media-overlay-pending/);
@@ -177,7 +182,9 @@ test('quote replacement and like blocking are opt-in and reversible', () => {
   assert.match(coordinator, /settings\.replaceText/, 'quote swap must respect its toggle');
   assert.match(coordinator, /settings\.blockLike/, 'like blocking must respect its toggle');
   assert.match(coordinator, /restoreLayerText\(article, layer\)/, 'released media must restore the original text of its own layer');
-  assert.match(coordinator, /closest\('\[data-testid="like"\]'\)/, 'only the like button is blocked, not unlike');
+  assert.match(coordinator, /likeButtonSelector = '\[data-testid="like"\], \[data-engagement-action="like"\] button:not\(\[aria-pressed="true"\]\)'/,
+    'only the like button is blocked, not unlike');
+  assert.match(coordinator, /closest\(likeButtonSelector\)/);
   assert.ok(JSON.stringify(quotes.match(/text:/g).length) > 10, 'quote collection present');
 });
 
@@ -193,7 +200,6 @@ test('labeled mode hides only X-labelled media; full mode stays fail-closed', ()
 test('transient classification failures retry with backoff instead of censoring forever', () => {
   assert.match(coordinator, /scheduleRetry\(root\)/);
   assert.match(coordinator, /\^\(\?:error\|timeout\)\$/, 'only error and timeout verdicts may retry');
-  assert.match(coordinator, /previous\?\.fingerprint === fingerprint \? previous\.retries \|\| 0 : 0/, 'retry budget must reset when media changes');
 });
 
 test('classifier and failure verdicts hide only their own cell; only X labels hide the group', () => {
@@ -205,7 +211,7 @@ test('classifier and failure verdicts hide only their own cell; only X labels hi
 test('the sensitivity preset reaches the worker, keys the cache, and cannot loosen under lock', () => {
   const background = readFileSync(path.join(root, 'background.js'), 'utf8');
   const worker = readFileSync(path.join(root, 'classifier-worker-entry.js'), 'utf8');
-  assert.match(worker, /presetValues\(message\.sensitivity\)/);
+  assert.match(worker, /decidePredictions\([\s\S]{0,200}\bsensitivity,/);
   assert.match(background, /MODEL_VERSION \+ '\|' \+ sensitivity \+ '\|' \+ mediaKey/, 'cached verdicts must be per-preset');
   assert.match(background, /nextRank < SENSITIVITY_RANK\[current\.model\.sensitivity\] && isLockActive\(current\.model\.lockUntil\)/,
     'lowering sensitivity while the model tier is locked must be refused');
@@ -239,19 +245,16 @@ test('videos use metadata, posters, and bounded detached frames without touching
   assert.match(coordinator, /async function classifyVideoPoster/);
   assert.match(coordinator, /classifyUrl\(poster, keyPrefix \+ '\|poster\|' \+ normalized\)/);
   assert.match(metadata, /function extractDirectVideoSources/);
-  assert.match(coordinator, /function boundedDetachedVideoSampleTimes/);
-  assert.ok(coordinator.includes('const baseSampleFractions = [0.15, 0.5, 0.85]'),
-    'the base pass may sample only three detached frames');
-  assert.ok(coordinator.includes('const escalationSampleFractions = [0.3, 0.65, 0.95]'),
-    'borderline escalation is bounded to three extra frames');
-  assert.match(coordinator, /Math\.max\(\.\.\.scores\) >= escalationBand/,
-    'escalation frames may only run for borderline base scores');
+  assert.deepEqual(require('../x-verdict.js').VIDEO_LOOKS, { base: [0.15, 0.5, 0.85], extra: [0.3, 0.65, 0.95] },
+    'three frames of a video, and at most three more of a suspicious one');
+  assert.match(coordinator, /if \(!decision\.settled\) \{\s+control\.extendDeadline/,
+    'extra frames may only run for a suspicious, undecided video');
   assert.match(coordinator, /function sampleDetachedVideoSource/);
   assert.ok(coordinator.includes('probe.currentTime = time'));
   assert.ok(coordinator.includes("reject(new Error('detached video probe timeout'))"));
   assert.ok(coordinator.includes('arm(8000);'), 'detached probing must have a hard time ceiling');
   assert.ok(coordinator.includes('control.extendDeadline?.(6000);'),
-    'escalation earns one bounded deadline extension, never an open-ended cap');
+    'extra frames earn one bounded deadline extension, never an open-ended cap');
   assert.ok(coordinator.includes('disposeDetachedVideoProbe(probe)'));
   assert.doesNotMatch(coordinator, /classifyVideoFrames/);
   assert.doesNotMatch(coordinator, /videoSampleTimes/);

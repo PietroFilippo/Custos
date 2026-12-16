@@ -27,14 +27,29 @@
       return this.values.size;
     }
   }
+  // The address an element was last given. `currentSrc` goes on naming the
+  // former picture until the new file has arrived.
+  function addressOf(element) {
+    return element?.src || element?.currentSrc || '';
+  }
   function stableMediaSources(element) {
     const values = [];
-    const primary = element?.currentSrc || element?.src;
+    const primary = addressOf(element);
     if (primary) values.push(primary);
     if (element?.poster && !values.includes(element.poster)) values.push(element.poster);
     return values;
   }
 
+  // X's own servers. The thumbnails of its live broadcasts and their replays
+  // come from the one it took over with Periscope.
+  function isXMediaUrl(value) {
+    try {
+      const { protocol, hostname } = new URL(value);
+      return protocol === 'https:' && (hostname.endsWith('.twimg.com') || hostname.endsWith('.video.pscp.tv'));
+    } catch {
+      return false;
+    }
+  }
 
-  return { LruCache, preferredMediaSources: stableMediaSources };
+  return { LruCache, addressOf, isXMediaUrl, preferredMediaSources: stableMediaSources };
 });

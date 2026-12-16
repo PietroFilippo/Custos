@@ -3,37 +3,33 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.TabCloserXVerdict = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function createXVerdict() {
-  const MODEL_NAME = 'MobileNetV2Mid';
-  const MODEL_VERSION = 'nsfwjs-4.3.0-mobilenet-v2-mid';
+  const MODEL_NAME = 'SwiftFormer-XS';
+  // Cached scores carry this; change it whenever the model files change.
+  const MODEL_VERSION = 'isc-xs-custos-1';
+  const MODEL_PATH = 'model/model.json';
   const MODEL_INPUT_SIZE = 224;
-  const ADULT_THRESHOLD = 0.2;
-  // 'Sexy' means provocative-but-not-explicit; half weight keeps swimwear,
-  // fitness, and portrait photos from tripping the threshold on their own.
-  const SEXY_WEIGHT = 0.5;
-  // The model gives benign paintings/illustrations a moderate Hentai score
-  // with Drawing dominant; real hentai scores Hentai above Drawing. Hentai
-  // only counts when it beats Drawing or is unambiguous on its own.
-  const HENTAI_SOLO_THRESHOLD = 0.5;
-  const ADULT_CLASSES = new Set(['Porn', 'Hentai', 'Sexy']);
-  const EXPECTED_CLASSES = new Set(['Drawing', 'Hentai', 'Neutral', 'Porn', 'Sexy']);
+  // In the model's output order: gore, adult, everything else. Custos acts on
+  // the adult score alone.
+  const CLASS_NAMES = Object.freeze(['NSFL', 'NSFW', 'SFW']);
 
-  function normalizeScores(predictions) {
-    const scores = {};
-    for (const prediction of predictions || []) {
-      if (!EXPECTED_CLASSES.has(prediction?.className)) continue;
-      const probability = Number(prediction.probability);
-      if (Number.isFinite(probability)) scores[prediction.className] = probability;
-    }
-    return scores;
-  }
-
-  // User-selectable operating points along the precision/recall curve.
-  // 'balanced' mirrors the tuned defaults above.
+  // User-selectable operating points: hide at this adult score or above. A
+  // video gets up to seven looks, so one of them reaching the cutoff can be an
+  // accident: a second look has to score at least `support` too.
   const SENSITIVITY_PRESETS = {
-    lenient: { threshold: 0.3, sexyWeight: 0.35, hentaiSolo: 0.6 },
-    balanced: { threshold: ADULT_THRESHOLD, sexyWeight: SEXY_WEIGHT, hentaiSolo: HENTAI_SOLO_THRESHOLD },
-    strict: { threshold: 0.12, sexyWeight: 0.7, hentaiSolo: 0.4 },
+    lenient: { threshold: 0.75, support: 0.75 },
+    balanced: { threshold: 0.5, support: 0.25 },
+    strict: { threshold: 0.25, support: 0 },
   };
+  // Below every cutoff, yet unusual for harmless media: worth a closer look
+  // (the center of a wide picture, more frames of a video).
+  const SUSPICIOUS_SCORE = 0.05;
+  // Harmless media hardly ever scores this high. One look this sure hides a
+  // video on its own, and can never be marked "Not sensitive".
+  const CONFIDENT_SCORE = 0.8;
+
+  // When to look at a video, as parts of its length: three frames, and three
+  // more if anything seen so far was suspicious.
+  const VIDEO_LOOKS = Object.freeze({ base: [0.15, 0.5, 0.85], extra: [0.3, 0.65, 0.95] });
 
   // Own keys only: "__proto__" or "constructor" must never select a preset.
   function presetValues(name) {
@@ -41,46 +37,85 @@
       ? SENSITIVITY_PRESETS[name] : SENSITIVITY_PRESETS.balanced;
   }
 
-  function decidePredictions(predictions, threshold = ADULT_THRESHOLD, sexyWeight = SEXY_WEIGHT, hentaiSolo = HENTAI_SOLO_THRESHOLD) {
-    const scores = normalizeScores(predictions);
-    if (Object.keys(scores).length !== EXPECTED_CLASSES.size) {
-      return { verdict: 'protect', reason: 'invalid', adultScore: 1, scores };
+  function normalizeScores(predictions) {
+    const scores = {};
+    for (const prediction of predictions || []) {
+      if (!CLASS_NAMES.includes(prediction?.className)) continue;
+      const probability = Number(prediction.probability);
+      if (Number.isFinite(probability)) scores[prediction.className] = probability;
     }
-    const hentaiSignal = scores.Hentai > scores.Drawing || scores.Hentai >= hentaiSolo ? scores.Hentai : 0;
-    const adultScore = scores.Porn + hentaiSignal + sexyWeight * scores.Sexy;
+    return scores;
+  }
+
+  function validScores(scores) {
+    const values = CLASS_NAMES.map(name => scores?.[name]);
+    return values.every(value => Number.isFinite(value) && value >= 0) &&
+      Math.abs(values.reduce((sum, value) => sum + value, 0) - 1) < 0.01;
+  }
+
+  // Anything but three probabilities that add up to one means the model did
+  // not run properly, and counts as "could not check", never as safe.
+  function decidePredictions(predictions, sensitivity) {
+    const scores = normalizeScores(predictions);
+    if (!validScores(scores)) return { verdict: 'protect', reason: 'invalid', adultScore: 1, scores };
     return {
-      verdict: adultScore >= threshold ? 'protect' : 'safe',
+      verdict: scores.NSFW >= presetValues(sensitivity).threshold ? 'protect' : 'safe',
       reason: 'visual',
-      adultScore,
+      adultScore: scores.NSFW,
       scores,
     };
   }
 
+  // The model sees a square, so a wide or tall picture is squeezed and its
+  // subject shrinks. When such a picture looks suspicious but not clearly
+  // adult, its center gets a check of its own. Lenient does without: a close
+  // crop also raises the score of harmless pictures of people.
+  function needsCenterLook(score, sensitivity) {
+    return sensitivity !== 'lenient' && score >= SUSPICIOUS_SCORE && score < presetValues(sensitivity).threshold;
+  }
+
+  // A video is judged by every look taken at it: its thumbnail's score and
+  // three to six frames ({ full, crop }, where crop is the center's score or
+  // null). The best look has to reach the cutoff, and the second best has to
+  // support it unless the best is sure. Lenient counts whole pictures only,
+  // and wants the second look however sure the first one is.
+  function decideVideo({ thumbnail, frames }, sensitivity) {
+    const { threshold, support } = presetValues(sensitivity);
+    const lenient = sensitivity === 'lenient';
+    const looks = frames.map(frame => (lenient ? frame.full : Math.max(frame.full, frame.crop ?? 0)));
+    if (Number.isFinite(thumbnail)) looks.push(thumbnail);
+    const [best = 0, second = 0] = looks.sort((a, b) => b - a);
+    const supported = second >= support || (!lenient && best >= CONFIDENT_SCORE);
+    const verdict = best >= threshold && supported ? 'protect' : 'safe';
+    return {
+      verdict,
+      adultScore: best,
+      // Three frames are enough: they hide the video, or nothing seen so far
+      // was suspicious. Otherwise it gets three more.
+      settled: verdict === 'protect' || best < SUSPICIOUS_SCORE,
+    };
+  }
+
   // "Not sensitive" marks are for borderline calls only. A confident
-  // detection (a strong explicit or strongly suggestive score) can never be
-  // marked, whatever the sensitivity preset.
-  const MARK_EXPLICIT_CEILING = 0.4;
-  const MARK_SUGGESTIVE_CEILING = 0.85;
+  // detection can never be marked, whatever the sensitivity preset.
   function markEligible(scores) {
-    if (!scores || ![...EXPECTED_CLASSES].every(name => Number.isFinite(scores[name]))) return false;
-    const hentai = scores.Hentai > scores.Drawing || scores.Hentai >= HENTAI_SOLO_THRESHOLD ? scores.Hentai : 0;
-    return scores.Porn + hentai < MARK_EXPLICIT_CEILING && scores.Sexy < MARK_SUGGESTIVE_CEILING;
+    return validScores(scores) && scores.NSFW < CONFIDENT_SCORE;
   }
 
   return {
-    ADULT_CLASSES,
-    ADULT_THRESHOLD,
-    EXPECTED_CLASSES,
+    CLASS_NAMES,
+    CONFIDENT_SCORE,
     MODEL_INPUT_SIZE,
-    HENTAI_SOLO_THRESHOLD,
     MODEL_NAME,
+    MODEL_PATH,
     MODEL_VERSION,
     SENSITIVITY_PRESETS,
-    SEXY_WEIGHT,
-    MARK_EXPLICIT_CEILING,
-    MARK_SUGGESTIVE_CEILING,
+    SUSPICIOUS_SCORE,
+    VIDEO_LOOKS,
     decidePredictions,
+    decideVideo,
     markEligible,
+    needsCenterLook,
     normalizeScores,
     presetValues,
   };
