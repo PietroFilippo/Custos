@@ -44,11 +44,13 @@ Changes:
 - **Marks for posts that are away:** a “Not sensitive” mark that takes effect while its post is off the page now counts when the post comes back, and so does a setting changed meanwhile. Two marked items of one post no longer keep each other hidden.
 - **Profile headers:** a flagged account's name stayed readable in its own header when an organisation's badge stood beside it. X can also fill a header with the next account's name after the address has changed; names and bios now go by the @handle shown there.
 - **Smaller faults of earlier 0.5.1 builds:** a hidden post whose player had no poster yet, or another picture than its still, made Custos look for its cells without end, and the tab stood still (random pages found it; it was never seen on X). A video the user adds to a reply was taken for media of the hidden post on the page. With “Hide all of a post's media when one is hidden” on, the rest of a post showed while the failed check of one item was tried again. A video in full screen is now blurred there as well when it has to be covered.
+- **A support link:** one line in settings → About leads to Buy Me a Coffee. It is a plain link, nothing is loaded from that site, and Custos asks nowhere else: not in the popup, on the block page, or on X.
 
 ### Validation of 0.5.1 (15 December 2026)
 
-- 365 automated tests pass (`npm test`). `npm run lint:extension` reports no errors, warnings, or notices, and `npm audit --omit=dev` no vulnerabilities. The package built from the unpacked source archive holds the same 408 files with the same contents.
+- 366 automated tests pass (`npm test`). `npm run lint:extension` reports no errors, warnings, or notices, and `npm audit --omit=dev` no vulnerabilities. The package built from the unpacked source archive holds the same 408 files with the same contents.
 - `npm run live` on four pages, logged out: no failures, and every picture and video checked. Its three warnings are the Media tab, which X shows only when signed in. On a profile there, a video whose check was still running when X started it went on 0.3 s later, and X kept control of it.
+- The signed-in check (`npm run live -- attach`), in everyday use in Zen: 27 pages, no failures, nothing on screen left unchecked, and no failed checks or classifier errors. Only the support line was added to the build after it.
 - **The videos that escaped,** replayed in Zen through the built extension: the two last reported and one from the report before. Their thumbnails are X's own; the clips were made from the pictures in the report, which holds no video addresses. Balanced and Strict hide all three, as tiles and once opened, also when X's data arrives late. Lenient hides the two 3D-rendered ones and shows the 2D one.
 - **Real clips:** all 94 clips from official accounts that were tried get checked. A page of 24 takes 1.4–2.0 s, 2.2–2.6 s after a cold start, and 8, 19, and 70 s at 8, 3, and 1 Mbps. Balanced hides five of the 94, all taken to be harmless.
 - **Random pages:** over 5,000 in jsdom and 70 in Zen, the last 1,170 on the final code, with late data, failed checks, labels, changed settings and levels, hides by hand, marks, reused and re-added elements, pages that arrive in pieces, and players started one at a time as X does. What they found is fixed. The last ones showed no media that should be hidden, left no harmless media covered, and let no covered video play; two left a harmless video stopped that X had started. A further 400 pages with players that have no thumbnail ran only into the limit named below.
@@ -59,7 +61,6 @@ Changes:
 
 Open:
 
-- The signed-in check of this build (`npm run live -- attach`).
 - The private corpus gate. It needs the pictures on disk, and the adult ones used here were scored in memory and not kept. By the same rule, Balanced hides 145 of those 148, or 97.97%; the gate asks for 98%.
 
 Known limits:
@@ -144,13 +145,13 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
-0.5.1 is not yet submitted. After the signed-in live check, follow the release checklist and submit it as an update to the listed add-on.
+0.5.1 is ready but not yet submitted: it waits for the Buy Me a Coffee page it links to, which is hidden until payouts are set up. Then submit it as an update to the listed add-on, following `docs/AMO_LISTING.md`.
 
 0.5.0 was submitted to addons.mozilla.org as a listed, Firefox-only add-on on 6 October 2026 (tag `v0.5.0`, commit `af0fd87`), with the source archive, listing text, and privacy policy (screenshots are added in the Developer Hub). It has been approved and is public.
 
 ## Recommended next steps
 
-1. Run the live check signed in with the new classifier (`npm run live -- attach`, then browse the home timeline, a Media search and a profile's media tab with videos opened from the grid, a post, and your own profile), and add fixtures for anything it finds (`--capture` on a logged-out run, or a page's JSON report). Run it again whenever X looks different.
+1. Run the live check signed in whenever X looks different (`npm run live -- attach`, then browse the home timeline, a Media search and a profile's media tab with videos opened from the grid, a post, and your own profile), and add fixtures for anything it finds (`--capture` on a logged-out run, or a page's JSON report).
 2. Smoke-test in Zen against live X, signed in: aliases in posts, user cells, hover cards, and profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. The live check covers discovery and covers; these need a look.
 3. Collect more adult videos and drawings that slip through or are wrongly hidden (the live report now lists every look and score), and measure both missed content and false positives before further threshold changes. The drawn adult test set has only 28 pictures. Keep private media out of Git.
 4. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.

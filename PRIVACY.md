@@ -26,6 +26,8 @@ This data never leaves your browser. Removing the add-on deletes it.
 
 Custos itself only requests media files from X's media servers, for on-device checks. It loads no remote code. The adult-domain list and the classifier model are bundled with the extension and change only when the extension is updated.
 
+The settings page has a link to Buy Me a Coffee, for those who want to support Custos. Nothing is loaded from that site or sent to it unless you open the link; there, its own privacy policy applies.
+
 ## Permissions
 
 | Permission | Why Custos needs it |

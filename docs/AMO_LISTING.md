@@ -12,6 +12,7 @@ Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in st
 - **License:** MIT
 - **Homepage:** <https://github.com/PietroFilippo/Custos>
 - **Support site:** <https://github.com/PietroFilippo/Custos/issues>
+- **Contributions URL:** <https://buymeacoffee.com/custosaddon> (API field `contributions_url`; AMO accepts the address only without `www.`). The page must be public first: Buy Me a Coffee hides it until payouts are set up.
 - **Privacy policy:** paste [PRIVACY.md](../PRIVACY.md)
 - **Icon:** upload `icons/icon-128.png` under Images in the Developer Hub. AMO does not take the listing icon from the manifest's SVG; without an upload it shows a default puzzle piece.
 

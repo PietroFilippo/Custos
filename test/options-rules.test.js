@@ -180,3 +180,19 @@ test('1 s refresh preserves rule action buttons and focus in place, and lock pop
   const scope = h.w.document.querySelector('#xRevealLock .lock-popover .scope');
   assert.equal(scope.textContent, '12 seconds per day', 'lock popover scope must read the current draft value');
 });
+
+// Asking for support stays out of the popup, the block page, and X, and nothing
+// is loaded from the page it leads to.
+test('only the About section of the settings has a support link, and it is a plain one', () => {
+  const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+  const pages = fs.readdirSync(root).filter(file => /\.(html|js|css|json)$/.test(file));
+  assert.deepEqual(pages.filter(file => /buymeacoffee/i.test(read(file))), ['options.html']);
+  const { document } = new JSDOM(read('options.html')).window;
+  const [link, ...others] = document.querySelectorAll('[href*="buymeacoffee"], [src*="buymeacoffee"]');
+  assert.equal(others.length, 0);
+  assert.equal(link.tagName, 'A');
+  assert.ok(link.closest('#about'));
+  // Mozilla's contribution field takes the same address, only without www.
+  assert.match(link.href, /^https:\/\/buymeacoffee\.com\/\w+$/);
+  assert.equal(link.rel, 'noopener noreferrer');
+});
