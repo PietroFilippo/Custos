@@ -330,6 +330,16 @@ test('X 2026 markup: a flagged profile page hides its name, bio, and website wit
   } finally { h.close(); }
 });
 
+test('X 2026 markup: the bio of a flagged account is hidden too where a phone’s links lead to X’s app', async () => {
+  const html = profilePage2026('Spicy_One', 'Spicy name', 'explicit bio')
+    .replace('"/Spicy_One/following"', '"https://m.x.com/Spicy_One/following?launch_app_store=true&amp;ct=engagement_generic"');
+  const h = await start(flaggedProfile, { url: 'https://x.com/Spicy_One', html });
+  try {
+    assert.match(h.document.querySelector('#header a[href*="launch_app_store"]').href, /^https:\/\/m\.x\.com\//);
+    assert.equal(h.document.getElementById('profile-bio').dataset.tabcloserHide, 'bio');
+  } finally { h.close(); }
+});
+
 // The same page, as captured with the badge of an affiliated account beside the name.
 const profilePage2026 = (handle, name, bio) => `
   <main>

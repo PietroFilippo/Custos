@@ -7,6 +7,7 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const coordinator = readFileSync(path.join(root, 'x-protection-v2.js'), 'utf8');
 const mediaUtils = require('../x-media-utils.js');
+const mediaUtilsSource = readFileSync(path.join(root, 'x-media-utils.js'), 'utf8');
 const metadata = require('../x-metadata.js');
 const verdict = require('../x-verdict.js');
 
@@ -54,6 +55,8 @@ async function startCoordinator(html, {
   // Answers the background's check of a video file; without one, the page
   // falls back to sampling a hidden copy of the video.
   classifyVideo = () => ({ verdict: 'safe', reason: 'unsupported', samplesChecked: 0 }),
+  // What the page says while it reads a video by itself.
+  readingVideo = () => true,
   prepare,
   interactions = false,
   controlMessage,
@@ -110,7 +113,7 @@ async function startCoordinator(html, {
       drawImage(source) { time = source.currentTime || 0; },
       getImageData() {
         const size = verdict.MODEL_INPUT_SIZE;
-        const data = new Uint8ClampedArray(size * size * 4);
+        const data = new Uint8ClampedArray(size * size * 4).fill(255);
         data[0] = Math.round(time * 10);
         return { data, width: size, height: size };
       },
@@ -126,7 +129,7 @@ async function startCoordinator(html, {
     disconnect() {}
   };
 
-  window.TabCloserXMediaUtils = mediaUtils;
+  window.eval(mediaUtilsSource);
   window.TabCloserXMetadata = metadata;
   window.TabCloserXVerdict = verdict;
   window.TabCloserSacredArt = ['test-painting.jpg'];
@@ -153,6 +156,7 @@ async function startCoordinator(html, {
       async sendMessage(message) {
         if (message.type.startsWith('xControl')) return controlMessage ? controlMessage(message) : { ok: true, posts: [], media: [], revealDailySec: 0 };
         if (message.type === 'classifyXVideo') return classifyVideo(message);
+        if (message.type === 'takeVideoPlace' || message.type === 'keepVideoLooks') return readingVideo(message);
         classificationMessages.push(message);
         return classify ? classify(message) : { verdict: 'safe', reason: 'visual' };
       },
@@ -4324,7 +4328,7 @@ test('a clip that shows one frame at several of the sampled times has one look, 
       prepare(window) {
         probeFixture(window, source);
         if (!still) return;
-        const pixels = { data: new Uint8ClampedArray(verdict.MODEL_INPUT_SIZE ** 2 * 4), width: verdict.MODEL_INPUT_SIZE, height: verdict.MODEL_INPUT_SIZE };
+        const pixels = { data: new Uint8ClampedArray(verdict.MODEL_INPUT_SIZE ** 2 * 4).fill(255), width: verdict.MODEL_INPUT_SIZE, height: verdict.MODEL_INPUT_SIZE };
         window.HTMLCanvasElement.prototype.getContext = () => ({ clearRect() {}, drawImage() {}, getImageData: () => pixels });
       },
       classify: message => ({ verdict: 'safe', reason: 'visual', adultScore: message.kind === 'url' ? 0.01 : 0.6 }) });
@@ -4407,4 +4411,277 @@ test('late-2026 sibling-link native content-warning tiles are covered and click-
     assert.equal(link.dispatchEvent(click), false, 'clicking the overlay link on a covered warning tile must be canceled');
     assert.equal(post.dataset.tabcloserMediaState, undefined, 'normal article mentioning warning words must stay untouched');
   } finally { h.dom.window.close(); }
+});
+
+// --- Phones ---
+// Android's Back button, as a page sees it: it closes what was opened last.
+const backButton = window => {
+  const open = [];
+  window.CloseWatcher = class CloseWatcher extends window.EventTarget {
+    constructor() { super(); open.push(this); }
+    destroy() { if (open.includes(this)) open.splice(open.indexOf(this), 1); }
+  };
+  return () => {
+    const watcher = open.pop();
+    watcher?.dispatchEvent(new window.Event('close'));
+    return !!watcher;
+  };
+};
+
+test('Android’s Back button closes the panel and the painting, one at a time, and nothing else', async () => {
+  let back;
+  const h = await startCoordinator(controlFixture, { interactions: true, sacredArt: true, prepare: window => { back = backButton(window); },
+    classify: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.83 }) });
+  try {
+    const { document, MouseEvent } = h.window;
+    const shown = () => ['.tabcloser-control-panel', '.tabcloser-lightbox'].map(selector => !!document.querySelector(selector));
+    const openPanel = () => document.querySelector('.tabcloser-media-actions button').click();
+    const openPainting = () => document.querySelector('.tabcloser-media-overlay').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    assert.equal(back(), false, 'with nothing open, Back leaves the page as usual');
+    openPanel();
+    assert.deepEqual([back(), shown()], [true, [false, false]]);
+    openPainting();
+    assert.deepEqual(shown(), [false, true]);
+    assert.deepEqual([back(), shown()], [true, [false, false]]);
+    openPanel();
+    openPainting();
+    assert.deepEqual([back(), shown()], [true, [true, false]]);
+    assert.deepEqual([back(), shown()], [true, [false, false]]);
+    // Closed another way, they take no press of Back with them.
+    openPanel();
+    [...document.querySelectorAll('.tabcloser-control-panel button')].find(node => node.textContent === 'Close').click();
+    openPainting();
+    document.querySelector('.tabcloser-lightbox-close').click();
+    assert.deepEqual([shown(), back()], [[false, false], false]);
+    // Firefox passes Escape on to what was opened last, unless the page took it.
+    const escape = () => {
+      if (document.body.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))) back();
+      return shown();
+    };
+    openPanel();
+    openPainting();
+    assert.deepEqual([escape(), escape()], [[true, false], [false, false]], 'Escape closes one at a time as well');
+  } finally { h.dom.window.close(); }
+});
+
+test('a finger can be held on the reveal button, and the panel steps aside for what it shows', async () => {
+  const h = await startCoordinator(controlFixture, { interactions: true,
+    prepare(window) {
+      Object.defineProperty(window.document, 'visibilityState', { value: 'visible' });
+      window.document.hasFocus = () => true;
+    },
+    classify: () => ({ verdict: 'protect', reason: 'visual', adultScore: 0.83 }),
+    controlMessage: message => (message.type === 'xControlRevealStart'
+      ? { ok: true, token: 'test', postId: '123', durationMs: 3000, deadline: Date.now() + 3000 }
+      : { ok: true, posts: [], media: [], revealDailySec: 30, dailyMs: 30000, postMs: 3000 }) });
+  try {
+    const { document, Event, MouseEvent } = h.window;
+    document.querySelector('.tabcloser-media-actions button').click();
+    await flush(h.window, 3);
+    const panel = document.querySelector('.tabcloser-control-panel');
+    const hold = panel.querySelector('.tabcloser-hold');
+    const touch = node => { const event = new Event('touchstart', { bubbles: true, cancelable: true }); node.dispatchEvent(event); return event.defaultPrevented; };
+    assert.equal(touch(hold), true, 'or the browser would open its menu and end the reveal');
+    assert.equal(touch(panel.querySelector('button:not(.tabcloser-hold)')), false, 'the other buttons are tapped as usual');
+    hold.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+    await flush(h.window, 3);
+    assert.equal(document.getElementById('controlled-image').hasAttribute('data-tabcloser-revealed'), true);
+    assert.equal(panel.hasAttribute('data-tabcloser-revealing'), true);
+    hold.dispatchEvent(new MouseEvent('pointerleave'));
+    assert.equal(document.getElementById('controlled-image').hasAttribute('data-tabcloser-revealed'), false);
+    assert.equal(panel.hasAttribute('data-tabcloser-revealing'), false);
+  } finally { h.dom.window.close(); }
+});
+
+// X's lists, and its video viewer, listen for a finger by themselves. Everything
+// else of X, its photo viewer included, listens on the document.
+const touchPhoto = id => '<div class="relative"><div inert><img id="photo-' + id + '" src="https://pbs.twimg.com/media/Adult' + id + '?format=jpg&name=small"></div><a href="/u/status/' + id + '/photo/1"></a></div>';
+const touchPage = (inList, inViewer) => '<main>' + inList.map(id => post2026(id, touchPhoto(id))).join('') + '</main><div role="dialog" aria-modal="true"><ul><li>' + touchPhoto(inViewer) + '</li></ul></div>';
+const listenAsX = (document, types) => {
+  const heard = { list: [], page: [] };
+  const note = (event, by) => by.push(event.type + (event.touches?.length > 1 ? ' of ' + event.touches.length : '') + (event.target.isConnected ? '' : ' from nowhere'));
+  for (const type of types) {
+    document.querySelector('main').addEventListener(type, event => note(event, heard.list));
+    document.addEventListener(type, event => note(event, heard.page));
+  }
+  return heard;
+};
+
+test('a covered photo lets X’s viewer be swiped and its lists be pulled down, but never acts as a tap on the photo', async () => {
+  const h = await startCoordinator(touchPage([811], 812), bareOptions);
+  try {
+    await flush(h.window, 12);
+    const { document, MouseEvent, TouchEvent } = h.window;
+    const types = ['pointerdown', 'touchstart', 'touchend', 'pointerup', 'mousedown', 'mouseup', 'click', 'contextmenu'];
+    const heard = listenAsX(document, [...types, 'touchcancel']);
+    // What X hears of it, and what Custos keeps the browser from doing.
+    const press = (id, pointerType, { movedBy = 0, fingers = 1 } = {}) => {
+      heard.list.length = heard.page.length = 0;
+      const prevented = [];
+      for (const type of types) {
+        const finger = { clientX: 200 - (type === 'touchend' ? movedBy : 0), clientY: 300 };
+        const event = type.startsWith('touch')
+          ? new TouchEvent(type, { bubbles: true, cancelable: true, touches: Array(type === 'touchstart' ? fingers : fingers - 1).fill(finger), changedTouches: [finger] })
+          : new MouseEvent(type, { bubbles: true, cancelable: true, button: type === 'contextmenu' ? 2 : 0 });
+        Object.defineProperty(event, 'pointerType', { value: pointerType });
+        document.getElementById('photo-' + id).dispatchEvent(event);
+        if (event.defaultPrevented) prevented.push(type);
+      }
+      return { list: [...heard.list], page: [...heard.page], prevented };
+    };
+    for (const id of [811, 812]) assert.equal(document.getElementById('photo-' + id).closest('[data-tabcloser-media-state]').dataset.tabcloserMediaState, 'protected');
+    const prevented = ['click', 'contextmenu'];
+    assert.deepEqual(press(811, 'touch'), { list: ['touchstart', 'touchend'], page: [], prevented }, 'X’s list can be pulled down to refresh it');
+    assert.deepEqual(press(812, 'touch', { movedBy: 90 }), { list: [], page: ['touchstart', 'touchend'], prevented }, 'the viewer goes to the next photo');
+    assert.deepEqual(press(812, 'touch', { fingers: 3 }), { list: [], page: ['touchstart of 3', 'touchend of 2'], prevented }, 'several fingers are no tap');
+    assert.deepEqual(press(812, 'touch', { movedBy: 4 }), { list: [], page: ['touchstart', 'touchcancel'], prevented }, 'a tap does not make X’s buttons disappear');
+    // A mouse makes no touch events.
+    types.splice(1, 2);
+    assert.deepEqual(press(811, 'mouse'), { list: ['contextmenu'], page: ['contextmenu'], prevented: ['click'] }, 'a right-click offers Custos’s own items');
+  } finally { h.dom.window.close(); }
+});
+
+test('X’s list or viewer follows a finger to the end, even if the touched photo turns out harmless meanwhile', async () => {
+  const finish = {};
+  const h = await startCoordinator(touchPage([821, 823], 822), { ...bareOptions,
+    classify: message => new Promise(resolve => { finish[/Adult(\d+)/.exec(message.url)[1]] = () => resolve({ verdict: 'safe', reason: 'visual', adultScore: 0.01 }); }) });
+  try {
+    await flush(h.window, 12);
+    const { document, TouchEvent } = h.window;
+    const heard = listenAsX(document, ['touchstart', 'touchmove', 'touchend']);
+    const coverOf = id => document.getElementById('photo-' + id).closest('[data-tabcloser-media-state]').querySelector('.tabcloser-media-overlay');
+    for (const [id, who] of [[821, 'list'], [822, 'page']]) {
+      const cover = coverOf(id);
+      assert.ok(!cover.matches('[data-press-control], [role="slider"], [role="group"]'), 'X’s video viewer does not follow a finger on these');
+      const move = (type, x, left = []) => cover.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: type === 'touchend' ? left : [{ clientX: x, clientY: 300 }], changedTouches: [{ clientX: x, clientY: 300 }] }));
+      move('touchstart', 200);
+      move('touchend', 200);
+      await flush(h.window, 4);
+      assert.equal(coverOf(id), cover, 'a touch alone uncovers nothing');
+      heard.list.length = heard.page.length = 0;
+      move('touchstart', 200);
+      move('touchmove', 150);
+      finish[id]();
+      await flush(h.window, 12);
+      assert.equal(coverOf(id), null, 'the photo is shown at once');
+      assert.equal(cover.style.display, 'none');
+      move('touchmove', 100);
+      move('touchend', 100, [{ clientX: 10, clientY: 10 }]);
+      await flush(h.window, 2);
+      assert.ok(cover.isConnected, 'another finger is still down');
+      move('touchend', 100);
+      assert.deepEqual(heard[who], ['touchstart', 'touchmove', 'touchmove', 'touchend', 'touchend']);
+      await flush(h.window, 2);
+      assert.equal(cover.isConnected, false, 'nothing is left behind');
+    }
+    const untouched = coverOf(823);
+    finish[823]();
+    await flush(h.window, 12);
+    assert.equal(untouched.isConnected, false, 'a cover without a finger on it goes by itself');
+  } finally { h.dom.window.close(); }
+});
+
+// X's video viewer on phones shows videos of several posts, one below the other,
+// without a link to any of them. The address names the one on the screen.
+test('in X’s video viewer on phones, each video goes by its own post and not by the address', async () => {
+  const names = ['7', '8', '11'];
+  const posts = ['361', '362', '363'];
+  const h = await startCoordinator('<main></main>', { ...bareOptions, url: 'https://x.com/u/status/361/mediaviewer', classifyVideo: () => harmlessClip });
+  try {
+    const { document, history } = h.window;
+    await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: ['362'], videoSourcesByTweetId: {},
+      videoSourcesByPoster: Object.fromEntries(names.map((name, index) => [stillAddress(name), { url: 'https://video.twimg.com/amplify_video/' + name + '/vid/low.mp4', tweetId: posts[index] }])) } });
+    document.querySelector('main').innerHTML = [...names, '12'].map(name => bareMedium('', name)).join('');
+    for (const id of ['361', '362', '363']) {
+      history.pushState(null, '', '/u/status/' + id + '/mediaviewer');
+      await flush(h.window, 24);
+      assert.deepEqual([...document.querySelectorAll('video')].map(player => h.window.statusIdFor(player)), [...posts, id], 'one X’s data does not know goes by the address');
+      assert.deepEqual(names.map(name => bareState(h, name)), ['safe,safe', 'protected,protected', 'safe,safe'], 'X’s label is for the second one alone');
+    }
+  } finally { h.dom.window.close(); }
+});
+
+// Firefox for Android leaves a canvas empty that a video is drawn into.
+const emptyVideoFrames = window => {
+  const { getContext } = window.HTMLCanvasElement.prototype;
+  window.HTMLCanvasElement.prototype.getContext = function getContextOfPhone(kind) {
+    const context = getContext.call(this, kind);
+    let empty = false;
+    return { ...context,
+      drawImage(source, ...rest) { empty = source.tagName === 'VIDEO'; context.drawImage(source, ...rest); },
+      getImageData(...area) { const image = context.getImageData(...area); if (empty) image.data.fill(0); return image; },
+    };
+  };
+};
+
+test('a video takes a place only when it has a frame to read, and what is seen in it is kept', async () => {
+  const source = 'https://video.twimg.com/amplify_video/591/vid/low.mp4';
+  const tile = '<main><article><a href="/someone/status/591"><time>1h</time></a><div id="player" data-testid="videoComponent">' +
+    '<video poster="https://pbs.twimg.com/amplify_video_thumb/591/img/p.jpg" src="blob:https://x.com/591"></video></div></article></main>';
+  const cases = {
+    loads: [{}, 'protected', ['takeVideoPlace 0', 'keepVideoLooks 2 true']],
+    'without its centers': [{ sensitivity: 'lenient' }, 'protected', ['takeVideoPlace 0', 'keepVideoLooks 3 false']],
+    'never loads': [{ loads: false }, 'safe', []],
+    'stops before its first frame': [{ arrives: false }, 'safe', []],
+    'another tab took the last place': [{ place: false, empty: true }, 'safe', ['takeVideoPlace 0']],
+  };
+  for (const [label, [{ loads = true, arrives = true, place = true, empty = false, sensitivity = 'balanced' }, outcome, expected]] of Object.entries(cases)) {
+    const said = [];
+    let wait, frames = 0;
+    const h = await startCoordinator(tile, { url: 'https://x.com/home', config: { labeled: { enabled: true }, model: { enabled: true, sensitivity } },
+      prepare(window) {
+        wait = heldWaits(window);
+        withPlayback(window);
+        if (empty) emptyVideoFrames(window);
+        if (loads) probeFixture(window, source);
+        const { createElement } = window.document;
+        if (!arrives) window.document.createElement = (...name) => Object.defineProperty(createElement(...name), 'currentTime', { configurable: true, get: () => 0, set() {} });
+      },
+      classify: message => { if (message.kind === 'frame') frames += 1; return laterFrameClassifier(message); },
+      classifyVideo: () => ({ verdict: 'safe', reason: 'unsupported', probeError: 'no decoder', webgl: true, samplesChecked: 0 }),
+      readingVideo(message) {
+        said.push([message.type, frames, message.centers].join(' ').trim());
+        if (message.type === 'takeVideoPlace') { assert.equal(message.thumbnail, 0.01); return place; }
+        assert.deepEqual([message.url, message.samplesChecked, message.frames.map(frame => frame.full)], [source, frames, [0.02, 0.9, 0.9].slice(0, frames)]);
+      } });
+    try {
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { 591: source } } });
+      for (let turn = 0; turn < 6; turn += 1) await wait();
+      assert.deepEqual([h.window.document.getElementById('player').dataset.tabcloserMediaState, said], [outcome, expected], label);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('where a phone may not read a video’s frames, its thumbnail decides, at once and for good', async () => {
+  for (const [adultScore, outcome] of [[0.02, 'safe'], [0.6, 'protected']]) {
+    let wait, loaded = 0, asked = 0;
+    const source = id => 'https://video.twimg.com/amplify_video/' + id + '/vid/low.mp4';
+    const h = await startCoordinator('<main></main>', { url: 'https://x.com/home',
+      prepare(window) {
+        wait = heldWaits(window);
+        withPlayback(window);
+        emptyVideoFrames(window);
+        probeFixture(window, source(581));
+        const createElement = window.document.createElement.bind(window.document);
+        window.document.createElement = (name, options) => { if (name === 'video') loaded += 1; return createElement(name, options); };
+      },
+      classify: () => ({ verdict: adultScore >= 0.5 ? 'protect' : 'safe', reason: 'visual', adultScore }),
+      classifyVideo: () => { asked += 1; return { verdict: 'safe', reason: 'unsupported', probeError: 'no decoder', webgl: false, samplesChecked: 0 }; } });
+    try {
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [], videoSourcesByTweetId: { 581: source(581), 582: source(582) } } });
+      // Nothing tells that a canvas stays empty until one video has been tried.
+      for (const [id, tries] of [[581, 1], [582, 1]]) {
+        h.window.document.querySelector('main').insertAdjacentHTML('beforeend', '<article><a href="/someone/status/' + id + '"><time>1h</time></a>' +
+          '<div id="player-' + id + '" data-testid="videoComponent"><video poster="https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/p.jpg" src="blob:https://x.com/' + id + '"></video></div></article>');
+        await flush(h.window, 30);
+        const player = h.window.document.getElementById('player-' + id);
+        assert.deepEqual([player.dataset.tabcloserMediaState, loaded], [outcome, tries], String(id));
+        const before = asked;
+        player.querySelector('video').dispatchEvent(new h.window.Event('playing'));
+        await wait();
+        assert.deepEqual([player.dataset.tabcloserMediaState, asked, loaded], [outcome, before, tries], id + ': no further try can help');
+      }
+      assert.ok(h.classificationMessages.every(message => message.kind === 'url'), 'an empty frame is never judged');
+    } finally { h.dom.window.close(); }
+  }
 });

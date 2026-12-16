@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const rule = domain => ({ id: domain, domain, enabled: true, closeAfterSec: 180, blockDurationSec: 1800 });
 
-async function start(t, rules, blocks = {}, state = {}, unread = 0) {
+async function start(t, rules, blocks = {}, state = {}, unread = 0, windows) {
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'options.html'), 'utf8'), { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
@@ -17,8 +17,8 @@ async function start(t, rules, blocks = {}, state = {}, unread = 0) {
   w.setInterval = fn => { intervalFn = fn; return 1; };
   w.setTimeout = callback => { const id = ++timerId; callbacks.set(id, callback); return id; };
   w.clearTimeout = id => callbacks.delete(id);
-  w.browser = { runtime: { getManifest: () => ({ version: '0.5.1' }), sendMessage: async msg => {
-    if (msg.type !== 'getState') { sent.push(msg); return { ok: false, error: 'x.com already has a rule. Edit that rule instead.' }; }
+  w.browser = { windows, runtime: { getManifest: () => ({ version: '0.5.1' }), sendMessage: async msg => {
+    if (msg.type !== 'getState') { sent.push(msg); return { ok: false, error: 'x.com is already in the list. Delete one of the two; until then nothing is saved.' }; }
     if (unread-- > 0) throw new Error('Custos could not read its settings. Restart the browser.');
     return { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {}, trustedNow: Date.now(), ...state };
   } } };
@@ -38,7 +38,7 @@ test('duplicate-domain validation keeps the draft available to correct', async t
   input.value = 'x.com';
   input.dispatchEvent(new h.w.Event('input', { bubbles: true }));
   await h.save();
-  assert.match(h.w.document.querySelector('#saveStatus').textContent, /already has a rule/);
+  assert.match(h.w.document.querySelector('#saveStatus').textContent, /already in the list/);
   assert.equal(h.w.document.querySelectorAll('.rule').length, 2);
   assert.equal(input.isConnected, true);
   assert.equal(input.value, 'x.com');
@@ -195,4 +195,155 @@ test('only the About section of the settings has a support link, and it is a pla
   // Mozilla's contribution field takes the same address, only without www.
   assert.match(link.href, /^https:\/\/buymeacoffee\.com\/\w+$/);
   assert.equal(link.rel, 'noopener noreferrer');
+});
+
+// The saved list of sites, as the background keeps it for every settings tab.
+function keepList(h, rules) {
+  const list = { rules: structuredClone(rules), saves: 0, refuse: null, answered: null };
+  h.w.browser.runtime.sendMessage = async msg => {
+    if (msg.type === 'getState') return { rules: structuredClone(list.rules), accumSec: {}, blocks: {}, xProtection: {}, trustedNow: Date.now() };
+    if (list.refuse) return { ok: false, error: list.refuse };
+    list.saves += 1;
+    list.rules = structuredClone(msg.rules);
+    await list.answered;
+    return { ok: true };
+  };
+  return list;
+}
+const fields = (h, at) => {
+  const card = h.w.document.querySelectorAll('.rule')[at];
+  return { card, domain: card.querySelector('.domain-input'), minutes: card.querySelector('.input-num'), error: card.querySelector('.rule-error') };
+};
+const type = (h, input, value, events = ['input', 'change']) => {
+  input.value = value;
+  for (const name of events) input.dispatchEvent(new h.w.Event(name, { bubbles: true }));
+};
+const domains = h => [...h.w.document.querySelectorAll('.domain-input')].map(input => input.value);
+
+test('a change made in another settings tab is shown, and never undone by this one', async t => {
+  const rules = [rule('x.com'), rule('reddit.com')];
+  const h = await start(t, rules);
+  const list = keepList(h, rules);
+  // The other tab deletes a site while something is being changed here.
+  type(h, fields(h, 0).minutes, '5');
+  list.rules.splice(1, 1);
+  await h.save();
+  assert.deepEqual([list.saves, domains(h)], [0, ['x.com']]);
+  assert.match(fields(h, 0).error.textContent, /changed in another tab.*repeat your change/);
+  assert.equal(fields(h, 0).minutes.value, '3', 'the saved values are shown, not the lost draft');
+  type(h, fields(h, 0).minutes, '5');
+  await h.save();
+  assert.deepEqual([list.saves, list.rules.map(item => item.closeAfterSec)], [1, [300]]);
+  assert.equal(fields(h, 0).error.textContent, '');
+  // Saved by this tab: not taken for a change made elsewhere.
+  type(h, fields(h, 0).minutes, '6');
+  await h.save();
+  assert.equal(list.saves, 2);
+  // With nothing being changed here, the list follows by itself.
+  list.rules.push(rule('youtube.com'));
+  await h.tick();
+  assert.deepEqual(domains(h), ['x.com', 'youtube.com']);
+});
+
+test('two changes in a row are both saved, though the first is still on its way', async t => {
+  const rules = [rule('x.com')];
+  const h = await start(t, rules);
+  const list = keepList(h, rules);
+  const { minutes } = fields(h, 0);
+  let answer;
+  list.answered = new Promise(resolve => { answer = resolve; });
+  type(h, minutes, '5', ['input']);
+  const first = h.save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(list.saves, 1, 'stored, but not yet answered');
+  type(h, minutes, '7');
+  const second = h.save();
+  await new Promise(resolve => setImmediate(resolve));
+  answer();
+  await Promise.all([first, second]);
+  assert.deepEqual([list.saves, list.rules[0].closeAfterSec], [2, 420]);
+  assert.equal(h.w.document.querySelector('#saveStatus').textContent, 'All changes saved');
+});
+
+test('a refused change is explained in the card it belongs to', async t => {
+  const rules = [rule('x.com'), rule('reddit.com'), rule('youtube.com')];
+  const h = await start(t, rules);
+  const list = keepList(h, rules);
+  const errors = () => [0, 1, 2].map(at => fields(h, at).error.textContent);
+  const reason = list.refuse = 'x.com is already in the list. Delete one of the two; until then nothing is saved.';
+  type(h, fields(h, 1).domain, 'x.com');
+  await h.save();
+  assert.deepEqual(errors(), ['', reason, '']);
+  // The list is saved as a whole, so this is not saved either.
+  type(h, fields(h, 2).minutes, '5');
+  await h.save();
+  assert.deepEqual(errors(), ['', reason, reason]);
+  list.refuse = null;
+  // The keyboard of a phone adds a space to each word it suggests.
+  type(h, fields(h, 1).domain, 'old.reddit.com ');
+  await h.save();
+  assert.deepEqual(list.rules.map(item => [item.domain, item.closeAfterSec]), [['x.com', 180], ['old.reddit.com', 180], ['youtube.com', 300]]);
+  assert.deepEqual(errors(), ['', '', '']);
+});
+
+test('the number of a locked site counts once it is typed in full', async t => {
+  const rules = [{ ...rule('x.com'), closeAfterSec: 3600, disableLockedUntil: Date.now() + 3600000 }];
+  const h = await start(t, rules);
+  const list = keepList(h, rules);
+  const { minutes } = fields(h, 0);
+  // Saved on its way to 30, the 3 could not be taken back.
+  type(h, minutes, '3', ['input']);
+  await h.save();
+  assert.equal(list.saves, 0);
+  type(h, minutes, '30');
+  await h.save();
+  assert.deepEqual([list.saves, list.rules[0].closeAfterSec], [1, 1800]);
+});
+
+test('what was typed last counts when the tab, or the whole browser, is closed on it', async t => {
+  const rules = [{ ...rule('x.com'), closeAfterSec: 3600, disableLockedUntil: Date.now() + 3600000 }, rule('reddit.com')];
+  let h;
+  const closed = async (events, at, value, meanwhile = () => {}) => {
+    h = await start(t, rules);
+    const list = keepList(h, rules);
+    const { minutes } = fields(h, at);
+    // Browsers report a change when somebody leaves a field they typed in.
+    minutes.addEventListener('blur', () => { if (value) minutes.dispatchEvent(new h.w.Event('change', { bubbles: true })); });
+    minutes.focus();
+    if (value) type(h, minutes, value, ['input']);
+    await meanwhile(h, list);
+    for (const name of events) h.w.dispatchEvent(new h.w.Event(name));
+    // Nothing that has to wait is done any more.
+    return [list.saves, ...list.rules.map(item => item.closeAfterSec)];
+  };
+  // With the browser closing, only the first event still reaches the background
+  // page; some ways to close a tab skip it.
+  for (const events of [['beforeunload'], ['pagehide'], ['beforeunload', 'pagehide']]) {
+    assert.deepEqual(await closed(events, 0, '30'), [1, 1800, 180]);
+    assert.deepEqual(await closed(events, 1, '5'), [1, 3600, 300]);
+    assert.deepEqual(await closed(events, 0, null), [0, 3600, 180]);
+    // Changed in another tab since: that one wins.
+    assert.deepEqual(await closed(events, 1, '5', (h, list) => { list.rules[1].closeAfterSec = 600; return h.tick(); }), [0, 3600, 600]);
+  }
+  // Still open, because a page in another tab asked to stay: it shows what it saved.
+  await closed(['beforeunload'], 0, '30');
+  await h.save();
+  await h.tick();
+  assert.deepEqual([fields(h, 0).minutes.value, fields(h, 0).error.textContent], ['30', '']);
+});
+
+test('the summary keeps its parts apart', async t => {
+  const h = await start(t, [], {}, { adultSites: { enabled: true, safeSearch: true, listCount: 5 } });
+  assert.match(h.w.document.getElementById('glance').textContent, /SafeSearch on · Not locked/);
+});
+
+test('settings speak of private tabs on a phone, and of private windows on a computer', async t => {
+  const h = await start(t, []);
+  const page = h.w.document.documentElement;
+  assert.equal(page.classList.contains('android'), true, 'this stand-in has no windows, like Firefox for Android');
+  assert.equal((await start(t, [], {}, {}, 0, {})).w.document.documentElement.classList.contains('android'), false);
+  for (const selector of ['.on-phone', '.on-computer']) assert.ok(h.w.document.querySelector('#privateWarning ' + selector), selector);
+  const theme = fs.readFileSync(path.join(root, 'theme.css'), 'utf8');
+  assert.match(theme, /\.on-phone, \.android \.on-computer \{ display: none; \}/);
+  for (const file of ['popup.html', 'options.html']) assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /href="theme\.css"/);
 });

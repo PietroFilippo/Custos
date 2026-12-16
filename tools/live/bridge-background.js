@@ -128,7 +128,8 @@
     return x;
   }
 
-  const ready = applySettings(config.settings);
+  // A copy without settings starts as a new installation does.
+  const ready = config.settings ? applySettings(config.settings) : Promise.resolve();
 
   // Whether the installed Custos also runs, which would mix up the results.
   const installed = () => attach?.installedId && browser.management

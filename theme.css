@@ -60,6 +60,9 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* The popup and the settings give their page the class "android". */
+.on-phone, .android .on-computer { display: none; }
+.android .on-phone { display: inline; }
 body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg); margin: 0; line-height: 1.45; }
 p { margin: 0; }
 h1, h2, h3, h4 { margin: 0; font-weight: 650; }

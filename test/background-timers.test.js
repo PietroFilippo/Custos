@@ -18,11 +18,11 @@ function fakeVideo() {
   let time = 0;
   let source = '';
   return {
-    videoWidth: 640, videoHeight: 360, duration: 12,
+    videoWidth: 640, videoHeight: 360, duration: 12, readyState: 4,
     addEventListener(name, listener) { (listeners[name] ||= []).push(listener); },
     removeEventListener(name, listener) { listeners[name] = (listeners[name] || []).filter(other => other !== listener); },
     get src() { return source; },
-    set src(value) { source = value; if (value) fire(/video\.twimg\.com/.test(value) ? 'loadeddata' : 'error'); },
+    set src(value) { source = value; if (value) fire(/video\.twimg\.com/.test(value) && !/missing/.test(value) ? 'loadeddata' : 'error'); },
     get currentTime() { return time; },
     set currentTime(value) { time = value; fire('seeked'); },
     removeAttribute() { source = ''; },
@@ -34,19 +34,39 @@ class ImageData {
   constructor(data, width = 1, height = 1) { Object.assign(this, { data, width, height }); }
 }
 
+// A page in Firefox for Android: it runs what the background hands to it, and
+// tells by itself when it is shown or hidden. Where a tab is `muted`, another
+// add-on keeps that event from everything but the first listener of the window.
+function phonePage(tab, tell) {
+  const listeners = {};
+  const listen = first => (name, listener, capture) => { (listeners[name] ||= []).push({ listener, first: first && capture === true }); };
+  const page = vm.createContext({
+    document: { get visibilityState() { return tab.shown ? 'visible' : 'hidden'; }, addEventListener: listen(false) },
+    addEventListener: listen(true),
+    browser: { runtime: { sendMessage: tell } },
+  });
+  Object.defineProperty(page, 'outerWidth', { get: () => tab.width ?? 378 });
+  return {
+    run: func => vm.runInContext('(' + func + ')()', page),
+    changed: name => Promise.all((listeners[name] || []).filter(({ first }) => first || !tab.muted).map(({ listener }) => listener())),
+  };
+}
+
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, adultListLoads = null, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null, phone = false, system = phone ? 'Android 16' : 'Windows NT 10.0', videoReads, videoLooks } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
   let focused = true;
   let timerId = 0;
   let saved;
-  let sessionSaved = { focus: sessionFocus };
+  let sessionSaved = { focus: sessionFocus, videoReads, videoLooks };
   const tabs = initialTabs || [{ id: 1, url, windowId: 1 }];
-  const events = {}, timers = new Map(), alarms = new Map(), removed = [], updates = [], tabMessages = [], filters = [], menuUpdates = [];
+  const pages = new Map();
+  const created = [];
+  const events = { installed: [] }, timers = new Map(), alarms = new Map(), removed = [], updates = [], tabMessages = [], filters = [], menuUpdates = [];
   let menuRefreshes = 0;
   let warmUps = 0;
   const event = name => ({ addListener(fn, filter) { events[name === 'request' && filter?.types?.includes('main_frame') ? 'adultRequest' : name] = fn; } });
@@ -54,14 +74,15 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     console, URL, TextDecoder, Uint8ClampedArray, ArrayBuffer, ImageData,
     Date: class extends Date { static now() { return now; } },
     performance: { now: () => mono },
+    navigator: { userAgent: `Mozilla/5.0 (${system}; rv:162.0) Gecko/20100101 Firefox/162.0` },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, due: now + ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
-    TabCloserXMediaUtils: require('../x-media-utils.js'),
     TabCloserXMetadata: require('../x-metadata.js'),
     TabCloserXVerdict: require('../x-verdict.js'),
     TabCloserXUserControls: require('../x-user-controls.js'),
     TabCloserXVideoFrames: { ...require('../x-video-frames.js'), ...(openVideo ? { openVideo } : {}) },
     TabCloserAdultSites: { ...require('../adult-sites.js'), async load() {
+      await adultListLoads;
       if (adultListFails) throw new Error('List unavailable');
       return { domains: new Set(['adult.example']), metadata: { count: 1, retrievedAt: '2026-09-22' } };
     } },
@@ -93,24 +114,33 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
           set: async data => { sessionSaved = { ...sessionSaved, ...structuredClone(data) }; },
         },
       },
-      runtime: { getURL: value => 'moz-extension://test/' + value, onMessage: event('message') },
+      runtime: { getURL: value => 'moz-extension://test/' + value, onMessage: event('message'),
+        onInstalled: { addListener: listener => events.installed.push(listener) } },
+      scripting: { async executeScript({ target, func }) {
+        const tab = phone && tabs.find(item => item.id === target.tabId);
+        if (!tab || !/^https?:/.test(tab.url)) throw new Error('Missing host permission for the tab');
+        if (!pages.has(tab.id)) pages.set(tab.id, phonePage(tab, message => events.message(message, { tab })));
+        return [{ result: pages.get(tab.id).run(func) }];
+      } },
       windows: { getLastFocused: async () => ({ id: 1, focused }), onFocusChanged: event('windowFocus') },
       tabs: {
         query: async query => query.url ? (query.active ? (visibleXTab ? [visibleXTab] : []) : allTabsMatch ? tabs.slice() : []) : query.active
-          ? tabs.filter(tab => tab.id === activeId) : tabs.slice(),
+          ? tabs.filter(tab => (phone ? tab.active : tab.id === activeId)) : tabs.slice(),
         sendMessage: async (tabId, message) => { tabMessages.push({ tabId, message }); return tabReply ? tabReply(message) : {}; },
         update: async (id, change) => {
           updates.push({ id, ...change });
           Object.assign(tabs.find(tab => tab.id === id) || {}, change);
         },
         remove: async ids => {
-          removed.push(...ids);
-          for (const id of ids) {
-            const index = tabs.findIndex(tab => tab.id === id);
+          removed.push(...[ids].flat());
+          for (const id of [ids].flat()) {
+            // A page that another app opened stays.
+            const index = tabs.findIndex(tab => tab.id === id && !tab.inApp);
             if (index >= 0) tabs.splice(index, 1);
           }
           if (!tabs.some(tab => tab.id === activeId)) activeId = tabs[0]?.id;
         },
+        create: async tab => { created.push(tab); },
         onActivated: event('activated'), onUpdated: event('updated'), onRemoved: event('removed'),
       },
       alarms: {
@@ -134,7 +164,8 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       },
     },
   });
-  for (const file of ['common.js', 'background.js']) vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
+  if (phone) for (const missing of ['windows', 'menus']) delete context.browser[missing];
+  for (const file of ['common.js', 'x-media-utils.js', 'background.js']) vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
   // The answer that wakes this page is handed over before anything saved has been read.
   if (wokenBy) events.headers({ url: 'https://mail.example/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(wokenBy).toUTCString() }] });
   // The waits between tries to read the settings.
@@ -153,7 +184,14 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     await state();
   };
   return {
-    events, timers, alarms, removed, updates, send, state, tabMessages, filters, menuUpdates,
+    events, timers, alarms, removed, updates, created, send, state, tabMessages, filters, menuUpdates,
+    install: async reason => { await Promise.all(events.installed.slice(0, 1).map(listener => listener({ reason }))); await state(); },
+    // A page of a phone comes onto the screen or leaves it.
+    async show(id, shown, change = 'visibilitychange') {
+      tabs.find(tab => tab.id === id).shown = shown;
+      if (change) await pages.get(id)?.changed(change);
+      await state();
+    },
     menuRefreshes: () => menuRefreshes,
     warmUps: () => warmUps,
     saved: () => saved,
@@ -1005,6 +1043,20 @@ test('“Not sensitive” marks on videos: the background re-scores the thumbnai
   assert.deepEqual(controls.safeMarks.map(entry => entry.video), [true, true]);
 });
 
+test('on a phone, checking a video for a mark takes a place only once the video is there', async () => {
+  let calls = 0;
+  const h = await start({ phone: true, tabs: [inFront(1)], videoReads: 5, xProtection: { labeled: { enabled: true }, model: { enabled: true }, safeMarksPerDay: 3 },
+    classify: () => { calls += 1; return scored(calls === 1 ? 0.6 : 0.02); } });
+  const mark = async name => {
+    calls = 0;
+    const poster = 'https://pbs.twimg.com/amplify_video_thumb/' + name + '/img/p.jpg';
+    const { ok } = await h.send({ type: 'xControlMarkSafe', key: '500|' + poster, url: poster, videoSource: 'https://video.twimg.com/amplify_video/1/vid/' + name + '.mp4' }, xSender);
+    return [ok, h.sessionSaved().videoReads];
+  };
+  assert.deepEqual(await mark('missing'), [false, 5]);
+  assert.deepEqual(await mark('there'), [true, 6]);
+});
+
 test('a see-through picture is judged on white and on black, never over the picture before it', async () => {
   const seen = [];
   const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: true } },
@@ -1261,9 +1313,12 @@ test('security hardening: site cooldowns block synchronously in webRequest, read
   await h.events.navigate({ frameId: 0, tabId: 1, url: 'view-source:https://x.com/home' });
   await h.state();
   assert.match(h.updates.at(-1)?.url || '', /blocked\.html\?domain=x\.com/);
-  await h.events.navigate({ frameId: 0, tabId: 1, url: 'about:reader?url=' + encodeURIComponent('https://x.com/post') });
-  await h.state();
-  assert.match(h.updates.at(-1)?.url || '', /blocked\.html\?domain=x\.com/);
+  for (const reader of ['about:reader', 'moz-extension://5f0c-reader/readerview.html']) {
+    h.updates.length = 0;
+    await h.events.navigate({ frameId: 0, tabId: 1, url: reader + '?url=' + encodeURIComponent('https://x.com/post') });
+    await h.state();
+    assert.match(h.updates.at(-1)?.url || '', /blocked\.html\?domain=x\.com/, reader);
+  }
   // Content script senders are rejected across all settings mutations:
   const evilSender = { tab: { id: 1, url: 'https://x.com/home' }, url: 'https://x.com/home' };
   for (const msg of [
@@ -1338,10 +1393,264 @@ test('a picture is downloaded for its check from X’s servers only, also after 
   assert.equal((await check('https://pbs.twimg.com/media/moved?format=jpg&name=small')).reason, 'error', 'nor taken from there');
 });
 
+test('a picture checked for a private window stays out of Firefox’s cache', async () => {
+  const asked = [];
+  // The smaller version is refused, so that the picture is asked for twice.
+  const h = await start({ xProtection: { model: { enabled: true } }, classify: () => scored(0.01), fetchMedia: async (url, { cache }) => {
+    asked.push(cache);
+    return { ok: !url.includes('360x360'), url, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) };
+  } });
+  const check = async (name, incognito) => {
+    const url = `https://pbs.twimg.com/media/${name}?format=jpg&name=small`;
+    const result = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: 'key|' + url, url }, { ...xSender, tab: { ...xSender.tab, incognito } });
+    assert.equal(result.verdict, 'safe');
+    return asked.splice(0);
+  };
+  assert.deepEqual(await check('seen-in-private', true), ['no-store', 'no-store']);
+  assert.deepEqual(await check('seen-normally', false), ['force-cache', 'reload']);
+});
+
 test('waking up prepares the classifier only for an X page in view', async () => {
   const model = { model: { enabled: true, sensitivity: 'balanced' } };
   const visibleXTab = { id: 1, url: 'https://x.com/home', active: true };
   assert.equal((await start({ xProtection: model, visibleXTab })).warmUps(), 1);
   assert.equal((await start({ xProtection: model })).warmUps(), 0, 'the first picture starts it otherwise');
   assert.equal((await start({ visibleXTab })).warmUps(), 0, 'never while the classifier is off');
+});
+
+const inFront = (id, url = 'https://x.com/home') => ({ id, url, active: true, shown: true });
+const behind = (id, url) => ({ id, url, active: false, shown: false });
+// A page that another app opened, like a link tapped in a chat.
+const insideApp = (id, url) => ({ id, url, active: false, shown: true, inApp: true });
+const used = async h => (await h.state()).accumSec['x.com'] ?? 0;
+
+test('on a phone, a site’s time counts only while its page is on the screen', async () => {
+  const h = await start({ phone: true, tabs: [inFront(1), behind(2, 'https://mobile.x.com/explore')] });
+  h.advance(10);
+  // The home screen, the list of tabs or another app: the tab stays the active one.
+  await h.show(1, false);
+  h.advance(300);
+  assert.equal(await used(h), 10);
+  assert.equal((await h.state()).focus.domain, null);
+  assert.equal(h.alarms.has('commit') || h.alarms.has('autoclose'), false, 'and nothing keeps running');
+  await h.show(1, true);
+  h.advance(5);
+  assert.equal(await used(h), 15);
+  // Should a page not tell that it left the screen, the next look finds out.
+  await h.show(1, false, null);
+  await h.use(30);
+  const last = await used(h);
+  assert.ok(last <= 45, String(last));
+  await h.use(60);
+  assert.equal(await used(h), last);
+});
+
+test('a page is heard where another add-on, to keep videos playing, hides that it left the screen', async () => {
+  const h = await start({ phone: true, tabs: [{ ...inFront(1), muted: true }] });
+  h.advance(10);
+  await h.show(1, false);
+  h.advance(300);
+  await h.show(1, true);
+  h.advance(5);
+  assert.equal(await used(h), 15);
+});
+
+test('a page that cannot be asked, like Reader View, costs little more than its time when Firefox is left', async () => {
+  const h = await start({ phone: true, tabs: [inFront(1, 'about:reader?url=' + encodeURIComponent('https://x.com/i/article/1'))] });
+  await h.use(30);
+  h.advance(300);
+  assert.equal(await used(h), 70);
+});
+
+test('a page that another app opened counts too, but not one that was never shown', async () => {
+  const h = await start({ phone: true, tabs: [{ ...inFront(1, 'https://example.org/'), shown: false }, insideApp(2, 'https://x.com/nasa')] });
+  h.advance(10);
+  assert.equal(await used(h), 10);
+  const waiting = await start({ phone: true, tabs: [inFront(1, 'https://example.org/'), { ...insideApp(2, 'https://x.com/nasa'), width: 0 }] });
+  waiting.advance(10);
+  assert.equal(await used(waiting), 0);
+});
+
+test('when the time is up on a phone, the page in front shows the block page, and only the others close', async () => {
+  const tabs = [inFront(1), behind(2, 'https://mobile.x.com/explore'), behind(3, 'https://example.org/'), { ...insideApp(4, 'https://x.com/nasa'), shown: false }];
+  const h = await start({ phone: true, rules: [rule('x.com', { closeAfterSec: 60 })], tabs });
+  await h.use(60);
+  assert.deepEqual(h.removed, [2, 4]);
+  const { until } = (await h.state()).blocks['x.com'];
+  const page = 'moz-extension://test/blocked.html?domain=x.com&until=' + until;
+  assert.deepEqual(h.updates, [{ id: 1, url: page }, { id: 4, url: page }], 'a page inside another app cannot be closed');
+  assert.deepEqual(tabs.map(tab => tab.id), [1, 3, 4]);
+  // Opened by another app and in front; here the site is not blocked afterwards.
+  const inApp = [{ ...inFront(1, 'https://example.org/'), shown: false }, insideApp(2, 'https://x.com/nasa')];
+  const limit = await start({ phone: true, rules: [rule('x.com', { closeAfterSec: 60, blockAfterClose: false })], tabs: inApp });
+  await limit.use(60);
+  assert.deepEqual([limit.removed, limit.updates], [[], [{ id: 2, url: 'moz-extension://test/blocked.html?domain=x.com&until=0' }]]);
+});
+
+test('“Close this tab” leaves Firefox for Android a tab to show, and answers the block page only', async () => {
+  const blockPage = { url: 'moz-extension://test/blocked.html?domain=x.com&until=1' };
+  const close = async (options, sender = {}) => {
+    const h = await start(options);
+    const closing = h.send({ type: 'closeBlockedTab' }, { ...blockPage, ...sender, tab: options.tabs[0] });
+    await new Promise(setImmediate);
+    h.advance(2);
+    await h.tick();
+    await closing;
+    return [h.removed, h.created.length];
+  };
+  const only = () => [{ ...inFront(1, blockPage.url) }];
+  assert.deepEqual(await close({ phone: true, tabs: only() }), [[1], 1]);
+  assert.deepEqual(await close({ phone: true, tabs: [{ ...only()[0], active: false }] }), [[1], 1], 'not called active after Android had ended its page');
+  assert.deepEqual(await close({ phone: true, tabs: [...only(), { ...behind(2, 'https://example.org/'), active: true }] }), [[1], 0]);
+  assert.deepEqual(await close({ phone: true, tabs: [insideApp(1, blockPage.url)] }), [[1], 0], 'a page inside another app stays');
+  assert.deepEqual(await close({ tabs: only() }), [[1], 0], 'a computer closes the window instead');
+  assert.deepEqual(await close({ phone: true, tabs: only() }, { url: 'https://x.com/home' }), [[], 0]);
+});
+
+test('a reveal starts in Firefox for Android, which has no windows to ask', async () => {
+  const h = await start({ phone: true, tabs: [insideApp(1, 'https://x.com/home')], xProtection: { revealDailySec: 5 } });
+  assert.equal((await h.send({ type: 'xControlRevealStart', postId: '123' }, { tab: { id: 1, url: 'https://x.com/home' } })).ok, true);
+});
+
+test('a phone reads the frames of a few videos only, and keeps half of them for the suspicious ones', async () => {
+  const { UnsupportedVideo } = require('../x-video-frames.js');
+  const options = { xProtection: { labeled: { enabled: true }, model: { enabled: true } }, openVideo: async () => { throw new UnsupportedVideo('no decoder'); } };
+  let id = 0;
+  const ask = async (h, thumbnail) => {
+    const answer = await h.send({ type: 'classifyXVideo', url: 'https://video.twimg.com/amplify_video/' + (id += 1) + '/vid/a.mp4', thumbnail }, xSender);
+    assert.equal(answer.reason, 'unsupported');
+    return answer.webgl;
+  };
+  const take = (h, thumbnail) => h.send({ type: 'takeVideoPlace', thumbnail }, xSender);
+  const allowed = async (h, thumbnail, count) => {
+    let read = 0;
+    for (let turn = 0; turn < count; turn += 1) if (await ask(h, thumbnail) && await take(h, thumbnail)) read += 1;
+    return read;
+  };
+  const h = await start({ ...options, phone: true, tabs: [inFront(1)] });
+  // Videos that never load, as without a connection, use up nothing.
+  for (let turn = 0; turn < 50; turn += 1) assert.equal(await ask(h, undefined), true);
+  assert.equal(await allowed(h, 0.01, 25), 20);
+  assert.equal(await allowed(h, 0.4, 10), 10);
+  assert.equal(await allowed(h, undefined, 9), 9, 'a missing thumbnail counts as suspicious');
+  assert.deepEqual([await ask(h, 0.9), await ask(h, 0.9), await take(h, 0.9), await take(h, 0.9)], [true, true, true, false], 'two pages want the last one');
+  assert.equal(await allowed(h, 0.9, 1), 0);
+  // Firefox stops this page when it is idle, and gives nothing back for that.
+  const again = await start({ ...options, phone: true, tabs: [inFront(1)], videoReads: h.sessionSaved().videoReads });
+  assert.equal(await allowed(again, 0.9, 1), 0);
+  assert.equal(await allowed(await start(options), 0.01, 60), 60, 'a computer has no such limit');
+});
+
+test('what a page saw in a video counts until Firefox restarts, also with no read left for it', async () => {
+  const { UnsupportedVideo } = require('../x-video-frames.js');
+  const options = { phone: true, tabs: [inFront(1)], openVideo: async () => { throw new UnsupportedVideo('no decoder'); } };
+  const at = sensitivity => ({ xProtection: { labeled: { enabled: true }, model: { enabled: true, sensitivity } } });
+  const video = id => 'https://video.twimg.com/amplify_video/' + id + '/vid/a.mp4';
+  const ask = async (h, id, thumbnail) => {
+    const { verdict, reason, samplesChecked } = await h.send({ type: 'classifyXVideo', url: video(id) + '?tag=14', thumbnail }, xSender);
+    return [verdict, reason, samplesChecked];
+  };
+  const looks = (...scores) => ({ frames: scores.map((full, index) => ({ t: index, full, crop: null })), samplesChecked: scores.length });
+  const first = await start({ ...options, ...at('balanced') });
+  await Promise.all(Object.entries({ adult: looks(0.02, 0.95), harmless: looks(0.01, 0.01, 0.06, 0.01, 0.01, 0.01), partly: looks(0.01, 0.01, 0.01) })
+    .map(([id, seen]) => first.send({ type: 'keepVideoLooks', url: video(id) + '?tag=12', ...seen }, xSender)));
+  assert.deepEqual(await ask(first, 'adult', 0.01), ['protect', 'visual', 2], 'no second read');
+  assert.deepEqual(await ask(first, 'partly', 0.3), ['safe', 'unsupported', 0], 'a thumbnail this suspicious wants more looks than that');
+  // The page is loaded again, Firefox has stopped the background page meanwhile, and the setting is another one.
+  for (const sensitivity of ['balanced', 'strict']) {
+    const later = await start({ ...options, ...at(sensitivity), videoReads: 40, videoLooks: first.sessionSaved().videoLooks });
+    assert.deepEqual(await ask(later, 'adult', 0.01), ['protect', 'visual', 2], sensitivity);
+    assert.deepEqual(await ask(later, 'harmless', 0.2), ['safe', 'visual', 6], sensitivity + ': a flagged thumbnail stays cleared');
+    assert.deepEqual(await ask(later, 'partly', 0.2), ['safe', 'visual', 3], sensitivity + ': with no read left, the looks there are');
+    assert.deepEqual(await ask(later, 'new', 0.01), ['safe', 'unsupported', 0], sensitivity);
+  }
+  // Lenient never looks at the centers of wide pictures.
+  const lenient = await start({ ...options, ...at('lenient') });
+  await Promise.all(Object.entries({ adult: looks(0.9, 0.9), wide: looks(0.2, 0.2, 0.2, 0.2, 0.2, 0.2) })
+    .map(([id, seen]) => lenient.send({ type: 'keepVideoLooks', url: video(id), ...seen, centers: false }, xSender)));
+  for (const [sensitivity, wide] of [['lenient', ['safe', 'visual', 6]], ['balanced', ['safe', 'unsupported', 0]], ['strict', ['safe', 'unsupported', 0]]]) {
+    const later = await start({ ...options, ...at(sensitivity), videoLooks: lenient.sessionSaved().videoLooks });
+    assert.deepEqual([await ask(later, 'wide', 0.01), await ask(later, 'adult', 0.01)], [wide, ['protect', 'visual', 2]], sensitivity + ': what Lenient let pass is read again');
+  }
+});
+
+test('a new installation starts with adult-site blocking and X protection on, and nothing else', async () => {
+  const tabs = () => [{ id: 1, url: 'https://x.com/home', windowId: 1 }, { id: 2, url: 'https://adult.example/', windowId: 1 }];
+  const fresh = { rules: [], adultSites: null, xProtection: null, xUserControls: null };
+  const h = await start({ ...fresh, tabs: tabs() });
+  await h.install('install');
+  const { adultSites, xProtection } = h.saved();
+  assert.deepEqual(adultSites, { enabled: true, lockUntil: null, safeSearch: false });
+  assert.deepEqual(xProtection.labeled, { enabled: true, lockUntil: null });
+  assert.deepEqual(xProtection.model, { enabled: true, lockUntil: null, sensitivity: 'balanced' });
+  assert.deepEqual([xProtection.revealLockUntil, xProtection.blockLike, xProtection.replaceText, xProtection.profile.images], [null, false, false, 'off']);
+  assert.deepEqual(h.updates, [{ id: 2, url: 'moz-extension://test/blocked.html?reason=adult&domain=adult.example' }], 'also for what is open already');
+  assert.ok(h.tabMessages.some(({ tabId, message }) => tabId === 1 && message.type === 'xProtectionChanged' && message.xProtection.model.enabled));
+  // A start that ends before the big list has been read.
+  const cutShort = await start({ ...fresh, adultListLoads: new Promise(() => {}) });
+  cutShort.install('install');
+  for (let turn = 0; turn < 10; turn += 1) await new Promise(setImmediate);
+  assert.deepEqual([cutShort.saved()?.adultSites.enabled, cutShort.saved()?.xProtection.model.enabled], [true, true]);
+  // Without its list, adult-site blocking would hold back every page.
+  const listless = await start({ ...fresh, adultListFails: true });
+  await listless.install('install');
+  assert.deepEqual([listless.saved().adultSites.enabled, listless.saved().xProtection.model.enabled], [false, true]);
+});
+
+test('an update changes no setting, nor does installing again over settings that are still there', async () => {
+  const states = h => h.state().then(({ adultSites, xProtection }) => [adultSites.enabled, xProtection.labeled.enabled, xProtection.model.enabled]);
+  const never = { adultSites: null, xProtection: null };
+  const off = { adultSites: { enabled: false }, xProtection: { labeled: { enabled: false }, model: { enabled: false } } };
+  for (const [settings, reason, expected] of [
+    [never, 'update', [false, false, false]],
+    [off, 'update', [false, false, false]],
+    [off, 'install', [false, false, false]],
+    [{ ...off, adultSites: null }, 'install', [true, false, false]],
+  ]) {
+    const h = await start(settings);
+    await h.install(reason);
+    assert.deepEqual(await states(h), expected, reason);
+  }
+});
+
+test('setting the clock ahead does not end a cooldown', async () => {
+  const noon = Date.UTC(2026, 11, 16, 12);
+  const blocks = { 'x.com': { until: noon + 1800000 } };
+  const held = h => /blocked\.html/.test(h.events.adultRequest({ url: 'https://x.com/', type: 'main_frame' })?.redirectUrl);
+  const h = await start({ startNow: noon, url: 'https://example.org/', blocks });
+  website(h, 'https://news.example/', noon);
+  h.jumpClock(1801);
+  assert.equal(held(h), true);
+  h.advance(1801);
+  assert.equal(held(h), false, 'the time itself ends it');
+  // Other systems may have slept instead. The next website tells, and then the
+  // site closes again that had opened meanwhile.
+  const tabs = [{ id: 1, url: 'https://example.org/', windowId: 1 }];
+  const mac = await start({ startNow: noon, tabs, blocks, system: 'Macintosh; Intel Mac OS X 10.15' });
+  website(mac, 'https://news.example/', noon);
+  mac.jumpClock(1801);
+  assert.equal(held(mac), false);
+  tabs[0].url = 'https://x.com/home';
+  await mac.events.updated(1, { url: tabs[0].url }, { active: true });
+  assert.deepEqual(mac.updates, []);
+  website(mac, 'https://x.com/i/api/graphql/1/HomeTimeline', noon);
+  assert.equal(held(mac), true);
+  await mac.state();
+  assert.match(tabs[0].url, /blocked\.html\?domain=x\.com/);
+});
+
+test('while a phone sleeps, a cooldown goes on and a lock waits for a website', async () => {
+  const noon = Date.UTC(2026, 11, 16, 12);
+  const until = noon + 1800000;
+  const h = await start({ phone: true, startNow: noon, tabs: [inFront(1, 'https://example.org/')], blocks: { 'x.com': { until } }, adultSites: { enabled: true, lockUntil: until } });
+  website(h, 'https://news.example/', noon);
+  const held = () => /blocked\.html/.test(h.events.adultRequest({ url: 'https://x.com/', type: 'main_frame' })?.redirectUrl);
+  assert.equal(held(), true);
+  // Asleep, only the system clock goes on.
+  h.jumpClock(1801);
+  assert.equal(held(), false);
+  assert.equal((await h.send({ type: 'saveAdultSites', enabled: false }, settingsSender)).ok, false);
+  website(h, 'https://news.example/', until + 1000);
+  website(h, 'https://wiki.example/', until + 1000);
+  assert.equal((await h.send({ type: 'saveAdultSites', enabled: false }, settingsSender)).ok, true);
 });

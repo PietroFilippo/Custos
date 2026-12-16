@@ -71,4 +71,11 @@ h2 {
 .popup-footer { flex: 0 0 auto; padding: 8px 14px 12px; border-top: 1px solid var(--panel-border); }
 #openOptions { width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; font-size: 13px; }
 
+/* Firefox for Android gives the popup a whole page, and has no pointer that
+   could show the rest of a cut-off name. */
+.android body { width: auto; max-height: none; height: 100vh; height: 100dvh; }
+.android .dom, .android .row-detail > :first-child { white-space: normal; overflow-wrap: anywhere; }
+.android .row-detail { flex-wrap: wrap; }
+.android button { min-height: 44px; }
+
 .error, .notice { font-size: 12.5px; color: var(--warn); background: var(--warn-soft); border-radius: var(--radius-s); padding: 8px 10px; margin: 0 0 10px; }

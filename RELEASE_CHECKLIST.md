@@ -1,4 +1,4 @@
-# Custos 0.5.1 release checklist
+# Custos 0.5.2 release checklist
 
 ## Automated gates
 
@@ -7,7 +7,7 @@
 3. Run `npm test`; all tests must pass (includes end-to-end WASM verification of the built `classifier-worker.js`).
 4. Run the private corpus evaluator as described below (this remains a release qualification gate, not a claim that the current branch has met it). The configured operating point must protect 100% of known misses, achieve unsafe recall of at least 98%, and release at least 90% of clearly safe samples. A recommended alternative threshold alone does not pass this gate.
 5. Run `npm run package`; inspect the archive and confirm it contains `LICENSE`, `licenses/`, and `THIRD_PARTY_NOTICES.md`, and no corpus media, credentials, source maps, development tools, or remote code.
-6. Run `npm run live` (logged out) and `npm run live -- attach` (signed in, in your everyday Zen: home timeline, a profile's media tab, a post, your own profile); every check must pass, and the screenshots must show covered media where expected. Turn the installed Custos back on afterwards. See `tools/live/README.md`.
+6. Run `npm run live` and `npm run live -- --mobile` (logged out) and `npm run live -- attach` (signed in, in your everyday Zen: home timeline, a profile's media tab, a post, your own profile); every check must pass, and the screenshots must show covered media where expected. Turn the installed Custos back on afterwards. See `tools/live/README.md`.
 7. Commit everything, then run `npm run package:source` (it refuses a dirty tree). Unpack the source archive in a fresh folder, run `npm ci` and `npm run package` there, and confirm it contains the same files as the package from step 5. Upload the package built from the unpacked archive, so the upload and the reviewed source always match.
 
 ## Private corpus evaluation
@@ -28,8 +28,8 @@ This script does not evaluate video sampling/aggregation or live X labels/DOM be
 - Open the popup on `blocked.html` and an internal browser page. The blocked domain should appear once with its cooldown; internal pages must never show an extension UUID as a site.
 - Switch between tracked sites/windows, reset an active timer, and let a timer expire. Only focused time should count; stale timeout/alarm notifications must not close a different site early.
 - Test parent/subdomain timer precedence, overlapping cooldowns, duplicate-domain validation, and locked-parent override prevention. Under a rule lock, confirm only stricter edits save, Reset timer is unavailable, and `https://<site>./` still counts and blocks.
-- With an active lock, move the system clock forward several days after browsing a few sites: locks, cooldowns, and the reveal allowance must hold, and must still end after the real time passes. Repeat it with the browser closed while the clock is moved: on the next start the locks must hold before any website has been opened, and settings must say what they wait for.
-- Test a clean install under the new permanent ID `custos@pietrofilippo`; every new setting starts off and hidden media uses the blur cover. Installing next to an old `tabcloser@personal.local` copy must not share or overwrite its storage; remove the old copy before testing. From here on, keep the Custos ID unchanged so future upgrades preserve rules, locks, and manual hides.
+- With an active lock, move the system clock forward several days after browsing a few sites: locks, cooldowns, and the reveal allowance must hold, and must still end after the real time passes. (On a Mac, on Linux, and on a phone a cooldown may open until the next website answers.) Repeat it with the browser closed while the clock is moved: on the next start the locks must hold before any website has been opened, and settings must say what they wait for.
+- Test a clean install under the permanent ID `custos@pietrofilippo`: adult-site blocking and X protection (labels + classifier, Balanced) start on, also for tabs that are open already; everything else starts off, nothing is locked, and hidden media uses the blur cover. Update a copy of the previous version with both switched off: they stay off. Installing next to an old `tabcloser@personal.local` copy must not share or overwrite its storage; remove the old copy before testing. From here on, keep the Custos ID unchanged so future upgrades preserve rules, locks, and manual hides.
 - In `about:addons`, the toolbar tooltip, the settings, popup, and block page titles, the right-click menu, and X notices must all say Custos.
 - With extension access to private windows denied, confirm the settings banner and popup note appear; with access allowed, confirm both disappear.
 - Test X Home, Search, TweetDetail, photo viewer, link-preview cards (large and small), single/multi-image tweets, GIFs, and videos. Card text and links must stay readable; only the preview image is covered.
@@ -68,12 +68,22 @@ This script does not evaluate video sampling/aggregation or live X labels/DOM be
 - With hardware acceleration turned off in Firefox settings, confirm the classifier still answers quickly (WebAssembly fallback) and `about:processes` shows no sustained CPU spike while scrolling X.
 - Open a timeline post that quotes a post with a GIF: the quote-card thumbnail and the opened post must reach the same verdict, liking the quoting post must stay possible when only the quoted media is hidden, released quoted text must come back, and the compact “?” button must fit small thumbnails.
 
+## Firefox for Android QA
+
+On a real phone, with a temporary copy under an ID of its own, so that an installed Custos keeps its data; switch that one off meanwhile. Attach over USB debugging to the Firefox in use. Never point geckodriver at it: that deletes all data of the app.
+
+- Site timer: read a limited site, then go to the home screen, the list of tabs, and another app; only the time on the screen counts. At the limit the page in front becomes the block page and other tabs of the site close. Repeat it with a page opened from another app, and try **Close this tab** in both.
+- X: let a timeline settle and scroll. Hold **Hold to reveal** for two seconds in the timeline and in the photo viewer. Swipe from a covered photo to the next one, press long on a cover, and press Back with the panel and with a painting open. With the finger on a cover, pull the timeline down (it refreshes) and X's video viewer (it closes).
+- Videos: Why hidden? or the live report must name looks at frames, not only the thumbnail. Open X's video viewer and swipe: covers stay on their own videos, and X's buttons stay in reach.
+- Popup and settings: nothing is cut off, **Open settings** returns to the open settings tab, and the lock dialog fits the screen (cancel it).
+- Leave the phone asleep for longer than a block lasts: the site opens again.
+
 ## Publishing on addons.mozilla.org (listed)
 
 First submission (Developer Hub):
 
-1. Tag the release commit (`git tag v0.5.1`) and push the tag. Build `artifacts/custos-0.5.1.zip` (`npm run package`) and `artifacts/custos-0.5.1-source.zip` (`npm run package:source`) from that commit.
-2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** only (not Firefox for Android; see `docs/AMO_LISTING.md`).
+1. Tag the release commit (`git tag v0.5.2`) and push the tag. Build `artifacts/custos-0.5.2.zip` (`npm run package`) and `artifacts/custos-0.5.2-source.zip` (`npm run package:source`) from that commit.
+2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** and **Firefox for Android**.
 3. Answer **Yes** to “Do you need to submit source code?” and upload the source archive.
 4. Fill in the listing from [docs/AMO_LISTING.md](docs/AMO_LISTING.md): summary, description (with the false-positive note), categories, tags, MIT license, homepage, support site, privacy policy (`PRIVACY.md`), screenshots, and the notes for reviewers.
 5. After approval, install Custos from its AMO page in a clean profile and smoke-test timers, adult blocking, X protection, and an upgrade from the previous version.

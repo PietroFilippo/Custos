@@ -3,6 +3,7 @@
 //
 //   npm run live                          logged out, in a throwaway Zen profile under remote control
 //   npm run live -- https://x.com/NASA    the same, on specific pages
+//   npm run live -- --mobile              the same, on X's website for phones
 //   npm run live -- attach                signed in: in your everyday Zen, while you browse X
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -29,6 +30,11 @@ const headless = !flags.has('headed');
 const waitSec = Number(flags.get('wait') || 12);
 const scrolls = Number(flags.get('scroll') ?? 2);
 const capture = flags.has('capture');
+// X's website as a phone gets it: Firefox for Android's user agent, a phone's
+// screen, and a finger instead of a mouse. It shows the layout and the data,
+// not the speed or the media support of a real phone.
+const mobile = flags.has('mobile');
+const phone = { width: 412, height: 780, devicePixelRatio: 2.625 };
 
 // Settings for the test copy. "full" is labels + classifier with profile
 // protection for flagged accounts, so every page-side path is exercised. The
@@ -66,6 +72,12 @@ function writePrefs(profile) {
     'toolkit.telemetry.reportingpolicy.firstRun': false,
     'browser.aboutwelcome.enabled': false,
     'zen.welcome-screen.seen': true,
+    ...(mobile ? {
+      'general.useragent.override': 'Mozilla/5.0 (Android 16; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0',
+      'dom.w3c_touch_events.enabled': 1,
+      'ui.primaryPointerCapabilities': 1, // coarse, no hover
+      'ui.allPointerCapabilities': 1,
+    } : {}),
   };
   writeFileSync(path.join(profile, 'user.js'), Object.entries(prefs)
     .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n') + '\n');
@@ -237,6 +249,10 @@ async function runCheck() {
   try {
     await session.send('webExtension.install', { extensionData: { type: 'path', path: extension } });
     const context = await openTab(session);
+    if (mobile) {
+      const { devicePixelRatio, ...viewport } = phone;
+      await session.send('browsingContext.setViewport', { context, viewport, devicePixelRatio });
+    }
     const ask = async message => JSON.parse(await session.evaluate(context, bridgeCall(message)));
     const responses = [];
     session.on(event => {

@@ -1,5 +1,5 @@
 body {
-  min-height: 100vh;
+  min-height: 100svh;
   display: grid;
   place-items: center;
   padding: 32px 20px;
@@ -43,4 +43,5 @@ h1 { font-size: clamp(22px, 5vw, 28px); letter-spacing: -0.4px; margin: 12px 0 8
 .actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 24px; }
 .actions .primary-action { font-size: 14px; }
 .actions .btn { padding: 10px 14px; font-size: 14px; }
+.leave-note { color: var(--muted); font-size: 13.5px; margin-top: 16px; }
 @media (max-width: 420px) { .block-card { padding: 24px 18px; } }

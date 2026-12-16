@@ -25,7 +25,7 @@ body {
 .notice-banner strong { color: var(--warn); }
 
 /* At a glance: what is on and what is locked; each card jumps to its section. */
-.glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 22px; }
+.glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 10px; margin-bottom: 22px; }
 .glance a {
   display: block; text-decoration: none; color: inherit;
   padding: 12px 14px; border-radius: var(--radius-m);
@@ -118,9 +118,14 @@ body {
 .rule.is-blocked { border-left-color: var(--warn); }
 .rule.is-locked { border-left-color: var(--accent); }
 .rule.disabled { opacity: 0.7; }
+/* See-through, the card would keep its lock dialog behind the next one. */
+.rule:has(.lock-popover:not([hidden])) { opacity: 1; }
 .rule-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .rule-head .domain-input { font-family: ui-monospace, Consolas, monospace; font-size: 14px; flex: 1 1 180px; }
 .rule-head .spacer { flex: 1 1 auto; }
+.rule-head .del { margin-left: auto; }
+.rule-error { color: var(--danger); font-size: 12.5px; margin-top: 8px; }
+.rule-error:empty { display: none; }
 .rule-head .switch { font-size: 13px; }
 .rule-fields { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 14px 0 6px; font-size: 13.5px; }
 .rule-fields + .rule-fields { margin-top: 6px; }
@@ -190,6 +195,19 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--accent); }
   .panel { padding: 16px; }
   .about-grid { grid-template-columns: 1fr; }
   .group .row .help, .option-row .help, .alias-choices { padding-left: 0; }
-  .lock-popover { right: auto; left: 0; }
+  /* As wide as the card it belongs to, wherever in it the button stands. */
+  .rule, .lock-row { position: relative; }
+  .lock-control { position: static; }
+  .lock-popover { left: 0; right: 0; width: auto; max-width: none; }
+  .lock-popover .actions { flex-wrap: wrap; }
+  .segmented:has(input[name="xProfileImages"]) { display: grid; }
+  .segmented:has(input[name="xProfileImages"]) label { border-right: 0; }
+  .segmented:has(input[name="xProfileImages"]) label + label { border-top: 1px solid var(--card-border); }
   .tabcloser-toast { max-width: calc(100vw - 28px); width: max-content; }
+}
+
+/* A lock cannot be taken back: its buttons are not to be hit by mistake. */
+@media (pointer: coarse) {
+  .lock-popover .btn, .lock-popover .presets button { min-height: 44px; }
+  .lock-popover .actions { justify-content: space-between; gap: 16px; }
 }

@@ -11,7 +11,8 @@ test('adult matching respects host boundaries, scheme, case, terminal dots, and 
   const table = fromBuffer(Buffer.from('adult.example\nxn--bcher-kva.example\n'));
   for (const store of [domains, table]) {
     for (const url of ['https://adult.example/', 'http://WWW.ADULT.EXAMPLE.:80/a', 'https://bücher.example',
-      'view-source:https://adult.example/page', 'about:reader?url=' + encodeURIComponent('https://adult.example/article')]) {
+      'view-source:https://adult.example/page', 'about:reader?url=' + encodeURIComponent('https://adult.example/article'),
+      'moz-extension://5f0c-reader/readerview.html?url=' + encodeURIComponent('https://adult.example/article') + '&id=2&colorScheme=dark']) {
       assert.ok(match(url, store), url);
     }
     for (const url of ['https://notadult.example', 'https://adult.example.safe.org', 'https://safe.org/adult.example', 'https://adult.example@safe.org', 'file://adult.example/a', 'garbage']) assert.equal(match(url, store), null);

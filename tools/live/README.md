@@ -18,6 +18,7 @@ Run `npm run build` once first (the check needs the generated classifier files).
 ```sh
 npm run live                               # check x.com/NASA
 npm run live -- https://x.com/NASA/media   # check specific pages
+npm run live -- --mobile                   # the same on X's website for phones
 ```
 
 Your everyday Zen can stay open: the check starts a separate instance. Set `CUSTOS_BROWSER` to use another executable.
@@ -50,6 +51,7 @@ Run `npm run live -- attach` again any time. If the test copy did not change, th
 | `--wait=12` | Seconds to wait after a page opens. |
 | `--scroll=2` | Automated: how many screens to scroll, so more posts load. |
 | `--headed` | Automated: show the browser window (the default is headless). |
+| `--mobile` | Automated: X's website as Firefox for Android gets it (its user agent, a phone's screen, touch). It shows the layout and the data X sends, not the speed or the media support of a real phone. |
 | `--no-covers` | Automated: skip the cover check (see below). |
 | `--covers` | Attach: run the cover check once per page. It covers every post's media until you reload the tab. |
 | `--blur` | Attach: the plain blur instead of paintings. |

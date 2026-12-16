@@ -8,11 +8,15 @@ const unavailable = params.get('unavailable') === '1';
 const $ = id => document.getElementById(id);
 $('domain').textContent = domain;
 document.title = `${domain || 'Site'} blocked · Custos`;
-$('settings').addEventListener('click', () => browser.runtime.openOptionsPage());
+// Firefox for Android opens settings in one more tab every time, and unseen when
+// this page is open inside another app. There they take this page's place.
+const onAndroid = !browser.windows;
+$('settings').addEventListener('click', () => (onAndroid ? location.assign('options.html') : browser.runtime.openOptionsPage()));
 // The only exits are settings and leaving: nothing here shortens a block.
-$('closeTab').addEventListener('click', async () => {
-  const tab = await browser.tabs.getCurrent().catch(() => null);
-  if (tab?.id != null) browser.tabs.remove(tab.id).catch(() => {});
+$('closeTab').addEventListener('click', () => {
+  browser.runtime.sendMessage({ type: 'closeBlockedTab' }).catch(() => {});
+  // A page inside another app cannot be closed from here.
+  if (onAndroid) setTimeout(() => { $('leaveNote').hidden = false; }, 1000);
 });
 
 // "30 minutes" as a noun, "30-minute" before another noun.
@@ -40,12 +44,18 @@ async function fetchState() {
   return s;
 }
 
-async function renderAdultBlock() {
-  const s = await fetchState();
-  const config = s?.adultSites || {};
-  const recovered = unavailable && config.enabled && !config.error;
+// Custos itself may still be starting: what is certain is shown at once.
+function announceAdultBlock() {
   $('countdown').hidden = true;
   $('badge').textContent = 'Adult-site protection';
+  $('title').textContent = 'This site is blocked';
+}
+
+async function renderAdultBlock() {
+  const s = await fetchState();
+  if (!s) return;
+  const config = s.adultSites || {};
+  const recovered = unavailable && config.enabled && !config.error;
   $('card').classList.toggle('expired', !config.enabled || recovered);
   $('title').textContent = !config.enabled
     ? 'Protection is off'
@@ -84,11 +94,15 @@ function renderTimer() {
   const now = trustedNowMs();
   const remaining = Number.isFinite(until) ? Math.max(0, (until - now) / 1000) : 0;
   if (remaining <= 0) {
+    // A limit without a block closes the site's tabs; on a phone this page takes
+    // the place of the one in front.
+    const onlyLimit = rule && !rule.blockAfterClose;
     $('card').classList.add('expired');
-    $('title').textContent = 'Your break is over';
+    $('title').textContent = onlyLimit ? 'Your time is up' : 'Your break is over';
     $('countdown').hidden = true;
-    show('statement', 'The block has ended.' + (rule ? ' Your ' + durationWords(rule.closeAfterSec, true) + ' timer starts again when you go back.' : ''), 'statement ok');
-    $('why').textContent = 'You can navigate back to the site manually.';
+    show('statement', (onlyLimit ? 'You have used the ' + durationWords(rule.closeAfterSec) + ' of your timer.' : 'The block has ended.') +
+      (rule ? ' ' + (onlyLimit ? 'It' : 'Your ' + durationWords(rule.closeAfterSec, true) + ' timer') + ' starts again when you go back.' : ''), 'statement ok');
+    $('why').textContent = onlyLimit ? '' : 'You can navigate back to the site manually.';
     show('lockNote', '');
     return false;
   }
@@ -112,6 +126,7 @@ function renderTimer() {
 }
 
 if (adult) {
+  announceAdultBlock();
   renderAdultBlock();
   setInterval(() => { if (document.visibilityState !== 'hidden') renderAdultBlock(); }, 1000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') renderAdultBlock(); });

@@ -1,3 +1,4 @@
+document.documentElement.classList.toggle('android', !browser.windows);
 const $rules = document.getElementById('rules');
 const $save = document.getElementById('saveStatus');
 const $add = document.getElementById('addRule');
@@ -36,7 +37,12 @@ let snapshot = { rules: [], accumSec: {}, blocks: {}, focus: {}, xProtection: {}
 // Set while locks wait for a website to confirm the time: the last time known.
 let heldLockMs = null;
 let workingRules = null;
+// The list of sites as this page last read or saved it. Saving sends the whole
+// list, and it must not undo what was changed in another settings tab meanwhile.
+let knownRules = '';
+let editedRule = null;
 let saveT = null;
+let saving = null;
 let manualListKey = '';
 let safeListKey = '';
 let revealDraft = false;
@@ -237,6 +243,8 @@ async function refreshSnapshot() {
   heldLockMs = snapshot?.lockNow < snapshot?.trustedNow ? snapshot.lockNow : null;
 }
 
+const storedRules = () => JSON.stringify(snapshot?.rules);
+
 // The whole list of sites is saved at once. Until it has been read, nothing may
 // be added to it: that would replace the saved one.
 let failedLoads = 0;
@@ -250,6 +258,7 @@ async function initialLoad() {
     return;
   }
   workingRules = snapshot.rules.map(rule => ({ ...rule }));
+  knownRules = storedRules();
   render();
   renderSettings();
 }
@@ -342,7 +351,7 @@ function setStatus(card, rule) {
     const reset = el('button', { type: 'button', class: 'btn btn-quiet btn-sm', 'data-action': 'reset' }, 'Reset timer');
     reset.addEventListener('click', async () => {
       const response = await browser.runtime.sendMessage({ type: 'resetAccum', domain: rule.domain });
-      if (!response?.ok) showSaveError(response?.error);
+      if (!response?.ok) showSaveError(response?.error, rule);
       await refreshSnapshot();
       setStatus(card, rule);
     });
@@ -355,7 +364,7 @@ function setStatus(card, rule) {
       const unblock = el('button', { type: 'button', class: 'btn btn-amber btn-sm', 'data-action': 'unblock' }, 'Unblock now');
       unblock.addEventListener('click', () => armConfirm(unblock, 'Confirm unblock', async () => {
         const response = await browser.runtime.sendMessage({ type: 'unblock', domain: rule.domain });
-        if (!response.ok) showSaveError(response.error);
+        if (!response.ok) showSaveError(response.error, rule);
         await refreshSnapshot();
         setStatus(card, rule);
       }));
@@ -378,7 +387,8 @@ function renderRule(rule) {
   const base = (locked && snapshot.rules.find(item => item.id === rule.id)) || rule;
   const card = el('article', { class: 'rule' + (rule.enabled ? '' : ' disabled'), 'data-locked': String(locked) });
 
-  const domainInput = el('input', { class: 'input domain-input', type: 'text', placeholder: 'e.g. x.com', 'aria-label': 'Domain', disabled: locked });
+  const domainInput = el('input', { class: 'input domain-input', type: 'text', placeholder: 'e.g. x.com', 'aria-label': 'Domain', disabled: locked,
+    inputmode: 'url', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
   domainInput.value = rule.domain;
   const enabledCheckbox = el('input', { type: 'checkbox', disabled: locked });
   enabledCheckbox.checked = rule.enabled;
@@ -391,6 +401,7 @@ function renderRule(rule) {
     el('label', { class: 'switch' }, [enabledCheckbox, el('span', null, 'Enabled')]),
     delBtn,
   ]));
+  card.appendChild(el('p', { class: 'rule-error', role: 'alert' }));
 
   const closeAfterInput = el('input', { class: 'input input-num', type: 'number', min: '0.1', step: '0.1',
     max: locked ? String(Math.round((base.closeAfterSec / 60) * 100) / 100) : null });
@@ -424,6 +435,7 @@ function renderRule(rule) {
       help: () => 'Until the lock ends, the rule can only get stricter and can’t be turned off or deleted' +
         (rule.lockUnblock ? ', and its block can’t be ended early' : '') + '. A lock can’t be shortened.',
       async onLock(durationSec) {
+        editedRule = rule;
         const saved = await save();
         if (!saved) return $save.textContent;
         const response = await browser.runtime.sendMessage({ type: 'lockRule', id: rule.id, durationSec });
@@ -436,56 +448,66 @@ function renderRule(rule) {
   setStatus(card, rule);
 
   domainInput.addEventListener('input', event => {
-    rule.domain = event.target.value;
+    // The keyboards of phones put a space after each word they suggest.
+    rule.domain = event.target.value.replace(/\s+/g, '');
     delBtn.setAttribute('aria-label', delLabel(rule.domain));
-    scheduleSave();
+    scheduleSave(rule);
   });
-  closeAfterInput.addEventListener('input', event => {
+  // A locked limit can only go down. On the way to 30 minutes it would stay at
+  // the 3 typed first, so the number counts once its field is left.
+  const numberEvent = locked ? 'change' : 'input';
+  closeAfterInput.addEventListener(numberEvent, event => {
     const value = parseFloat(event.target.value);
     if (!isNaN(value) && value > 0) {
       rule.closeAfterSec = Math.max(1, Math.round(value * 60));
-      scheduleSave();
+      scheduleSave(rule);
     }
   });
   blockCheckbox.addEventListener('change', event => {
     rule.blockAfterClose = event.target.checked;
     blockDurInput.disabled = !rule.blockAfterClose;
-    scheduleSave();
+    scheduleSave(rule);
   });
-  blockDurInput.addEventListener('input', event => {
+  blockDurInput.addEventListener(numberEvent, event => {
     const value = parseFloat(event.target.value);
     if (!isNaN(value) && value > 0) {
       rule.blockDurationSec = Math.max(1, Math.round(value * 60));
-      scheduleSave();
+      scheduleSave(rule);
     }
   });
   lockUnblockCheckbox.addEventListener('change', event => {
     rule.lockUnblock = event.target.checked;
-    scheduleSave();
+    scheduleSave(rule);
   });
   enabledCheckbox.addEventListener('change', event => {
     rule.enabled = event.target.checked;
     card.classList.toggle('disabled', !rule.enabled);
-    scheduleSave();
+    scheduleSave(rule);
   });
   delBtn.addEventListener('click', () => {
     const index = workingRules.findIndex(item => item.id === rule.id);
     if (index < 0) return;
     const [removed] = workingRules.splice(index, 1);
     render();
-    scheduleSave();
+    scheduleSave(removed);
     showUndoToast(removed.domain, () => {
       workingRules.splice(Math.min(index, workingRules.length), 0, removed);
       render();
-      scheduleSave();
+      scheduleSave(removed);
     });
   });
   return card;
 }
 
-function showSaveError(message) {
+// The status at the top is out of sight beside most sites of a list, so the card
+// in question says it too; for one that is gone, the last.
+function showSaveError(message, rule) {
   $save.textContent = message || 'Unable to save.';
   $save.className = 'save-status error';
+  if (!rule) return;
+  const notes = [...$rules.querySelectorAll('.rule-error')];
+  const note = notes[workingRules.findIndex(item => item.id === rule.id)] || notes.at(-1);
+  if (note) note.textContent = $save.textContent;
 }
 
 let undoTimer = null;
@@ -506,29 +528,49 @@ function showUndoToast(domain, onUndo) {
   undoTimer = setTimeout(() => toast.remove(), 5000);
 }
 
-function scheduleSave() {
+function scheduleSave(rule) {
+  editedRule = rule;
   if (saveT) clearTimeout(saveT);
   $save.textContent = 'Saving…';
   $save.className = 'save-status';
-  saveT = setTimeout(save, 400);
+  saveT = setTimeout(() => save(), 400);
 }
 
-async function save() {
-  if (!workingRules) return false;
+// One after the other: a save compares the stored list with what the one before
+// it left there.
+function save() {
   if (saveT) {
     clearTimeout(saveT);
     saveT = null;
   }
-  const rules = workingRules.filter(rule => rule.domain && rule.domain.trim().length > 0);
-  const response = await browser.runtime.sendMessage({ type: 'saveRules', rules }).catch(error => ({ ok: false, error: error.message }));
-  if (!response.ok) {
-    showSaveError(response.error);
+  const job = Promise.resolve(saving).then(saveRules).finally(() => { if (saving === job) saving = null; });
+  saving = job;
+  return job;
+}
+
+const rulesToSave = () => workingRules.filter(rule => rule.domain && rule.domain.trim().length > 0);
+
+async function saveRules() {
+  if (!workingRules) return false;
+  try {
+    await refreshSnapshot();
+    if (storedRules() !== knownRules) {
+      await initialLoad();
+      throw new Error('The list was changed in another tab. It is shown now; please repeat your change.');
+    }
+    const response = await browser.runtime.sendMessage({ type: 'saveRules', rules: rulesToSave() });
+    if (!response?.ok) throw new Error(response?.error);
+    await refreshSnapshot();
+    knownRules = storedRules();
+  } catch (error) {
+    showSaveError(error.message, editedRule);
     // Keep the draft visible so validation errors (such as duplicate domains)
     // can be corrected without losing other unsaved edits.
     return false;
   }
   $save.textContent = 'All changes saved';
   $save.className = 'save-status saved';
+  for (const note of $rules.querySelectorAll('.rule-error')) note.textContent = '';
   return true;
 }
 
@@ -576,7 +618,7 @@ function renderGlance() {
     ['#adult-sites', 'Adult websites', adult.enabled ? adult.error ? 'Attention' : 'On' : 'Off',
       adult.enabled ? adult.error ? 'pill-attention' : 'pill-on' : '',
       adult.enabled ? Number(adult.listCount || 0).toLocaleString() + ' domains' : 'Not blocking',
-      adult.enabled && adult.error ? ['List unavailable · navigation held'] : [adult.safeSearch && adult.enabled ? 'SafeSearch on' : null,
+      adult.enabled && adult.error ? ['List unavailable · navigation held'] : [adult.safeSearch && adult.enabled ? 'SafeSearch on' + (locks.adult ? '' : ' · ') : null,
         locks.adult ? lockChip('Locked until ' + formatShortDate(adult.lockUntil)) : adult.enabled ? 'Not locked' : null],
       adult.enabled && !!adult.error],
     ['#x-protection', 'X protection', level === 'off' ? 'Off' : 'On', level === 'off' ? '' : 'pill-on', levelLabels[level],
@@ -992,6 +1034,8 @@ browser.extension?.isAllowedIncognitoAccess?.()
 async function pollSettings() {
   if (!workingRules || document.visibilityState === 'hidden') return;
   await refreshSnapshot();
+  // Changed in another tab. While this one is saving, the save finds out.
+  if (!saveT && !saving && storedRules() !== knownRules) return initialLoad();
   const cards = [...$rules.querySelectorAll('.rule')];
   const lockChanged = cards.some((card, index) => workingRules[index] &&
     card.dataset.locked !== String(isLocked(snapshot.rules.find(rule => rule.id === workingRules[index].id)?.disableLockedUntil)));
@@ -1008,6 +1052,17 @@ async function pollSettings() {
 }
 
 setInterval(pollSettings, 1000);
+// Closing the tab does not count as leaving the field that was typed in, and
+// leaves no time to wait for anything. Where the whole browser is closed with it,
+// “pagehide” is too late already: the background page saves nothing any more.
+for (const leaving of ['beforeunload', 'pagehide']) addEventListener(leaving, () => {
+  document.activeElement?.blur();
+  if ((saveT || saving) && storedRules() === knownRules) {
+    clearTimeout(saveT);
+    saveT = null;
+    browser.runtime.sendMessage({ type: 'saveRules', rules: rulesToSave() }).catch(() => {});
+  }
+});
 document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') pollSettings(); });
 
 initialLoad();

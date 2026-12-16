@@ -110,6 +110,7 @@
   position: absolute !important;
   text-align: center !important;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9) !important;
+  user-select: none !important;
   z-index: 2147483646 !important;
 }
 
@@ -274,7 +275,7 @@
   font: 600 12px/1.4 system-ui, sans-serif !important;
   padding: 7px 11px !important;
   margin: 3px !important;
-  touch-action: none !important;
+  touch-action: manipulation !important;
 }
 .tabcloser-controls button:hover:not(:disabled) { background: var(--tabcloser-button-hover) !important; }
 .tabcloser-controls button:focus-visible { outline: 2px solid var(--tabcloser-focus) !important; outline-offset: 2px !important; }
@@ -327,8 +328,8 @@
 .tabcloser-meter { background: var(--tabcloser-line) !important; border-radius: 3px !important; height: 5px !important; margin: 8px 0 6px !important; overflow: hidden !important; }
 .tabcloser-meter > div { background: var(--tabcloser-accent) !important; height: 100% !important; }
 .tabcloser-allowance { color: var(--tabcloser-muted) !important; font-size: 12.5px !important; font-variant-numeric: tabular-nums !important; }
-.tabcloser-controls .tabcloser-hold { display: block !important; font-size: 13.5px !important; margin: 10px 0 0 !important; padding: 10px 12px !important; width: 100% !important; }
-.tabcloser-controls .tabcloser-hold:active:not(:disabled) { background: var(--tabcloser-hold-active) !important; }
+.tabcloser-controls .tabcloser-hold { display: block !important; font-size: 13.5px !important; margin: 10px 0 0 !important; padding: 10px 12px !important; touch-action: none !important; user-select: none !important; width: 100% !important; }
+.tabcloser-controls .tabcloser-hold:active:not(:disabled), [data-tabcloser-revealing] .tabcloser-hold { background: var(--tabcloser-hold-active) !important; }
 .tabcloser-controls .tabcloser-secondary { background: transparent !important; border-color: var(--tabcloser-secondary-border) !important; color: var(--tabcloser-secondary-text) !important; margin: 8px 0 0 !important; }
 .tabcloser-manual-text-notice { padding: 8px 10px !important; border-radius: 8px !important; background: var(--tabcloser-surface-raised) !important; border: 1px solid var(--tabcloser-line-soft) !important; }
 
@@ -400,4 +401,24 @@ a[href$="/photo"] { --tabcloser-avatar-blur: 16px; }
   .tabcloser-media-overlay .tabcloser-media-actions { top: 4px !important; right: 4px !important; }
   .tabcloser-media-overlay .tabcloser-media-actions button { font-size: 0 !important; line-height: 1 !important; margin: 0 !important; padding: 5px 8px !important; }
   .tabcloser-media-overlay .tabcloser-media-actions button::before { content: "?" / "" !important; font: 700 12px/1 system-ui, sans-serif !important; }
+}
+
+/* Phones and tablets. */
+@media (pointer: coarse) {
+  /* Large enough for a finger. The small ones keep their size, and only the
+     area that takes the tap grows. */
+  .tabcloser-panel-section button, .tabcloser-lightbox-close { min-height: 44px !important; }
+  .tabcloser-media-actions button, .tabcloser-panel-head button { position: relative !important; }
+  .tabcloser-media-actions button::after, .tabcloser-panel-head button::after { content: "" !important; inset: -8px !important; position: absolute !important; }
+  /* The panel covers half of a phone's screen and can lie over the media it
+     shows: until the finger is lifted, only the button and the time left stay. */
+  .tabcloser-control-panel[data-tabcloser-revealing] { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+  .tabcloser-control-panel[data-tabcloser-revealing] > * { visibility: hidden !important; }
+  .tabcloser-control-panel[data-tabcloser-revealing] :is(.tabcloser-hold, .tabcloser-meter) { visibility: visible !important; }
+  /* X's photo viewer has buttons of its own in both top corners, and its bar
+     along the bottom. */
+  :is([role="dialog"], [aria-modal="true"]) .tabcloser-media-overlay .tabcloser-media-actions { left: 50% !important; right: auto !important; transform: translateX(-50%) !important; }
+  @container tabcloser-cell (min-height: 240px) {
+    :is([role="dialog"], [aria-modal="true"]) .tabcloser-media-overlay .tabcloser-overlay-label { margin-bottom: 64px !important; }
+  }
 }

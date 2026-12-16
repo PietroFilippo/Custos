@@ -9,6 +9,7 @@
   let contextTarget = null, panel = null, panelRoot = null, allowanceText = null, holdButton = null, meter = null;
   let holding = false, requestGeneration = 0, lease = null, revealTimer = null, refreshTimer = null;
   let allowanceTimer = null;
+  let forgetBack = null;
   let revealStarted = 0, revealDuration = 0, revealPage = '';
   const marked = new Set();
   const manualRoots = new Set();
@@ -102,6 +103,7 @@
   function closePanel() {
     stopReveal();
     clearInterval(allowanceTimer); allowanceTimer = null;
+    forgetBack?.(); forgetBack = null;
     const previousRoot = panelRoot;
     panel?.remove(); panel = null; panelRoot = null; holdButton = null; allowanceText = null; meter = null;
     // Return keyboard focus to the control that opened the panel without
@@ -139,6 +141,7 @@
     const label = kind ? paragraph(kind, 'tabcloser-kind') : null;
     panel.append(head, panelSection(...[label, paragraph(text)].filter(Boolean)));
     document.documentElement.appendChild(panel);
+    forgetBack = closeOnBack(closePanel);
     panel.querySelector('button').focus({ preventScroll: true });
   }
   const perPostSec = source => source?.revealPerPostSec || (source?.postLimitMs ? source.postLimitMs / 1000 : 3);
@@ -188,6 +191,9 @@
       startReveal(root);
     });
     holdButton.addEventListener('pointerleave', stopReveal);
+    // The browser answers a finger held still with its menu and text selection
+    // after half a second, which would end the reveal.
+    holdButton.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
     holdButton.addEventListener('keydown', event => {
       if (![' ', 'Enter'].includes(event.key)) return;
       event.preventDefault();
@@ -317,6 +323,7 @@
     revealPage = page;
     closeLightbox();
     if (revealDuration <= 0) { stopReveal(); return; }
+    panel?.setAttribute('data-tabcloser-revealing', '');
     paintReveal();
     const postCapMs = result.postLimitMs || perPostSec(snapshot) * 1000;
     revealTimer = setInterval(() => {
@@ -356,6 +363,7 @@
   function stopReveal() {
     holding = false; requestGeneration += 1;
     clearInterval(revealTimer); revealTimer = null;
+    panel?.removeAttribute('data-tabcloser-revealing');
     for (const node of marked) {
       for (const name of ['data-tabcloser-revealed', 'data-tabcloser-overlay-revealed', 'data-tabcloser-text-revealed', 'data-tabcloser-quote-revealed', 'data-tabcloser-collapse-revealed']) node.removeAttribute(name);
       node.style.removeProperty('--tabcloser-peek-ms');
