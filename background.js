@@ -114,10 +114,13 @@ async function loadState() {
   // A server time seen before a restart, aged by the device clock until a
   // fresh response arrives.
   const savedClock = data.serverClock;
-  if (!serverClock && Number.isFinite(savedClock?.server) && Number.isFinite(savedClock?.wall)) {
-    serverClock = { server: savedClock.server, wall: savedClock.wall, mono: null, doubt: savedClock.doubt > 0 ? savedClock.doubt : 0 };
-  }
   xUserControls = TabCloserXUserControls.normalize(data.xUserControls);
+  if (Number.isFinite(savedClock?.server) && Number.isFinite(savedClock?.wall)) {
+    serverClock = { server: savedClock.server, wall: savedClock.wall, mono: null, doubt: savedClock.doubt > 0 ? savedClock.doubt : 0, hosts: [] };
+  }
+  const answers = earlyAnswers ?? [];
+  earlyAnswers = null;
+  for (const answer of answers) recordServerTime(...answer);
   state.rules = sanitizeStoredRules(data.rules);
   state.accumSec = sanitizeStoredAccum(data.accumSec);
   state.blocks = sanitizeStoredBlocks(data.blocks);
@@ -231,9 +234,9 @@ async function persist() {
 const MIN_REAL_SERVER_EPOCH = Date.UTC(2025, 0, 1);
 const SLOW_CLOCK_MS = 24 * 60 * 60 * 1000;
 // `mono` is null from a start of this page until a website has given the time.
-// `doubt` is set while one website alone (`host`) says that the system clock is
-// ahead: by how much.
-let serverClock = null; // { server, wall, mono, doubt, host }
+// `hosts` are the websites that agree on it, up to three. `doubt` is set while
+// one alone says that the system clock is ahead: by how much.
+let serverClock = null; // { server, wall, mono, doubt, hosts }
 let pendingClockJump = null; // { server, host, mono }
 const monotonic = () => (typeof performance === 'object' ? performance.now() : null);
 
@@ -247,15 +250,18 @@ function serverClockEstimate() {
 }
 
 // The system clock, put right by the servers': never more than a minute ahead
-// of them, and moved up to them when it is slow (a wrong time zone, say) or
-// locks and cooldowns would outlast what was asked. Only by a day, so that a few
-// servers with a wrong date cannot end a long lock.
+// of them, and moved up to them when it is slow (a wrong time zone or date), or
+// locks and cooldowns would outlast what was asked.
 function trustedNow() {
   const now = Date.now();
   const estimate = serverClockEstimate();
   if (estimate == null) return now;
-  return Math.min(Math.max(now, Math.min(estimate, now + SLOW_CLOCK_MS)), estimate + 60000);
+  return Math.min(Math.max(now, estimate), estimate + 60000);
 }
+
+// Two servers could share a wrong date, which must not end a long lock. Where
+// they put the system clock more than a day behind, a third one has to agree.
+const farBehind = () => serverClock.hosts.length < 3 && serverClockEstimate() > Date.now() + SLOW_CLOCK_MS;
 
 // What locks and "Not sensitive" marks go by. After a start of this page only
 // the system clock tells how long it was away, and that may have been moved.
@@ -264,7 +270,9 @@ function trustedNow() {
 // itself gives the time.
 function lockNow() {
   const now = trustedNow();
-  return serverClock && serverClock.mono == null ? Math.min(now, serverClock.server) : now;
+  if (!serverClock) return now;
+  if (serverClock.mono == null) return Math.min(now, serverClock.server);
+  return farBehind() ? Date.now() + SLOW_CLOCK_MS : now;
 }
 
 // The day that the daily allowances count for. The system clock has no say in
@@ -279,18 +287,27 @@ function dayNow() {
 // locks, while never exceeding trustedNow() slack when the OS clock is ahead.
 // Before a website has confirmed it, the estimate may run ahead by as much as
 // the clock was slow before it was set right, so only the last time known counts.
+// While one website alone calls the clock fast, it may itself be slow: nothing
+// made now may be over as soon as the next one answers. A day too long at most.
 function trustedDeadlineNow() {
   if (!serverClock) return Date.now();
-  return Math.max(trustedNow(), serverClock.mono == null ? serverClock.server : serverClockEstimate());
+  const unconfirmed = serverClock.mono == null;
+  const now = unconfirmed ? Math.min(trustedNow(), Date.now() + SLOW_CLOCK_MS) : trustedNow();
+  return Math.max(now, (unconfirmed ? serverClock.server : serverClockEstimate()) + Math.min(serverClock.doubt, SLOW_CLOCK_MS));
 }
 
 let savedServerClock = { mono: -Infinity, ahead: 0, doubt: 0 }; // when it was saved, and how far ahead the system clock was
-function recordServerTime(details) {
+// The answer that wakes this page arrives before the last time known has been
+// read. It waits for that, and is then judged like any other.
+let earlyAnswers = [];
+function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) {
   if (details.fromCache) return;
+  if (earlyAnswers) {
+    if (earlyAnswers.length < 20) earlyAnswers.push([details, monoNow, wallNow]);
+    return;
+  }
   const header = name => details.responseHeaders?.find(item => item.name.toLowerCase() === name)?.value;
-  const monoNow = monotonic();
-  const wallNow = Date.now();
-  if (serverClock?.mono != null && monoNow != null && !serverClock.doubt) {
+  if (serverClock?.mono != null && monoNow != null && !serverClock.doubt && !farBehind()) {
     const monoElapsed = monoNow - serverClock.mono;
     const wallElapsed = wallNow - serverClock.wall;
     const wakeOrJump = Math.abs(wallElapsed - monoElapsed) > 60000;
@@ -308,9 +325,11 @@ function recordServerTime(details) {
   const unconfirmed = serverClock != null && serverClock.mono == null;
   const near = time => Math.abs(server - time) <= 120000;
   let doubt = 0;
+  let hosts = [host];
   if (near(expected)) {
+    hosts = [...new Set([...(serverClock?.hosts ?? []), host])].slice(0, 3);
     // A second host that says the same settles it.
-    if (serverClock?.doubt && (serverClock.host ?? host) === host) doubt = expected + serverClock.doubt - server;
+    if (serverClock?.doubt && hosts.length < 2) doubt = expected + serverClock.doubt - server;
     pendingClockJump = null;
   } else if (serverClock?.doubt && near(expected + serverClock.doubt)) {
     // The system clock was right, and the host that said otherwise was slow.
@@ -328,6 +347,7 @@ function recordServerTime(details) {
         ? Math.max(0, monoNow - pendingClockJump.mono)
         : 0;
       if (Math.abs(server - (pendingClockJump.server + pendingElapsed)) <= 120000) {
+        hosts = [pendingClockJump.host, host];
         pendingClockJump = null;
       } else {
         pendingClockJump = { server, host, mono: monoNow };
@@ -339,16 +359,16 @@ function recordServerTime(details) {
     }
   }
 
-  const heldAt = unconfirmed ? lockNow() : null;
-  serverClock = { server, wall: wallNow, mono: monoNow, doubt, host };
-  if (heldAt != null) releaseDueMarks(heldAt);
+  const heldAt = lockNow();
+  serverClock = { server, wall: wallNow, mono: monoNow, doubt, hosts };
+  releaseDueMarks(heldAt);
   const ahead = wallNow - server;
   if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000 || !doubt !== !savedServerClock.doubt) {
     savedServerClock = { mono: monoNow ?? 0, ahead, doubt };
     browser.storage.local.set({ serverClock: { server, wall: wallNow, doubt } }).catch(() => {});
   }
 }
-browser.webRequest.onHeadersReceived?.addListener(recordServerTime,
+browser.webRequest.onHeadersReceived?.addListener(details => recordServerTime(details),
   { urls: ['https://*/*'], types: ['main_frame', 'sub_frame', 'xmlhttprequest'] }, ['responseHeaders']);
 
 function isLockActive(until) {
@@ -1462,9 +1482,10 @@ async function scheduleSafeMarkAlarm() {
   browser.alarms.create('xSafeMarks', { when: Date.now() + Math.max(0, next - trustedNow()) + 1000 });
 }
 
-// Once a website confirms the time, marks that came due since the last time
-// known (`heldAt`) take effect in the open X tabs too.
+// When a website confirms the time or puts it right, marks that came due by
+// that (since `heldAt`) take effect in the open X tabs too.
 function releaseDueMarks(heldAt) {
+  if (!Object.keys(xUserControls.safe).length) return;
   enqueueStateChange(async () => {
     const due = now => TabCloserXUserControls.safeMarkList(xUserControls, now).filter(mark => mark.active).length;
     if (due(lockNow()) !== due(heldAt)) await notifyXControls();

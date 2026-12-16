@@ -37,7 +37,7 @@ class ImageData {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, failedReads = 0, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -135,6 +135,8 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     },
   });
   for (const file of ['common.js', 'background.js']) vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
+  // The answer that wakes this page is handed over before anything saved has been read.
+  if (wokenBy) events.headers({ url: 'https://mail.example/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(wokenBy).toUTCString() }] });
   // The waits between tries to read the settings.
   for (let turn = failedReads * 4; turn > 0; turn -= 1) {
     await new Promise(resolve => setImmediate(resolve));
@@ -672,6 +674,9 @@ test('a mark that came due while the browser was closed shows its media once a w
     website(h, 'https://x.com/', answer);
     await h.state();
     assert.deepEqual(told(h), active ? [true] : [], 'open X tabs are told when it takes effect');
+    const woken = await start({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 1 }], allTabsMatch: true, xProtection: { labeled: { enabled: true }, model: { enabled: true } }, xUserControls: marks, serverClock: { server: last, wall: last }, startNow: last + 2 * DAY, wokenBy: answer });
+    await woken.state();
+    assert.deepEqual(told(woken), active ? [true] : [], 'also by the answer that woke this page');
   }
 });
 
@@ -802,6 +807,44 @@ test('with a slow system clock, cooldowns and locks last as long as asked', asyn
     h.advance(301);
     assert.equal(blocked(), false, 'and the cooldown after its fifteen minutes');
   }
+});
+
+test('with a date that is days behind, cooldowns and locks last as long as asked too', async () => {
+  const real = Date.UTC(2026, 11, 15, 12);
+  for (const slow of [25 * 3600, 30 * 86400]) {
+    const h = await start({ startNow: real - slow * 1000, rules: [rule('x.com', { closeAfterSec: 10, blockDurationSec: 900 })], xProtection: { labeled: { enabled: true }, model: { enabled: true } } });
+    website(h, 'https://x.com/', real);
+    website(h, 'https://api.x.com/', real);
+    const lock = await h.send({ type: 'lockXProtection', target: 'model', durationSec: 600 }, settingsSender);
+    assert.ok(Math.abs(lock.until - real - 600000) < 2000, 'the lock ends by the real time');
+    h.advance(11);
+    await h.tick();
+    const blocked = () => !!h.events.adultRequest({ url: 'https://x.com/', type: 'main_frame' })?.redirectUrl;
+    assert.equal(blocked(), true, 'the site is cooling down');
+    h.advance(901);
+    assert.equal(blocked(), false, 'the cooldown has ended');
+    const open = async () => (await h.send({ type: 'saveXProtection', labeled: true, model: false }, settingsSender)).ok;
+    assert.equal(await open(), false, 'two websites could share one wrong clock');
+    website(h, 'https://news.example/', real + 912000);
+    assert.equal(await open(), true, 'a third one settles it');
+  }
+});
+
+test('a lock or cooldown made on the word of one slow website is not over when the next one answers', async () => {
+  const last = Date.UTC(2026, 11, 14, 23);
+  const real = last + 9 * 3600000;
+  const h = await start({ startNow: real, rules: [rule('x.com', { closeAfterSec: 10, blockDurationSec: 1800 })], adultSites: { enabled: true }, serverClock: { server: last, wall: last } });
+  // The first one to answer in the morning is three hours behind.
+  website(h, 'https://wiki.company.example/', real - 3 * 3600000);
+  const { until } = await h.send({ type: 'lockAdultSites', durationSec: 3600 }, settingsSender);
+  h.advance(11);
+  await h.tick();
+  const cooldown = (await h.state()).blocks['x.com'].until;
+  for (const url of ['https://x.com/', 'https://api.x.com/']) website(h, url, real + 11000);
+  assert.ok(Math.abs(until - real - 3600000) <= 60000, 'the lock lasts the hour that was asked');
+  assert.ok(Math.abs(cooldown - real - 1811000) <= 60000, 'the cooldown its half hour');
+  assert.equal((await h.send({ type: 'saveAdultSites', enabled: false }, settingsSender)).ok, false);
+  assert.ok(h.events.adultRequest({ url: 'https://x.com/', type: 'main_frame' })?.redirectUrl);
 });
 
 test('a slow system clock that has been set right does not make new locks too long', async () => {
