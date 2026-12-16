@@ -240,8 +240,18 @@ async function refreshSnapshot() {
   heldLockMs = snapshot?.lockNow < snapshot?.trustedNow ? snapshot.lockNow : null;
 }
 
+// The whole list of sites is saved at once. Until it has been read, nothing may
+// be added to it: that would replace the saved one.
+let failedLoads = 0;
 async function initialLoad() {
-  await refreshSnapshot();
+  const unread = await refreshSnapshot().then(() => !snapshot?.rules, () => true);
+  document.getElementById('loadError').hidden = !unread;
+  $glance.hidden = document.querySelector('.shell').hidden = $add.disabled = unread;
+  if (unread) {
+    // The background page reads them anew after it has been idle for 30 seconds.
+    setTimeout(initialLoad, failedLoads++ ? 35000 : 2000);
+    return;
+  }
   workingRules = snapshot.rules.map(rule => ({ ...rule }));
   render();
   renderSettings();
@@ -513,7 +523,7 @@ async function save() {
     saveT = null;
   }
   const rules = workingRules.filter(rule => rule.domain && rule.domain.trim().length > 0);
-  const response = await browser.runtime.sendMessage({ type: 'saveRules', rules });
+  const response = await browser.runtime.sendMessage({ type: 'saveRules', rules }).catch(error => ({ ok: false, error: error.message }));
   if (!response.ok) {
     showSaveError(response.error);
     // Keep the draft visible so validation errors (such as duplicate domains)
@@ -971,7 +981,6 @@ function renderSettings() {
 }
 
 $add.addEventListener('click', () => {
-  if (!workingRules) workingRules = [];
   workingRules.push(defaultRule());
   render();
   $rules.querySelector('.rule:last-child .domain-input')?.focus();

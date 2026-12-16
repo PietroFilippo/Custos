@@ -6,23 +6,26 @@ const { JSDOM } = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const rule = domain => ({ id: domain, domain, enabled: true, closeAfterSec: 180, blockDurationSec: 1800 });
 
-async function start(t, rules, blocks = {}, state = {}) {
+async function start(t, rules, blocks = {}, state = {}, unread = 0) {
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'options.html'), 'utf8'), { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
   const callbacks = new Map();
   let intervalFn = null;
   let timerId = 0;
+  const sent = [];
   w.setInterval = fn => { intervalFn = fn; return 1; };
   w.setTimeout = callback => { const id = ++timerId; callbacks.set(id, callback); return id; };
   w.clearTimeout = id => callbacks.delete(id);
-  w.browser = { runtime: { getManifest: () => ({ version: '0.5.1' }), sendMessage: async msg => msg.type === 'getState'
-    ? { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {}, trustedNow: Date.now(), ...state }
-    : { ok: false, error: 'x.com already has a rule. Edit that rule instead.' } } };
+  w.browser = { runtime: { getManifest: () => ({ version: '0.5.1' }), sendMessage: async msg => {
+    if (msg.type !== 'getState') { sent.push(msg); return { ok: false, error: 'x.com already has a rule. Edit that rule instead.' }; }
+    if (unread-- > 0) throw new Error('Custos could not read its settings. Restart the browser.');
+    return { rules: structuredClone(rules), accumSec: {}, blocks, xProtection: {}, trustedNow: Date.now(), ...state };
+  } } };
   for (const file of ['common.js', 'options.js']) w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
   await new Promise(resolve => setImmediate(resolve));
   return {
-    w,
+    w, sent,
     async tick() { if (intervalFn) await intervalFn(); },
     async save() { for (const [id, fn] of [...callbacks]) { callbacks.delete(id); await fn(); } },
   };
@@ -49,6 +52,28 @@ test('settings explain a longer inherited cooldown instead of promising an earli
   const child = h.w.document.querySelectorAll('.rule')[1];
   assert.match(child.querySelector('.status').textContent, /Blocked by example.com/);
   assert.equal(child.querySelector('[data-action="unblock"]'), null);
+});
+
+test('settings that could not be read are not shown as an empty list, nor replaced by one', async t => {
+  const h = await start(t, [rule('reddit.com'), rule('youtube.com')], {}, {}, 1);
+  const at = id => h.w.document.getElementById(id);
+  const shown = node => !node.closest('[hidden]');
+  assert.equal(shown(at('loadError')), true);
+  assert.match(at('loadError').textContent, /could not read its settings/);
+  assert.equal(shown(at('rules')) || shown(at('glance')), false, 'nothing is shown as if it were the settings');
+  at('addRule').click();
+  assert.equal(h.w.document.querySelectorAll('.rule').length, 0);
+  // The page tries again by itself.
+  await h.save();
+  assert.equal(shown(at('loadError')), false);
+  assert.equal(shown(at('rules')) && shown(at('glance')), true);
+  assert.equal(h.w.document.querySelectorAll('.rule').length, 2);
+  at('addRule').click();
+  const input = [...h.w.document.querySelectorAll('.rule .domain-input')].pop();
+  input.value = 'x.com';
+  input.dispatchEvent(new h.w.Event('input', { bubbles: true }));
+  await h.save();
+  assert.deepEqual(h.sent.filter(msg => msg.type === 'saveRules').map(msg => msg.rules.map(item => item.domain)), [['reddit.com', 'youtube.com', 'x.com']]);
 });
 
 test('a lock past its date stays shown until a website has confirmed the time', async t => {

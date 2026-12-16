@@ -26,6 +26,11 @@
     Timers, adult-site blocking, and X protection are all inactive there. To include them, open <code>about:addons</code>, choose Custos, and set <em>Run in Private Windows</em> to <em>Allow</em>.
   </p>
 
+  <p id="loadError" class="notice-banner" role="alert" hidden>
+    <strong>Custos could not read its settings.</strong>
+    They are still saved. This page tries again by itself; if this message stays, restart the browser.
+  </p>
+
   <nav id="glance" class="glance" aria-label="At a glance"></nav>
 
   <div class="shell">
@@ -44,7 +49,7 @@
             <h2 id="rulesTitle">Site timers</h2>
             <p class="help">Each site counts only while its tab is focused. At the limit its tabs close, and the site can stay blocked for a while. A rule for <code>example.com</code> also covers its subdomains.</p>
           </div>
-          <button id="addRule" class="btn btn-green" type="button">+ Add site</button>
+          <button id="addRule" class="btn btn-green" type="button" disabled>+ Add site</button>
         </div>
         <div id="rules"></div>
         <p class="help">“Unblock now” asks for a second click to confirm. Deleting a site shows an Undo notice for a few seconds.</p>
