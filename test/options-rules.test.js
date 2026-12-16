@@ -300,10 +300,11 @@ test('the number of a locked site counts once it is typed in full', async t => {
   assert.deepEqual([list.saves, list.rules[0].closeAfterSec], [1, 1800]);
 });
 
-test('what was typed last counts when the tab is closed on it', async t => {
+test('what was typed last counts when the tab, or the whole browser, is closed on it', async t => {
   const rules = [{ ...rule('x.com'), closeAfterSec: 3600, disableLockedUntil: Date.now() + 3600000 }, rule('reddit.com')];
-  const closed = async (at, value, meanwhile = () => {}) => {
-    const h = await start(t, rules);
+  let h;
+  const closed = async (events, at, value, meanwhile = () => {}) => {
+    h = await start(t, rules);
     const list = keepList(h, rules);
     const { minutes } = fields(h, at);
     // Browsers report a change when somebody leaves a field they typed in.
@@ -311,15 +312,24 @@ test('what was typed last counts when the tab is closed on it', async t => {
     minutes.focus();
     if (value) type(h, minutes, value, ['input']);
     await meanwhile(h, list);
-    h.w.dispatchEvent(new h.w.Event('pagehide'));
+    for (const name of events) h.w.dispatchEvent(new h.w.Event(name));
     // Nothing that has to wait is done any more.
     return [list.saves, ...list.rules.map(item => item.closeAfterSec)];
   };
-  assert.deepEqual(await closed(0, '30'), [1, 1800, 180]);
-  assert.deepEqual(await closed(1, '5'), [1, 3600, 300]);
-  assert.deepEqual(await closed(0, null), [0, 3600, 180]);
-  // Changed in another tab since: that one wins.
-  assert.deepEqual(await closed(1, '5', (h, list) => { list.rules[1].closeAfterSec = 600; return h.tick(); }), [0, 3600, 600]);
+  // With the browser closing, only the first event still reaches the background
+  // page; some ways to close a tab skip it.
+  for (const events of [['beforeunload'], ['pagehide'], ['beforeunload', 'pagehide']]) {
+    assert.deepEqual(await closed(events, 0, '30'), [1, 1800, 180]);
+    assert.deepEqual(await closed(events, 1, '5'), [1, 3600, 300]);
+    assert.deepEqual(await closed(events, 0, null), [0, 3600, 180]);
+    // Changed in another tab since: that one wins.
+    assert.deepEqual(await closed(events, 1, '5', (h, list) => { list.rules[1].closeAfterSec = 600; return h.tick(); }), [0, 3600, 600]);
+  }
+  // Still open, because a page in another tab asked to stay: it shows what it saved.
+  await closed(['beforeunload'], 0, '30');
+  await h.save();
+  await h.tick();
+  assert.deepEqual([fields(h, 0).minutes.value, fields(h, 0).error.textContent], ['30', '']);
 });
 
 test('the summary keeps its parts apart', async t => {

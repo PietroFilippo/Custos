@@ -55,7 +55,7 @@ function phonePage(tab, tell) {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null, phone = false, system = phone ? 'Android 16' : 'Windows NT 10.0', videoReads, videoLooks } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, adultListLoads = null, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null, phone = false, system = phone ? 'Android 16' : 'Windows NT 10.0', videoReads, videoLooks } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -82,6 +82,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     TabCloserXUserControls: require('../x-user-controls.js'),
     TabCloserXVideoFrames: { ...require('../x-video-frames.js'), ...(openVideo ? { openVideo } : {}) },
     TabCloserAdultSites: { ...require('../adult-sites.js'), async load() {
+      await adultListLoads;
       if (adultListFails) throw new Error('List unavailable');
       return { domains: new Set(['adult.example']), metadata: { count: 1, retrievedAt: '2026-09-22' } };
     } },
@@ -1392,6 +1393,23 @@ test('a picture is downloaded for its check from X’s servers only, also after 
   assert.equal((await check('https://pbs.twimg.com/media/moved?format=jpg&name=small')).reason, 'error', 'nor taken from there');
 });
 
+test('a picture checked for a private window stays out of Firefox’s cache', async () => {
+  const asked = [];
+  // The smaller version is refused, so that the picture is asked for twice.
+  const h = await start({ xProtection: { model: { enabled: true } }, classify: () => scored(0.01), fetchMedia: async (url, { cache }) => {
+    asked.push(cache);
+    return { ok: !url.includes('360x360'), url, headers: new Map([['content-type', 'image/jpeg']]), blob: async () => ({ size: 10 }) };
+  } });
+  const check = async (name, incognito) => {
+    const url = `https://pbs.twimg.com/media/${name}?format=jpg&name=small`;
+    const result = await h.send({ type: 'classifyXMedia', kind: 'url', mediaKey: 'key|' + url, url }, { ...xSender, tab: { ...xSender.tab, incognito } });
+    assert.equal(result.verdict, 'safe');
+    return asked.splice(0);
+  };
+  assert.deepEqual(await check('seen-in-private', true), ['no-store', 'no-store']);
+  assert.deepEqual(await check('seen-normally', false), ['force-cache', 'reload']);
+});
+
 test('waking up prepares the classifier only for an X page in view', async () => {
   const model = { model: { enabled: true, sensitivity: 'balanced' } };
   const visibleXTab = { id: 1, url: 'https://x.com/home', active: true };
@@ -1568,6 +1586,11 @@ test('a new installation starts with adult-site blocking and X protection on, an
   assert.deepEqual([xProtection.revealLockUntil, xProtection.blockLike, xProtection.replaceText, xProtection.profile.images], [null, false, false, 'off']);
   assert.deepEqual(h.updates, [{ id: 2, url: 'moz-extension://test/blocked.html?reason=adult&domain=adult.example' }], 'also for what is open already');
   assert.ok(h.tabMessages.some(({ tabId, message }) => tabId === 1 && message.type === 'xProtectionChanged' && message.xProtection.model.enabled));
+  // A start that ends before the big list has been read.
+  const cutShort = await start({ ...fresh, adultListLoads: new Promise(() => {}) });
+  cutShort.install('install');
+  for (let turn = 0; turn < 10; turn += 1) await new Promise(setImmediate);
+  assert.deepEqual([cutShort.saved()?.adultSites.enabled, cutShort.saved()?.xProtection.model.enabled], [true, true]);
   // Without its list, adult-site blocking would hold back every page.
   const listless = await start({ ...fresh, adultListFails: true });
   await listless.install('install');

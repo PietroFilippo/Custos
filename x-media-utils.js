@@ -52,9 +52,9 @@
   }
 
   // --- Frames of a <video> ---
-  // Drawn into a canvas, a video leaves it empty in Firefox for Android before
-  // version 164 (bugs 1526207 and 2096937), and no error tells. An empty picture
-  // would pass for a harmless frame. WebGL does get the frame there, and what it
+  // Drawn into a canvas, a video leaves it empty in Firefox for Android (bugs
+  // 1526207 and 2096937; Nightly 164 tests a change), and no error tells. An empty
+  // picture would pass for a harmless frame. WebGL does get the frame there, and what it
   // draws can be read like any picture. Where several WebGL canvases read one
   // video, only the first gets its frames (bug 2101923) and the others a plain
   // color, so a single one reads them all. How many videos WebGL may read there

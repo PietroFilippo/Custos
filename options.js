@@ -1053,10 +1053,13 @@ async function pollSettings() {
 
 setInterval(pollSettings, 1000);
 // Closing the tab does not count as leaving the field that was typed in, and
-// leaves no time to wait for anything.
-addEventListener('pagehide', () => {
+// leaves no time to wait for anything. Where the whole browser is closed with it,
+// “pagehide” is too late already: the background page saves nothing any more.
+for (const leaving of ['beforeunload', 'pagehide']) addEventListener(leaving, () => {
   document.activeElement?.blur();
   if ((saveT || saving) && storedRules() === knownRules) {
+    clearTimeout(saveT);
+    saveT = null;
     browser.runtime.sendMessage({ type: 'saveRules', rules: rulesToSave() }).catch(() => {});
   }
 });

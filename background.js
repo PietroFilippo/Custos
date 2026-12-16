@@ -1222,7 +1222,9 @@ async function fetchXMediaBlob(fetchUrl, cache, signal) {
   return blob;
 }
 
-async function imageDataFromXUrl(value) {
+// Firefox would keep what this page downloads in its cache on the disk, also
+// where the picture is shown in a private window.
+async function imageDataFromXUrl(value, inPrivate) {
   if (!TabCloserXMediaUtils.isXMediaUrl(value)) throw new Error('unapproved media URL');
   const size = TabCloserXVerdict.MODEL_INPUT_SIZE;
   const fetchUrl = preferredXFetchUrl(value);
@@ -1231,13 +1233,13 @@ async function imageDataFromXUrl(value) {
   try {
     let bitmap;
     try {
-      bitmap = await createImageBitmap(await fetchXMediaBlob(fetchUrl, 'force-cache', controller.signal));
+      bitmap = await createImageBitmap(await fetchXMediaBlob(fetchUrl, inPrivate ? 'no-store' : 'force-cache', controller.signal));
     } catch (error) {
       if (controller.signal.aborted) throw error;
       // Retry bypassing cache, falling back to the original URL if the resized
       // variant was rejected by the CDN.
       const fallbackUrl = fetchUrl !== value ? value : fetchUrl;
-      bitmap = await createImageBitmap(await fetchXMediaBlob(fallbackUrl, 'reload', controller.signal));
+      bitmap = await createImageBitmap(await fetchXMediaBlob(fallbackUrl, inPrivate ? 'no-store' : 'reload', controller.signal));
     }
     try {
       const look = (...area) => {
@@ -1356,7 +1358,7 @@ async function classifyXMedia(msg, sender) {
   const job = (async () => {
     try {
       const loaded = msg.kind === 'url'
-        ? await enqueueXMediaLoad(() => imageDataFromXUrl(msg.url))
+        ? await enqueueXMediaLoad(() => imageDataFromXUrl(msg.url, sender.tab?.incognito))
         : { whole: onPageColors(imageDataFromFrameMessage(msg)), center: null };
       let classified = await classifyOnPageColors(loaded.whole, sensitivity);
       const looks = { whole: classified.scores, center: loaded.center ? undefined : null };
@@ -1481,7 +1483,8 @@ async function lookIntoXVideoInTime(url, thumbnail, sensitivity) {
 // plays any more, anywhere. Custos stops long before that, even if an update of
 // Custos clears the count midway, and judges further videos by their thumbnail.
 // The second half is for those whose thumbnail looks suspicious or is missing.
-// From version 164 on no video needs WebGL there.
+// Firefox Nightly 164 tests a change after which no video needs WebGL there (bug
+// 2103142 is about bringing it to regular Firefox).
 const PHONE_VIDEO_READS = 40;
 let videoReads = 0;
 // `take` uses up a place. That is asked for only once there is a frame to read,
@@ -1813,12 +1816,18 @@ async function handleXControlMessage(msg, sender, verified = null) {
 
 // A new installation starts with adult-site blocking and X protection on. An
 // update never changes what somebody has chosen, nor does installing again over
-// settings that are still there.
+// settings that are still there. Firefox tells of an installation only once, so
+// the choice is saved first: should this start be cut short, the next one goes by it.
 browser.runtime.onInstalled?.addListener(({ reason }) => reason === 'install' ? enqueueStateChange(async () => {
   const saved = await browser.storage.local.get(['adultSites', 'xProtection']);
-  if (!saved.adultSites && await loadAdultList({ force: true })) state.adultSites.enabled = true;
+  if (!saved.adultSites) state.adultSites.enabled = true;
   if (!saved.xProtection) state.xProtection.labeled.enabled = state.xProtection.model.enabled = true;
   await persist();
+  // Without its list, adult-site blocking would hold back every page.
+  if (!saved.adultSites && !await loadAdultList({ force: true })) {
+    state.adultSites.enabled = false;
+    await persist();
+  }
   warmUpForVisibleXTab();
   await notifyXProtection();
   await enforceAdultSites();

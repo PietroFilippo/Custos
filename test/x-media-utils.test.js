@@ -35,7 +35,7 @@ test('LRU cache refreshes reads and evicts the oldest item', () => {
 });
 
 // A page whose browser gives a canvas the frames of a video, or leaves it empty
-// as Firefox for Android does before version 164. A picture is one color here.
+// as Firefox for Android does. A picture is one color here.
 function frameReader({ canvasGetsFrames, webglGetsFrames = true }) {
   const uploads = [];
   let contextsMade = 0;
