@@ -2,7 +2,7 @@
 // changes presentation; it never marks media safe or resumes video playback.
 (() => {
   let snapshot = { posts: [], media: [], revealDailySec: 0, locked: false };
-  let posts = new Set(), texts = new Set(), media = new Set();
+  let posts = new Set(), texts = new Set(), media = new Set(), mediaPosts = new Set();
   // "Not sensitive" marks by media key: active ones release their image;
   // pending ones show when they take effect.
   let safeActive = new Map(), safePending = new Map();
@@ -27,8 +27,14 @@
     return key.slice(0, split + 1) + (TabCloserXMetadata.normalizeMediaUrl(url) || url);
   };
 
+  // A player that X has given no poster yet could be any video of its post: it
+  // is hidden like the one that was hidden by hand there, until it has one.
   function manuallyHidden(root) {
-    return textHidden(root) || posts.has(statusIdFor(root)) || media.has(stableMediaVerificationKey(root));
+    const postId = statusIdFor(root);
+    if (textHidden(root) || posts.has(postId)) return true;
+    if (!media.size) return false;
+    const key = stableMediaVerificationKey(root);
+    return key ? media.has(key) : mediaPosts.has(postId) && TabCloserXCoordinator.isVideoRoot(root);
   }
   // The mark of this media, if it has one that covers it: a mark made when its
   // thumbnail passed for a photo does not cover the video.
@@ -81,8 +87,9 @@
     if (decision.fallback) text += ' ' + decision.fallback + '; the thumbnail was used as a fallback.';
     return { kind: 'On-device classifier', text: text + ' Scores are model signals, not certainty. Harmless media can be flagged.' };
   }
-  function decorate(root, state) {
+  function decorate(root, state, reason) {
     if (state !== 'protected') return;
+    if (reason === 'manual') manualRoots.add(root);
     const overlay = overlayFor(root);
     if (!overlay || overlay.querySelector('.tabcloser-controls')) return;
     const tools = document.createElement('div');
@@ -462,6 +469,7 @@
     if (panelRoot) closePanel();
     snapshot = next;
     posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set((next.media || []).map(canonicalKey));
+    mediaPosts = new Set([...media].map(key => key.split('|')[0]));
     const previousActive = safeActive;
     const marks = Array.isArray(next.safeMarks) ? next.safeMarks : [];
     safeActive = new Map(marks.filter(mark => mark.active).map(mark => [canonicalKey(mark.key), mark]));

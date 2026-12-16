@@ -2240,6 +2240,28 @@ test('media hidden by hand stays hidden when X adds a player or a photo beside i
   }
 });
 
+test('a player in a post with media hidden by hand is hidden until its poster tells which video it is', async () => {
+  const controls = { ok: true, posts: [], texts: [], media: ['347|' + metadata.normalizeMediaUrl(stillAddress('7'))], revealDailySec: 0 };
+  const levels = { off: { labeled: { enabled: false }, model: { enabled: false } }, 'labels only': { labeled: { enabled: true }, model: { enabled: false } }, full: undefined };
+  for (const [level, config] of Object.entries(levels)) for (const [poster, soon, expected] of [['7', true, 'manual'], ['8', true, undefined], ['8', false, undefined]]) {
+    const name = level + ', ' + (expected ? 'the hidden one' : 'another one') + (soon ? ' at once' : ' later');
+    const h = await startCoordinator('<main>' + barePost('347', '7').replace(/<video[^>]*><\/video>/, '') + '</main>', { ...bareOptions, interactions: true, ...(config ? { config } : {}), controlMessage: () => controls });
+    try {
+      const { document } = h.window;
+      const reason = () => document.querySelector('video').closest('[data-tabcloser-media-state="protected"]')?.dataset.tabcloserMediaReason;
+      const wait = ms => new Promise(resolve => h.window.setTimeout(resolve, ms));
+      document.querySelector('.player').insertAdjacentHTML('afterbegin', '<div><video src="blob:https://x.com/1"></video></div>');
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+      assert.equal(reason(), 'manual', name + ': before it is painted');
+      if (!soon) await wait(120);
+      document.querySelector('video').setAttribute('poster', stillAddress(poster));
+      await wait(120);
+      await flush(h.window, 12);
+      assert.equal(reason(), expected, name);
+    } finally { h.dom.window.close(); }
+  }
+});
+
 const twoPosts = `
   <article><a href="/a/status/501"><time>1h</time></a><a href="/a/status/501/photo/1"><div id="first" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/first.jpg"></div></a></article>
   <article><a href="/b/status/502"><time>1h</time></a><a href="/b/status/502/photo/1"><div id="second" data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/second.jpg"></div></a></article>`;
