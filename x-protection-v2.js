@@ -413,7 +413,9 @@ function genericMediaRootFor(element) {
   // a player's can hold another picture, and would be given up at every look.
   if (ours && marked !== cell && !marked.matches(statusLinkSelector)) {
     releaseRoot(marked);
-    queueDiscovery(marked);
+    // With the level Off it was hidden by hand, and nothing is discovered.
+    if (mode === 'off') queueMicrotask(() => discoverWithin(marked));
+    else queueDiscovery(marked);
   }
   return cell;
 }
@@ -947,7 +949,7 @@ function articleForStatusId(statusId) {
 // hidden anyway.
 function replacesText(root) {
   const reason = root.dataset.tabcloserMediaReason;
-  return reason === 'manual' ? metadataProtects(root) || visualVerdictProtects(root) : verdictReason(reason);
+  return reason === 'manual' ? mode !== 'off' && (metadataProtects(root) || visualVerdictProtects(root)) : verdictReason(reason);
 }
 
 function applyQuoteFor(root) {
@@ -1077,6 +1079,7 @@ function setRootState(root, state, reason) {
   }
   root.dataset.tabcloserMediaState = state;
   root.dataset.tabcloserMediaReason = reason || '';
+  cellsSinceChange?.add(root);
   const article = root.closest('article');
   if (state === 'safe') {
     restoreRootPlayback(root);
@@ -1172,6 +1175,27 @@ function clearAllStates() {
     delete root.dataset.tabcloserMediaState;
     delete root.dataset.tabcloserMediaReason;
   });
+}
+
+// The cells whose state was set since a setting last changed, once one has.
+let cellsSinceChange = null;
+
+// A post that X had out of the page when a setting changed comes back as it was
+// left. What it shows is cleared then, to be found anew.
+function clearFormerStates(container) {
+  const cells = [...container.querySelectorAll('[data-tabcloser-media-state]')];
+  if (container.hasAttribute('data-tabcloser-media-state')) cells.push(container);
+  for (const root of cells) {
+    if (cellsSinceChange.has(root)) continue;
+    restoreRootPlayback(root);
+    untrackBlurSize(root);
+    removeOverlay(root);
+    delete root.dataset.tabcloserMediaState;
+    delete root.dataset.tabcloserMediaReason;
+    const article = root.closest('article');
+    if (article) restoreLayerText(article, tweetLayerFor(root, article));
+    updateLikeBlock(article);
+  }
 }
 
 function protectGroup(root, reason) {
@@ -2355,6 +2379,7 @@ function setProtection(config) {
   groupTriggersByTweetId.clear();
   heldRoots.clear();
   if (first) takeOverPage();
+  else cellsSinceChange = new WeakSet();
   clearAllStates();
   if (mode !== 'off') discoverWithin(document);
   globalThis.TabCloserXInteractions?.refresh();
@@ -2569,6 +2594,9 @@ function guardRecycledSafeRoot(root) {
 }
 
 new MutationObserver(mutations => {
+  if (cellsSinceChange) {
+    for (const { addedNodes } of mutations) for (const node of addedNodes) if (node instanceof Element) clearFormerStates(node);
+  }
   if (mode === 'off') return;
   for (const mutation of mutations) {
     if (mutation.type === 'attributes') {

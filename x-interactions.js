@@ -12,7 +12,7 @@
   let revealStarted = 0, revealDuration = 0, revealPage = '';
   const marked = new Set();
   const manualRoots = new Set();
-  const manualTexts = new Map();
+  const manualTexts = new Map(); // each with its notice, once it has one
   const send = message => browser.runtime.sendMessage(message);
   const seconds = ms => ms > 0 && ms < 100 ? '<0.1' : (Math.max(0, ms || 0) / 1000).toFixed(1);
   // Post text: the outermost postTextSelector match (x-protection-v2.js).
@@ -412,10 +412,15 @@
   // before they are painted. Their notices can wait for the refresh, and with
   // protection on the media is covered along with the rest.
   const needsManualCover = root => manuallyHidden(root) && (root.dataset.tabcloserMediaReason !== 'manual' || !overlayFor(root));
+  function hideText(text) {
+    text.dataset.tabcloserManualText = '';
+    text.setAttribute('data-tabcloser-hidden-text', '');
+    if (!manualTexts.has(text)) manualTexts.set(text, null);
+  }
   function hideAtOnce(target) {
     if (!target.isConnected || !mayHoldHidden(target)) return;
     if (posts.size || texts.size) {
-      for (const text of textsWithin(target)) if (textHidden(text)) text.setAttribute('data-tabcloser-hidden-text', '');
+      for (const text of textsWithin(target)) if (textHidden(text)) hideText(text);
     }
     if ((posts.size || media.size) && document.documentElement.dataset.tabcloserXProtection === 'off') {
       for (const root of candidateRootsWithin(target)) if (needsManualCover(root)) setRootState(root, 'protected', 'manual');
@@ -433,7 +438,7 @@
     pendingScan.clear();
     for (const [text, notice] of manualTexts) {
       if (!text.isConnected || !textHidden(text)) {
-        notice.remove(); manualTexts.delete(text);
+        notice?.remove(); manualTexts.delete(text);
         delete text.dataset.tabcloserManualText;
         if (text.dataset.tabcloserQuoted !== 'yes') text.removeAttribute('data-tabcloser-hidden-text');
       }
@@ -441,8 +446,7 @@
     if (posts.size || texts.size) {
       for (const text of targets.flatMap(target => [...textsWithin(target)])) {
         if (!textHidden(text)) continue;
-        text.dataset.tabcloserManualText = '';
-        text.setAttribute('data-tabcloser-hidden-text', '');
+        hideText(text);
         if (manualTexts.get(text)?.isConnected) continue;
         const notice = document.createElement('div');
         notice.className = 'tabcloser-controls tabcloser-manual-text-notice';

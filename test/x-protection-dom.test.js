@@ -2135,6 +2135,10 @@ test('media that is flagged and also hidden by hand keeps the quote of its post,
       text().replaceWith(fresh);
       await flush(h.window, 12);
       assert.deepEqual(quotes(), labelled ? [true] : [], labelled ? 'X’s own label still hides the text' : 'a photo hidden by hand leaves the text alone');
+      await h.sendContentMessage({ type: 'xProtectionChanged', xProtection: { labeled: { enabled: false }, model: { enabled: false }, replaceText: true } });
+      await flush(h.window, 12);
+      assert.equal(document.getElementById('controlled-image').dataset.tabcloserMediaReason, 'manual');
+      assert.deepEqual(quotes(), [], 'with the level Off the label hides nothing');
     } finally { h.dom.window.close(); }
   }
 });
@@ -2202,9 +2206,15 @@ test('what was hidden by hand is hidden again at once when X puts its post in ag
         for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
         assert.deepEqual(hidden(), [true, 'manual'], 'protection ' + on + ', before it is painted');
       }
-      await new Promise(resolve => h.window.setTimeout(resolve, 120));
-      assert.equal(document.querySelectorAll('.tabcloser-manual-text-notice').length, 1);
-      assert.equal(document.querySelectorAll('.tabcloser-media-overlay').length, 1);
+      const settled = async () => {
+        await new Promise(resolve => h.window.setTimeout(resolve, 120));
+        return ['.tabcloser-manual-text-notice', '.tabcloser-media-overlay', '[data-tabcloser-hidden-text]'].map(selector => document.querySelectorAll(selector).length);
+      };
+      assert.deepEqual(await settled(), [1, 1, 1]);
+      document.querySelector('main').innerHTML = post;
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+      await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ok: true, posts: [], texts: [], media: [], revealDailySec: 0 } });
+      assert.deepEqual(await settled(), [0, 0, 0], 'protection ' + on + ', taken back right after X put the post in');
     } finally { h.dom.window.close(); }
   }
 });
@@ -3442,6 +3452,79 @@ test('a mark counts wherever its post is when it takes effect or is removed', as
       assert.deepEqual(states(), after, label + ', ' + where);
       await send([]);
       assert.deepEqual(states(), before, label + ', ' + where + ', and removed again');
+    } finally { h.dom.window.close(); }
+  }
+});
+
+// X can have a post out of the page while a setting is changed, and put the
+// same elements back later.
+test('a setting counts wherever a post is when it is changed', async () => {
+  const base = { labeled: { enabled: true }, model: { enabled: true, sensitivity: 'lenient' } };
+  const settings = {
+    lenient: { config: base, hidden: ['FlagC', 'LabelD'] },
+    strict: { config: { ...base, model: { enabled: true, sensitivity: 'strict' } }, hidden: ['EdgeB', 'FlagC', 'LabelD'] },
+    'whole posts': { config: { ...base, groupMedia: true }, hidden: ['GardenA', 'EdgeB', 'FlagC', 'LabelD'] },
+    quotes: { config: { ...base, replaceText: true }, hidden: ['FlagC', 'LabelD'], quotes: 2 },
+    'labels only': { config: { ...base, model: { enabled: false } }, hidden: ['LabelD'] },
+    off: { config: { labeled: { enabled: false }, model: { enabled: false } }, hidden: [] },
+  };
+  const posts = barePost('361', 'GardenA', 'EdgeB', 'FlagC') + barePost('362', 'LabelD');
+  for (const where of ['on the page', 'away, built anew', 'away, put back']) {
+    let now = 'lenient';
+    const h = await startCoordinator('<main>' + posts + '</main>', {
+      url: 'https://x.com/home', interactions: true, config: base,
+      prepare(window) { window.TabCloserQuotes = [{ text: 'A quote', author: 'Someone' }]; },
+      classify: message => (/Flag/.test(message.url) || (/Edge/.test(message.url) && now === 'strict') ? { ...borderlineVerdict } : harmless),
+    });
+    try {
+      const { document } = h.window;
+      const main = document.querySelector('main');
+      const count = selector => document.querySelectorAll(selector).length;
+      const check = label => assert.deepEqual({
+        hidden: ['GardenA', 'EdgeB', 'FlagC', 'LabelD'].filter(name => /pending|protected/.test(bareState(h, name))),
+        covers: count('.tabcloser-media-overlay'), quotes: count('.tabcloser-quote'), texts: count('[data-tabcloser-hidden-text]'),
+      }, { hidden: settings[now].hidden, covers: settings[now].hidden.length, quotes: settings[now].quotes || 0, texts: settings[now].quotes || 0 }, label);
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { urls: [stillAddress('LabelD')], tweetIds: ['362'] } });
+      await flush(h.window, 16);
+      check(where + ', at first');
+      for (const name of ['strict', 'whole posts', 'quotes', 'labels only', 'off', 'quotes', 'lenient']) {
+        const elements = [...main.children];
+        if (where !== 'on the page') { main.replaceChildren(); await flush(h.window, 2); }
+        now = name;
+        await h.sendContentMessage({ type: 'xProtectionChanged', xProtection: settings[name].config });
+        await flush(h.window, 4);
+        if (where === 'away, built anew') main.innerHTML = posts;
+        if (where === 'away, put back') main.append(...elements);
+        await flush(h.window, 12);
+        check(where + ', changed to ' + name);
+      }
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('a photo hidden by hand stays hidden in X’s viewer when the photos beside it come later', async () => {
+  const slide = name => '<div class="slide"><div data-slot="xds-context-menu-trigger"><img alt="Image" src="' + stillAddress(name) + '"></div></div>';
+  const controls = { ok: true, posts: [], texts: [], media: ['371|' + mediaUtils.addressOf({ src: stillAddress('GardenA') })], revealDailySec: 0, safeMarks: [] };
+  const levels = { off: [false, false], 'labels only': [true, false], full: [true, true] };
+  for (const [level, [labeled, model]] of Object.entries(levels)) {
+    const h = await startCoordinator('<main></main><div role="dialog"><div class="strip">' + slide('GardenA') + '</div><button aria-label="Next media"></button></div>', {
+      url: 'https://x.com/u/status/371/photo/1', interactions: true, controlMessage: () => controls,
+      config: { labeled: { enabled: labeled }, model: { enabled: model, sensitivity: 'balanced' } }, classify: () => harmless,
+    });
+    try {
+      const hidden = () => ['GardenA', 'GardenB', 'GardenC'].filter(name => /pending|protected/.test(bareState(h, name)));
+      await flush(h.window, 16);
+      assert.deepEqual(hidden(), ['GardenA'], level);
+      for (const name of ['GardenB', 'GardenC']) {
+        h.window.document.querySelector('.strip').insertAdjacentHTML('beforeend', slide(name));
+        for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+        assert.ok(hidden().includes('GardenA'), level + ', before ' + name + ' is painted');
+        await flush(h.window, 12);
+        assert.deepEqual(hidden(), ['GardenA'], level + ', with ' + name);
+      }
+      await h.sendContentMessage({ type: 'xControlsChanged', snapshot: { ...controls, media: [] } });
+      await flush(h.window, 12);
+      assert.deepEqual(hidden(), [], level + ', no longer hidden by hand');
     } finally { h.dom.window.close(); }
   }
 });
