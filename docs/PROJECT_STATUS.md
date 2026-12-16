@@ -145,7 +145,7 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
-0.5.1 was submitted to addons.mozilla.org on 16 December 2026 as an update of the listed add-on (tag `v0.5.1`), with the source archive, new listing texts and privacy policy, and the link to Buy Me a Coffee as contributions URL. Four screenshots are exchanged afterwards, because the API takes about one an hour.
+0.5.1 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.1`), as an update of the listed add-on, with the source archive, new listing texts, screenshots, and privacy policy, and the link to Buy Me a Coffee as contributions URL. The update from 0.5.0 and a fresh install from the store were tested in a clean Firefox 162, and the release notes are on GitHub. On the same day the summary and description were rewritten so that the store's search finds them; see `docs/AMO_LISTING.md`.
 
 0.5.0 was submitted to addons.mozilla.org as a listed, Firefox-only add-on on 6 October 2026 (tag `v0.5.0`, commit `af0fd87`), with the source archive, listing text, and privacy policy (screenshots are added in the Developer Hub). It has been approved and is public.
 
@@ -155,4 +155,4 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 2. Smoke-test in Zen against live X, signed in: aliases in posts, user cells, hover cards, and profile headers, collapsed replies, the blur in the photo viewer, and link-preview cards. The live check covers discovery and covers; these need a look.
 3. Collect more adult videos and drawings that slip through or are wrongly hidden (the live report now lists every look and score), and measure both missed content and false positives before further threshold changes. The drawn adult test set has only 28 pictures. Keep private media out of Git.
 4. Consider further gaps: embedded tweets on other sites (content scripts run only in top-level X frames), direct `pbs.twimg.com` / `video.twimg.com` media opened in a tab, and alternative X front-ends.
-5. Once Mozilla has approved 0.5.1, install it from its AMO page in a clean profile, smoke-test it, and publish the release notes on GitHub, as `RELEASE_CHECKLIST.md` says.
+5. Settle Firefox for Android: the store offers Custos there by accident (see *Compatibility* in `docs/AMO_LISTING.md`), and it was never tested on a phone. Test it on a real one, then either support it properly or drop the `gecko_android` key in the next version.

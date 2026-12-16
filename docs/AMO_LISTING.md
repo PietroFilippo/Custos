@@ -8,7 +8,7 @@ Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in st
 - **Slug:** `custos`. Both versions were submitted through the API (`web-ext sign --channel listed --amo-metadata`): 0.5.0 on 6 October 2026 from tag `v0.5.0`, and 0.5.1 on 16 December 2026 from tag `v0.5.1`, with new descriptions and screenshots 1, 4, 5, and 6. The upload does not set the privacy policy, the contributions URL, or the screenshots; they have their own API calls (or use the Developer Hub). The API takes roughly one screenshot per hour.
 - **Categories:** Privacy & Security; Social & Communication
 - **Tags:** content blocker, privacy, social media, twitter (AMO accepts only tags from its fixed list)
-- **Compatibility:** Firefox (desktop) only. Leave **Firefox for Android** unchecked: Custos relies on the context menu and window-focus APIs, which Android lacks. The `gecko_android` key in the manifest exists only to keep `web-ext lint` quiet about `data_collection_permissions`.
+- **Compatibility:** made for Firefox on the desktop, but since 0.5.0 AMO also offers it to Firefox for Android, which was not intended. The `gecko_android` key in the manifest, added to keep `web-ext lint` quiet about `data_collection_permissions`, makes AMO list the add-on for Android, and then the choice cannot be changed in the Developer Hub or through the API. Without the key an upload through the API is for the desktop only, at the price of one lint warning. Whether Custos should support phones is being looked into; until then this stands as it is.
 - **License:** MIT
 - **Homepage:** <https://github.com/PietroFilippo/Custos>
 - **Support site:** <https://github.com/PietroFilippo/Custos/issues>
@@ -16,21 +16,27 @@ Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in st
 - **Privacy policy:** [PRIVACY.md](../PRIVACY.md), with its headings as bold lines and the permissions table as a list. AMO drops headings and shows a table as raw text.
 - **Icon:** upload `icons/icon-128.png` under Images in the Developer Hub. AMO does not take the listing icon from the manifest's SVG; without an upload it shows a default puzzle piece.
 
+## How AMO's search reads these texts
+
+AMO finds an add-on only when **all** the words somebody types stand in the same text: the name, the summary, or the description (read in AMO's source and tested against its search in December 2026). Tags, screenshot captions, and release notes are not searched. A visitor's search reads the English texts and the ones in the visitor's language; “block”, “blocks”, and “blocking” count as one word, “blocker” as another, and in Portuguese “bloqueie” finds “bloquear” while “bloqueia” does not. So keep the words people search for together in the summary, and only use words that are true. On 16 December 2026 the texts were rewritten with that in mind (no new version needed), and within minutes the listing came up for searches it had been missing from: “adult content blocker” 7th of 50, “adult website blocker” 3rd of 46, “porn addiction” 9th of 19, “bloqueador de conteúdo adulto” 1st of 5; “adult content” went from 78th to 22nd.
+
 ## Summary (250 characters max)
 
-> Block porn sites, set time limits on distracting sites, and hide NSFW media on X (Twitter) with on-device detection. Locks keep your settings from being loosened in a weak moment. Nothing you browse leaves your browser.
+> A porn and adult content blocker with locks you can't undo in a weak moment. Blocks about 937,000 adult websites, limits your time on distracting ones, and hides or blurs NSFW media on X (Twitter). Nothing you browse leaves your browser.
 
 ## Description
 
-> Custos (Latin for “guardian”) helps you keep custody of the eyes while you browse.
+> Custos (Latin for “guardian”) is a porn blocker and website blocker that helps you keep custody of the eyes while you browse. It is for people who want to quit porn or stop a porn addiction, and for anyone who wants a cleaner browser. It is a tool for self-control, not a treatment.
+>
+> **Adult websites.** Block adult content from about 937,000 known pornography sites, using a list bundled with the add-on, and keep Google, Bing, DuckDuckGo, and Brave Search on SafeSearch. Matching happens on your device.
 >
 > **Site timers.** Give a site a time limit that counts only while its tab is focused. At the limit its tabs close, and it can stay blocked for a while. The block page has no unblock button.
->
-> **Adult websites.** Block about 937,000 known pornography domains from a list bundled with the add-on, and keep Google, Bing, DuckDuckGo, and Brave Search on SafeSearch. Matching happens on your device.
 >
 > **X (Twitter) protection.** Hide sensitive images, GIFs, videos, and link previews using X's own labels and an optional on-device classifier. Hidden media is blurred, or covered with a public-domain sacred painting, and one hidden item can hide the rest of the post. “Why hidden?” explains every decision.
 >
 > **Profile protection.** Blur the profile pictures and banners of accounts X marks as sensitive (or of everyone you don't follow), replace their names with an alias, and fold their replies.
+>
+> **Catholic, if you like.** The paintings are sacred art, and the text of a hidden post can give way to a Catholic quote. Both are off until you turn them on, and you don't have to be Christian to use Custos.
 >
 > **Locks.** Lock site timers, adult-site blocking, X protection, and the reveal allowance for an hour, a day, a week, 30 days, or until a date. While locked, the protection itself can only get stricter, and how hidden content is shown stays your choice. Changing the system clock does not end a lock early.
 >
@@ -52,19 +58,21 @@ AMO search only matches a listing in the language it is written in, so the listi
 
 ### Summary
 
-> Bloqueie sites pornográficos, limite o tempo em sites que distraem e esconda mídia NSFW no X (Twitter) com detecção no próprio dispositivo. Travas impedem afrouxar as configurações num momento de fraqueza. Nada do que você navega sai do navegador.
+> Bloqueador de pornô e conteúdo adulto: bloqueie 937 mil sites de pornografia, limite o tempo em sites que distraem e esconda ou desfoque mídia NSFW no X (Twitter). As travas não cedem num momento de fraqueza. Nada do que você navega sai do navegador.
 
 ### Description
 
-> Custos (do latim, “guardião”) ajuda você a guardar os olhos enquanto navega.
+> Custos (do latim, “guardião”) é um bloqueador de pornografia e de sites que ajuda você a guardar os olhos enquanto navega. É para quem quer parar de ver pornografia ou vencer o vício em pornografia, e para quem só quer um navegador mais limpo. É uma ferramenta de autocontrole, não um tratamento.
+>
+> **Sites adultos.** Bloqueie o conteúdo adulto de cerca de 937 mil sites de pornografia (pornô) conhecidos, com uma lista que vem com a extensão, e mantenha o Google, o Bing, o DuckDuckGo e o Brave Search no SafeSearch. A verificação acontece no seu dispositivo.
 >
 > **Limites de tempo por site.** Defina um limite de uso para um site, contado só enquanto a aba dele está em foco. Ao chegar ao limite, as abas fecham e o site pode ficar bloqueado por um tempo. A página de bloqueio não tem botão de desbloqueio.
->
-> **Sites adultos.** Bloqueie cerca de 937 mil domínios de pornografia conhecidos, de uma lista que vem com a extensão, e mantenha o Google, o Bing, o DuckDuckGo e o Brave Search no SafeSearch. A verificação acontece no seu dispositivo.
 >
 > **Proteção no X (Twitter).** Esconda imagens, GIFs, vídeos e prévias de links sensíveis usando os próprios rótulos do X e um classificador opcional que roda no seu dispositivo. A mídia escondida fica desfocada ou coberta por uma pintura sacra de domínio público, e um item escondido pode esconder o resto do post. O painel “Why hidden?” explica cada decisão.
 >
 > **Proteção de perfis.** Desfoque as fotos de perfil e as capas de contas que o X marca como sensíveis (ou de todos que você não segue), troque os nomes delas por um apelido e recolha as respostas delas.
+>
+> **Católico, se você quiser.** As pinturas são de arte sacra, e o texto de um post escondido pode dar lugar a uma citação católica. As duas opções vêm desligadas, e você não precisa ser cristão para usar o Custos.
 >
 > **Travas.** Trave os limites de tempo, o bloqueio de sites adultos, a proteção no X e a cota de revelação por uma hora, um dia, uma semana, 30 dias ou até uma data. Enquanto travada, a proteção só pode ficar mais rígida, e a forma como o conteúdo escondido aparece continua sendo escolha sua. Mudar o relógio do sistema não encerra uma trava antes da hora.
 >
