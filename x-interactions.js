@@ -2,7 +2,7 @@
 // changes presentation; it never marks media safe or resumes video playback.
 (() => {
   let snapshot = { posts: [], media: [], revealDailySec: 0, locked: false };
-  let posts = new Set(), texts = new Set(), media = new Set(), mediaPosts = new Set();
+  let posts = new Set(), texts = new Set(), media = new Set(), mediaPosts = new Set(), hiddenPosts = new Set();
   // "Not sensitive" marks by media key: active ones release their image;
   // pending ones show when they take effect.
   let safeActive = new Map(), safePending = new Map();
@@ -385,6 +385,22 @@
     }
     return out;
   }
+  // Whatever is hidden by hand belongs to a post, and statusIdFor goes by links,
+  // wrappers, and the page's address. Where whole posts are added or changed, and
+  // none of them is one of those, nothing needs a closer look. The rest, such as
+  // the cells of a grid, gets one: there the link can be beside what was added.
+  const namesPost = '[href*="/status/"], [data-href*="/status/"]';
+  function mayHoldHidden(target) {
+    const isHidden = address => !!address && hiddenPosts.has(statusIdFromHref(address));
+    if (isHidden(location.pathname)) return true;
+    let whole = null;
+    for (let post = target.closest?.('article, [role="article"]'); post; post = post.parentElement?.closest('article, [role="article"]')) whole = post;
+    if (!whole && !target.querySelector('article, [role="article"]')) return true;
+    whole ??= target;
+    const names = [...whole.querySelectorAll(namesPost)];
+    for (let around = whole.closest?.(namesPost); around; around = around.parentElement?.closest(namesPost)) names.push(around);
+    return names.some(element => isHidden(element.getAttribute('href')) || isHidden(element.getAttribute('data-href')));
+  }
   function textsWithin(target) {
     const found = new Set(target.querySelectorAll ? [...target.querySelectorAll(postTextSelector)].filter(isPostText) : []);
     let own = target instanceof Element ? target.closest(postTextSelector) : null;
@@ -397,7 +413,7 @@
   // protection on the media is covered along with the rest.
   const needsManualCover = root => manuallyHidden(root) && (root.dataset.tabcloserMediaReason !== 'manual' || !overlayFor(root));
   function hideAtOnce(target) {
-    if (!target.isConnected) return;
+    if (!target.isConnected || !mayHoldHidden(target)) return;
     if (posts.size || texts.size) {
       for (const text of textsWithin(target)) if (textHidden(text)) text.setAttribute('data-tabcloser-hidden-text', '');
     }
@@ -411,7 +427,7 @@
   }
   function runRefresh() {
     refreshTimer = null;
-    const targets = scanTargets();
+    const targets = scanTargets().filter(mayHoldHidden);
     const full = fullScan;
     fullScan = false;
     pendingScan.clear();
@@ -471,6 +487,7 @@
     setTrustedNow(next.trustedNow);
     posts = new Set(next.posts || []); texts = new Set(next.texts || []); media = new Set((next.media || []).map(canonicalKey));
     mediaPosts = new Set([...media].map(key => key.split('|')[0]));
+    hiddenPosts = new Set([...posts, ...texts, ...mediaPosts]);
     const previousActive = safeActive;
     const marks = Array.isArray(next.safeMarks) ? next.safeMarks : [];
     safeActive = new Map(marks.filter(mark => mark.active).map(mark => [canonicalKey(mark.key), mark]));

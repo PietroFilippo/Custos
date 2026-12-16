@@ -2209,6 +2209,44 @@ test('what was hidden by hand is hidden again at once when X puts its post in ag
   }
 });
 
+test('posts without anything hidden by hand are not searched for it at each change', async () => {
+  const address = name => metadata.normalizeMediaUrl(stillAddress(name));
+  const controls = { ok: true, posts: ['348'], texts: ['349'], media: ['350|' + address('GardenC'), '351|' + address('GardenD')], revealDailySec: 0 };
+  const others = Array.from({ length: 12 }, (_, index) => barePost(String(360 + index), 'GardenE' + index, 'GardenF' + index)).join('');
+  const h = await startCoordinator('<main>' + others + '</main>', { interactions: true, url: 'https://x.com/home',
+    config: { labeled: { enabled: false }, model: { enabled: false } }, controlMessage: () => controls });
+  try {
+    const { document, Element } = h.window;
+    const main = document.querySelector('main');
+    const { closest, querySelector, querySelectorAll } = Element.prototype;
+    let calls = 0;
+    for (const [name, own] of Object.entries({ closest, querySelector, querySelectorAll })) Element.prototype[name] = function counted(selector) { calls += 1; return own.call(this, selector); };
+    for (const article of [...main.children].slice(0, 10)) {
+      article.firstElementChild.append(document.createElement('span'));
+      await new Promise(resolve => h.window.setTimeout(resolve, 60));
+    }
+    assert.ok(calls <= 10 * 15, calls + ' calls for ten counters');
+    // What belongs to a post with something hidden is found wherever the post is told:
+    // by its wrapper, a quoted frame, a link of its own, or the page's address.
+    const painted = async () => { for (let turn = 0; turn < 5; turn += 1) await Promise.resolve(); };
+    const reason = name => [...document.querySelectorAll('main img')].find(image => image.getAttribute('src') === stillAddress(name))
+      .closest('[data-tabcloser-media-state="protected"]')?.dataset.tabcloserMediaReason;
+    main.insertAdjacentHTML('beforeend', barePost('348', 'GardenA'));
+    const quote = '<div role="link" data-href="/q/status/350"><article>' + bareMedium('350', 'GardenC', 1) + '</article></div>';
+    main.insertAdjacentHTML('beforeend', barePost('352', 'GardenB').replace('<div class="attached">', quote + '<div class="attached">'));
+    main.insertAdjacentHTML('beforeend', '<div><article><div lang="en" dir="auto">Words to hide</div><a href="/u/status/349"><time>1h</time></a></article></div>');
+    await painted();
+    assert.equal(reason('GardenA'), 'manual');
+    assert.equal(reason('GardenC'), 'manual');
+    assert.equal(reason('GardenB'), undefined);
+    assert.equal(main.lastElementChild.querySelector('[lang]').hasAttribute('data-tabcloser-hidden-text'), true);
+    h.window.history.pushState({}, '', '/u/status/351');
+    main.insertAdjacentHTML('beforeend', '<div><article><div class="attached"><div class="cell"><img src="' + stillAddress('GardenD') + '"></div></div></article></div>');
+    await painted();
+    assert.equal(reason('GardenD'), 'manual');
+  } finally { h.dom.window.close(); }
+});
+
 test('media hidden by hand stays hidden when X adds a player or a photo beside it, also with protection off', async () => {
   const controls = media => ({ ok: true, posts: [], texts: [], media, revealDailySec: 0 });
   const player = poster => '<video src="blob:https://x.com/1"' + (poster ? ' poster="' + stillAddress('7') + '"' : '') + '></video>';
