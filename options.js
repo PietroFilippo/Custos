@@ -548,6 +548,8 @@ function save() {
   return job;
 }
 
+const rulesToSave = () => workingRules.filter(rule => rule.domain && rule.domain.trim().length > 0);
+
 async function saveRules() {
   if (!workingRules) return false;
   try {
@@ -556,8 +558,7 @@ async function saveRules() {
       await initialLoad();
       throw new Error('The list was changed in another tab. It is shown now; please repeat your change.');
     }
-    const rules = workingRules.filter(rule => rule.domain && rule.domain.trim().length > 0);
-    const response = await browser.runtime.sendMessage({ type: 'saveRules', rules });
+    const response = await browser.runtime.sendMessage({ type: 'saveRules', rules: rulesToSave() });
     if (!response?.ok) throw new Error(response?.error);
     await refreshSnapshot();
     knownRules = storedRules();
@@ -617,7 +618,7 @@ function renderGlance() {
     ['#adult-sites', 'Adult websites', adult.enabled ? adult.error ? 'Attention' : 'On' : 'Off',
       adult.enabled ? adult.error ? 'pill-attention' : 'pill-on' : '',
       adult.enabled ? Number(adult.listCount || 0).toLocaleString() + ' domains' : 'Not blocking',
-      adult.enabled && adult.error ? ['List unavailable · navigation held'] : [adult.safeSearch && adult.enabled ? 'SafeSearch on' + (locks.adult ? '' : ' ·') : null,
+      adult.enabled && adult.error ? ['List unavailable · navigation held'] : [adult.safeSearch && adult.enabled ? 'SafeSearch on' + (locks.adult ? '' : ' · ') : null,
         locks.adult ? lockChip('Locked until ' + formatShortDate(adult.lockUntil)) : adult.enabled ? 'Not locked' : null],
       adult.enabled && !!adult.error],
     ['#x-protection', 'X protection', level === 'off' ? 'Off' : 'On', level === 'off' ? '' : 'pill-on', levelLabels[level],
@@ -1051,6 +1052,14 @@ async function pollSettings() {
 }
 
 setInterval(pollSettings, 1000);
+// Closing the tab does not count as leaving the field that was typed in, and
+// leaves no time to wait for anything.
+addEventListener('pagehide', () => {
+  document.activeElement?.blur();
+  if ((saveT || saving) && storedRules() === knownRules) {
+    browser.runtime.sendMessage({ type: 'saveRules', rules: rulesToSave() }).catch(() => {});
+  }
+});
 document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') pollSettings(); });
 
 initialLoad();

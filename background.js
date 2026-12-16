@@ -256,9 +256,11 @@ const nearEstimate = estimate => Math.min(Math.max(Date.now(), estimate), estima
 // does not run Windows. For cooldowns, what the system clock has counted since
 // the last answer then counts too, as it does after a start of this page. Locks
 // wait for a website.
+const clockStopsInSleep = !/Windows/.test(navigator.userAgent);
 function trustedNow() {
   if (!serverClock) return Date.now();
-  return nearEstimate(Math.max(serverClockEstimate(), serverClock.server + Date.now() - serverClock.wall));
+  const estimate = serverClockEstimate();
+  return nearEstimate(clockStopsInSleep ? Math.max(estimate, serverClock.server + Date.now() - serverClock.wall) : estimate);
 }
 
 // Two servers could share a wrong date, which must not end a long lock. Where
@@ -329,6 +331,7 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
   const unconfirmed = serverClock != null && serverClock.mono == null;
   const near = time => Math.abs(server - time) <= 120000;
   const heldAt = lockNow();
+  const before = trustedNow();
   // A copy from a shared cache carries the present time or the date it was made
   // on, and its age does not tell which. It proves the system clock right when it
   // says the same. Otherwise it is only known to be that late, or later.
@@ -376,6 +379,9 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
 
   serverClock = { server, wall: wallNow, mono: monoNow, doubt, hosts };
   releaseDueMarks(heldAt);
+  // The system clock had been set ahead: a cooldown that seemed to be over goes
+  // on, and its site may be open already.
+  if (before - trustedNow() > 60000) enqueueStateChange(handleFocusChange);
   const ahead = wallNow - server;
   if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000 || !doubt !== !savedServerClock.doubt) {
     savedServerClock = { mono: monoNow ?? 0, ahead, doubt };
@@ -607,12 +613,13 @@ function findBlock(host) {
 // active whether it is on the screen or not: not under its home screen or its
 // list of tabs, and not while another app is in front. A page that another app
 // opened it never calls active at all. The pages themselves know, and from the
-// first time they are asked, they tell when it changes.
+// first time they are asked, they tell when it changes. Add-ons that keep videos
+// playing in the background hide that event from pages; the window hears it first.
 function tellVisibility() {
   if (!globalThis.custosTellsVisibility) {
     globalThis.custosTellsVisibility = true;
     const tell = () => browser.runtime.sendMessage({ type: 'pageVisibility' }).catch(() => {});
-    document.addEventListener('visibilitychange', tell);
+    addEventListener('visibilitychange', tell, true);
     addEventListener('resize', tell, { once: true });
   }
   return { visible: document.visibilityState === 'visible', width: outerWidth };
@@ -676,8 +683,9 @@ async function scheduleClose(remainingSec) {
 
 // While a site is counted, its time is saved every 30 seconds. A stretch much
 // longer than that is time the computer slept, or a change of its clock, and
-// not time somebody spent on the site.
-const longestStretchSec = 90;
+// not time somebody spent on the site. On a phone it is time that Firefox was
+// not in front: a page that cannot be asked, like Reader View, does not tell.
+const longestStretchSec = browser.windows ? 90 : 40;
 
 function focusElapsedSec() {
   if (!state.focus.domain || state.focus.enteredAt == null) return 0;
@@ -739,13 +747,15 @@ async function triggerAutoClose(domainKey, shownTabId) {
 }
 
 // "Close this tab" on the block page. Firefox for Android gets an empty tab
-// where that was the last one, and would freeze otherwise.
+// where that was the last one, and would freeze otherwise. It does not call a
+// tab active whose page Android had ended meanwhile, so only what is left counts.
 async function closeBlockedTab({ tab, url }) {
   if (!Number.isInteger(tab?.id) || url?.split(/[?#]/)[0] !== browser.runtime.getURL('blocked.html')) return;
   await browser.tabs.remove(tab.id).catch(() => {});
-  if (browser.windows || !tab.active) return;
+  if (browser.windows) return;
   await new Promise(resolve => { setTimeout(resolve, 1500); });
-  if (!(await browser.tabs.query({ active: true })).length) await browser.tabs.create({}).catch(() => {});
+  const left = await browser.tabs.query({});
+  if (!left.some(other => other.active || other.id === tab.id)) await browser.tabs.create({}).catch(() => {});
 }
 
 async function handleFocusChange() {
@@ -1474,19 +1484,36 @@ async function lookIntoXVideoInTime(url, thumbnail, sensitivity) {
 // From version 164 on no video needs WebGL there.
 const PHONE_VIDEO_READS = 40;
 let videoReads = 0;
-async function mayReadVideo(urgent) {
+// `take` uses up a place. That is asked for only once there is a frame to read,
+// so that a video which does not load costs none.
+async function mayReadVideo(urgent, take = false) {
   if (browser.windows) return true;
   const { videoReads: saved = 0 } = await browser.storage.session.get('videoReads');
   videoReads = Math.max(videoReads, saved);
   if (videoReads >= (urgent ? PHONE_VIDEO_READS : PHONE_VIDEO_READS / 2)) return false;
+  if (!take) return true;
   videoReads += 1;
   await browser.storage.session.set({ videoReads });
   return true;
 }
+const suspiciousThumbnail = score => !(score < TabCloserXVerdict.SUSPICIOUS_SCORE);
+
+// What pages on a phone saw in the videos they read, by address, until Firefox
+// restarts. They meet a video again after a reload, or when a setting has been
+// changed, and then there may be no place left to read it anew.
+const looksOfPages = browser.windows ? null
+  : browser.storage.session.get('videoLooks').then(({ videoLooks }) => new Map(videoLooks), () => new Map());
+async function keepVideoLooks({ url, frames, samplesChecked, centers }) {
+  if (browser.windows) return;
+  const kept = await looksOfPages;
+  kept.set(TabCloserXMetadata.normalizeMediaUrl(url), { frames, samplesChecked, centers });
+  if (kept.size > 100) kept.delete(kept.keys().next().value);
+  await browser.storage.session.set({ videoLooks: [...kept] });
+}
 
 // Judges a video by a few frames read straight out of its file. 'unsupported'
 // sends the page back to its own way of sampling the video, and `webgl` tells
-// whether WebGL may help it; a check that ran out of time is 'probe-unavailable'.
+// whether WebGL can still help it; a check that ran out of time is 'probe-unavailable'.
 async function classifyXVideo(msg, sender) {
   const failed = (reason, error) => ({ verdict: 'safe', reason, probeError: String(error?.message || error).slice(0, 200), samplesChecked: 0 });
   if (!state.xProtection.model.enabled || !isXPageUrl(sender?.tab?.url || sender?.url || '')) return failed('probe-unavailable', 'not allowed');
@@ -1495,11 +1522,18 @@ async function classifyXVideo(msg, sender) {
   if (url?.protocol !== 'https:' || url.hostname !== 'video.twimg.com') return failed('unsupported', 'not a video of X');
   const sensitivity = state.xProtection.model.sensitivity;
   const thumbnail = Number.isFinite(msg.thumbnail) ? msg.thumbnail : undefined;
-  const urgent = !(thumbnail < TabCloserXVerdict.SUSPICIOUS_SCORE);
-  const key = [TabCloserXVerdict.MODEL_VERSION, sensitivity, TabCloserXMetadata.normalizeMediaUrl(url.href)].join('|');
+  const address = TabCloserXMetadata.normalizeMediaUrl(url.href);
+  const key = [TabCloserXVerdict.MODEL_VERSION, sensitivity, address].join('|');
   const decide = looks => TabCloserXVerdict.decideVideo({ thumbnail, frames: looks.frames }, sensitivity);
-  // Looks taken next to a cleaner thumbnail may have stopped at three frames.
-  const enough = looks => !!looks && (looks.samplesChecked > TabCloserXVerdict.VIDEO_LOOKS.base.length || decide(looks).settled);
+  const judged = looks => ({ ...decide(looks), reason: 'visual', probeError: null, frames: looks.frames, samplesChecked: looks.samplesChecked });
+  const enough = looks => {
+    if (!looks) return false;
+    const { verdict, settled } = decide(looks);
+    // Lenient leaves out the centers of the frames, which count at another level.
+    if (verdict === 'safe' && looks.centers === false && sensitivity !== 'lenient') return false;
+    // Looks taken next to a cleaner thumbnail may have stopped at three frames.
+    return settled || looks.samplesChecked > TabCloserXVerdict.VIDEO_LOOKS.base.length;
+  };
   const look = () => {
     const job = lookIntoXVideoInTime(url.href, thumbnail, sensitivity)
       .then(found => { xVideoLooks.set(key, found); return found; })
@@ -1507,13 +1541,18 @@ async function classifyXVideo(msg, sender) {
     xVideoLooksInFlight.set(key, job);
     return job;
   };
+  const seenByPage = (await looksOfPages)?.get(address);
   try {
-    let looks = xVideoLooks.get(key);
+    let looks = xVideoLooks.get(key) || seenByPage;
     if (!enough(looks)) looks = await (xVideoLooksInFlight.get(key) || look());
     if (!enough(looks)) looks = await look();
-    return { ...decide(looks), reason: 'visual', probeError: null, ...looks };
+    return judged(looks);
   } catch (error) {
-    if (error instanceof TabCloserXVideoFrames.UnsupportedVideo) return { ...failed('unsupported', error), webgl: await mayReadVideo(urgent) };
+    if (error instanceof TabCloserXVideoFrames.UnsupportedVideo) {
+      const webgl = await mayReadVideo(suspiciousThumbnail(thumbnail));
+      // Too few looks are better than none.
+      return seenByPage && !webgl ? judged(seenByPage) : { ...failed('unsupported', error), webgl };
+    }
     return failed('probe-unavailable', /^(?:Abort|Timeout)Error$/.test(error?.name) ? 'timed out' : error);
   }
 }
@@ -1606,8 +1645,7 @@ function videoFramePixels(video, crop) {
 }
 
 async function sampleVideoForMark(source) {
-  const webgl = await mayReadVideo(true);
-  TabCloserXMediaUtils.expectFrames(webgl);
+  TabCloserXMediaUtils.expectFrames(await mayReadVideo(true));
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.muted = true;
@@ -1618,6 +1656,7 @@ async function sampleVideoForMark(source) {
   document.documentElement?.appendChild(video);
   try {
     await loaded;
+    const webgl = await mayReadVideo(true, true);
     const duration = video.duration;
     if (!Number.isFinite(duration) || duration <= 0) throw new Error('video duration unavailable');
     const latest = Math.max(0, duration - 0.1);
@@ -1899,7 +1938,7 @@ async function handleMessage(msg, sender) {
         if (!rule.domain || !Number.isFinite(rule.closeAfterSec) || !Number.isFinite(rule.blockDurationSec)) {
           return { ok: false, error: 'Each site needs a domain and valid timer durations.' };
         }
-        if (domains.has(rule.domain)) return { ok: false, error: rule.domain + ' already has a rule. Edit that rule instead.' };
+        if (domains.has(rule.domain)) return { ok: false, error: rule.domain + ' is already in the list. Delete one of the two; until then nothing is saved.' };
         if (ids.has(rule.id)) return { ok: false, error: 'Duplicate rule identifier.' };
         domains.add(rule.domain);
         ids.add(rule.id);
@@ -2067,6 +2106,10 @@ async function handleMessage(msg, sender) {
       return classifyXMedia(msg, sender);
     case 'classifyXVideo':
       return classifyXVideo(msg, sender);
+    case 'takeVideoPlace':
+      return mayReadVideo(suspiciousThumbnail(msg.thumbnail), true);
+    case 'keepVideoLooks':
+      return keepVideoLooks(msg);
     case 'getXProtectionDiagnostics':
       return {
         ...xClassifierDiagnostics,
@@ -2121,7 +2164,7 @@ async function handleMessage(msg, sender) {
 
 browser.runtime.onMessage.addListener(async (msg, sender) => {
   if (!msg?.type) return;
-  if (msg.type === 'classifyXMedia' || msg.type === 'classifyXVideo' || msg.type === 'getXProtectionDiagnostics') {
+  if (['classifyXMedia', 'classifyXVideo', 'takeVideoPlace', 'keepVideoLooks', 'getXProtectionDiagnostics'].includes(msg.type)) {
     if (bootPromise) await bootPromise;
     return handleMessage(msg, sender);
   }

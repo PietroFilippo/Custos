@@ -118,6 +118,8 @@ body {
 .rule.is-blocked { border-left-color: var(--warn); }
 .rule.is-locked { border-left-color: var(--accent); }
 .rule.disabled { opacity: 0.7; }
+/* See-through, the card would keep its lock dialog behind the next one. */
+.rule:has(.lock-popover:not([hidden])) { opacity: 1; }
 .rule-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .rule-head .domain-input { font-family: ui-monospace, Consolas, monospace; font-size: 14px; flex: 1 1 180px; }
 .rule-head .spacer { flex: 1 1 auto; }

@@ -630,8 +630,28 @@ function overlayFor(root) {
   return [...host.children].find(child => child.classList?.contains('tabcloser-media-overlay')) || null;
 }
 
+// The cover beneath a finger. X's lists and viewers follow that finger, but would
+// hear no more of it with the cover out of the page. So this one cover is only
+// made invisible, and goes when the finger is lifted.
+let touchedCover = null;
+
+function trackTouchedCover(event) {
+  if (event.type === 'touchstart') touchedCover = event.target.closest?.('.tabcloser-media-overlay') || null;
+  else if (touchedCover && !event.touches.length) {
+    const cover = touchedCover;
+    touchedCover = null;
+    if (!cover.className) setTimeout(() => cover.remove());
+  }
+}
+
+for (const type of ['touchstart', 'touchend', 'touchcancel']) window.addEventListener(type, trackTouchedCover, { capture: true, passive: true });
+
 function removeOverlay(root) {
-  overlayFor(root)?.remove();
+  const overlay = overlayFor(root);
+  if (overlay && overlay === touchedCover) {
+    overlay.className = '';
+    overlay.style.setProperty('display', 'none', 'important');
+  } else overlay?.remove();
   clearOverlayHost(coverHosts.get(root) || overlayHostFor(root));
   coverHosts.delete(root);
 }
@@ -925,6 +945,8 @@ function openLightbox(url) {
 
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && lightbox) {
+    // Or Firefox would take the same press as one for what lies underneath.
+    event.preventDefault();
     event.stopImmediatePropagation();
     closeLightbox();
   }
@@ -1143,7 +1165,9 @@ function setRootState(root, state, reason) {
     (artUrl ? ' tabcloser-media-overlay-art' : '') +
     (!shieldOnly && !artUrl ? ' tabcloser-media-overlay-blur' : '');
   overlay.style.backgroundImage = '';
-  overlay.setAttribute('role', 'group');
+  // Not a group: X's video viewer takes those for its own controls, and is not
+  // pulled shut by a finger that starts on one.
+  overlay.setAttribute('role', 'figure');
   const hiddenLabel = reason === 'manual' ? 'Hidden by you' : mature ? 'Sensitive media hidden' : 'Could not check media';
   overlay.setAttribute('aria-label', shieldOnly ? 'Media is being checked by Custos' : hiddenLabel + ' by Custos');
   overlay.textContent = '';
@@ -1515,6 +1539,8 @@ async function sampleDetachedVideoSource(source, control, thumbnail, webgl) {
       if (!times.length) return;
       if (!probe.isConnected) throw new Error('detached video probe canceled');
       await seekDetachedVideoProbe(probe, times[0]);
+      // Only now is there something to read: see mayReadVideo() in background.js.
+      if (webgl && !samplesChecked) webgl = await browser.runtime.sendMessage({ type: 'takeVideoPlace', thumbnail });
       for (let index = 0; index < times.length; index += 1) {
         if (!probe.isConnected) throw new Error('detached video probe canceled');
         const frameKey = 'direct-video|' + mediaKey + '|t=' + times[index];
@@ -1635,9 +1661,15 @@ async function checkVideoFrames(source, thumbnail) {
   const result = await browser.runtime.sendMessage({ type: 'classifyXVideo', url: source, thumbnail });
   if (!result) throw new Error('no answer');
   if (result.reason !== 'unsupported') return result;
-  return inProbeLine(() => {
+  return inProbeLine(async () => {
     TabCloserXMediaUtils.expectFrames(result.webgl);
-    return probeVideoInPage(source, thumbnail, result.webgl);
+    const centers = settings.sensitivity !== 'lenient';
+    const seen = await probeVideoInPage(source, thumbnail, result.webgl);
+    if (seen.reason === 'visual') {
+      // For the next page that shows it.
+      browser.runtime.sendMessage({ type: 'keepVideoLooks', url: source, frames: seen.frames, samplesChecked: seen.samplesChecked, centers }).catch(() => {});
+    }
+    return seen;
   });
 }
 
@@ -2519,6 +2551,19 @@ function addSensitiveMetadata(metadata) {
 // keeps the whole gesture to itself. Presses are only stopped, never
 // cancelled, so scrolling and focus behave as before.
 const pressEventTypes = new Set(['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend']);
+let viewerTouch = null;
+
+// X's photo viewer on phones goes by the finger alone when it is swiped to the
+// next photo. A tap there makes X's own buttons disappear, so for X it ends
+// without having been one.
+function letSwipesThrough(event) {
+  const finger = event.changedTouches[0];
+  const start = viewerTouch;
+  viewerTouch = event.type === 'touchstart' && event.touches.length === 1 ? finger : null;
+  if (event.type !== 'touchend' || !start || Math.hypot(finger.clientX - start.clientX, finger.clientY - start.clientY) > 10) return;
+  event.stopImmediatePropagation();
+  event.target.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true }));
+}
 
 function blockPendingOrProtectedActivation(event) {
   if (!(event.target instanceof Element) || event.target.closest('.tabcloser-controls')) return;
@@ -2537,9 +2582,13 @@ function blockPendingOrProtectedActivation(event) {
   // beyond the media root that carries the state attribute.
   const root = event.target.closest('[data-tabcloser-media-state="pending"], [data-tabcloser-media-state="protected"], [data-tabcloser-overlay-host]');
   if (!root) return;
-  // X's photo viewer on phones goes by these alone when it is swiped to the
-  // next photo. They open nothing there, as they can in a timeline.
-  if (event.type.startsWith('touch') && event.target.closest('[role="dialog"], [aria-modal="true"]')) return;
+  if (event.type.startsWith('touch')) {
+    if (event.target.closest('[role="dialog"], [aria-modal="true"]')) { letSwipesThrough(event); return; }
+    // X refreshes a list that is pulled down, and closes its video viewer in the
+    // same way. Their elements may hear of the finger. The post and its media
+    // would learn of it on the document: it is stopped right below that.
+    if (event.eventPhase === Event.CAPTURING_PHASE) return;
+  }
   if (!press) event.preventDefault();
   event.stopImmediatePropagation();
   event.stopPropagation();
@@ -2563,6 +2612,7 @@ function blockPendingOrProtectedActivation(event) {
 window.addEventListener('click', blockPendingOrProtectedActivation, true);
 window.addEventListener('auxclick', blockPendingOrProtectedActivation, true);
 for (const type of pressEventTypes) window.addEventListener(type, blockPendingOrProtectedActivation, { capture: true, passive: true });
+for (const type of ['touchstart', 'touchend']) document.documentElement.addEventListener(type, blockPendingOrProtectedActivation, { passive: true });
 // A finger held on a cover would open X's own menu for the photo beneath it.
 window.addEventListener('contextmenu', event => {
   if (event.pointerType === 'touch') blockPendingOrProtectedActivation(event);
