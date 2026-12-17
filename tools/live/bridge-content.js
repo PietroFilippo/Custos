@@ -125,6 +125,11 @@
   function pageSummary() {
     const media = postMedia().map(({ element, rect, kind, where }) => {
       const root = element.closest('[data-tabcloser-media-state]');
+      // With X labels only, media X did not label gets no state at all, so ask
+      // Custos's own statusIdFor directly on the element as well as its root.
+      const postId = typeof statusIdFor === 'function' ? statusIdFor(root || element) : null;
+      const rawUrl = element.tagName === 'VIDEO' ? element.poster : (element.currentSrc || element.src);
+      const normUrl = rawUrl && typeof TabCloserXMetadata === 'object' ? TabCloserXMetadata.normalizeMediaUrl(rawUrl) : null;
       return {
         kind,
         path: where,
@@ -132,6 +137,9 @@
         inView: shownOnScreen(element, rect),
         state: root ? root.dataset.tabcloserMediaState : null,
         rootTag: root ? root.tagName.toLowerCase() : null,
+        postId,
+        labeledPost: !!(postId && typeof sensitiveTweetIds !== 'undefined' && sensitiveTweetIds.has(postId)),
+        labeledUrl: !!(normUrl && typeof sensitiveUrls !== 'undefined' && sensitiveUrls.has(normUrl)),
         ...(root ? decisionSummary(root) : {}),
       };
     });
@@ -209,6 +217,7 @@
       pageScriptBytes: typeof pageScriptBytes === 'undefined' ? 'unreachable' : pageScriptBytes,
       mode: typeof mode === 'undefined' ? 'unreachable' : mode,
       sensitiveUrls: typeof sensitiveUrls === 'undefined' ? 'unreachable' : sensitiveUrls.size,
+      sensitiveTweetIds: typeof sensitiveTweetIds === 'undefined' ? 'unreachable' : sensitiveTweetIds.size,
     };
   }
 

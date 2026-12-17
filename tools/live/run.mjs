@@ -49,7 +49,8 @@ const presets = {
   labels: { x: { labeled: true, model: false }, profile: { images: 'off', names: false, collapse: false } },
   off: { x: { labeled: false, model: false }, profile: { images: 'off', names: false, collapse: false } },
 };
-const preset = presets[flags.get('settings') || 'full'];
+const presetName = flags.get('settings') || (command === 'attach' && presets[positional[1]] ? positional[1] : 'full');
+const preset = presets[presetName];
 if (!preset) throw new Error('Unknown --settings; use ' + Object.keys(presets).join(', '));
 const settings = command === 'attach' && preset.x.labeled
   ? { ...preset, x: { ...preset.x, sacredArt: !flags.has('blur'), revealDailySec: 30, revealPerPostSec: 3 } }
@@ -181,6 +182,7 @@ function judge(page, bridge, browserApi) {
     const media = page.media.filter(item => item.inArticle || item.kind === 'video');
     const missed = media.filter(item => !item.state);
     if (!media.length) add('warn', 'Media discovered', 'no post media visible on this page');
+    else if (missed.length && !bridge.xProtection.model.enabled) add('pass', 'Media discovered', `${media.length} visible media items; with X labels only, ${missed.length} that X did not label have no Custos state`);
     else if (missed.length) add('fail', 'Media discovered', `${missed.length} of ${media.length} visible media items have no Custos state (e.g. ${missed.slice(0, 3).map(item => item.path).join(', ')})`);
     else add('pass', 'Media discovered', `${media.length} visible media items, all tracked (${JSON.stringify(page.custos.states)})`);
     // Custos classifies media as it scrolls into view; until then it stays hidden.
@@ -193,6 +195,22 @@ function judge(page, bridge, browserApi) {
       if (c.errors > 0 || c.timeouts > 0) add('fail', 'Classifier health', detail);
       else add('pass', 'Classifier health', detail);
     }
+  }
+  // Per post with media in view: did X's data for it arrive, did X call it
+  // sensitive, and is it hidden? (Signed in; labels arrive with that data.)
+  if (xOn && bridge.posts) {
+    const shown = page.media.filter(item => item.inView !== false && item.postId);
+    const byPost = new Map();
+    for (const item of shown) (byPost.get(item.postId) || byPost.set(item.postId, []).get(item.postId)).push(item);
+    const said = id => (bridge.posts[id] || []);
+    const labeledByX = id => said(id).some(item => item.custosLabeled || item.possiblySensitive === true || item.warnings.some(text => !/^core\./.test(text)));
+    const hidden = items => items.every(item => item.state === 'protected' || item.state === 'pending');
+    const missing = [...byPost.keys()].filter(id => !said(id).length);
+    const open = [...byPost.entries()].filter(([id, items]) => labeledByX(id) && !hidden(items)).map(([id]) => id);
+    const labeled = [...byPost.keys()].filter(labeledByX);
+    const detail = `${byPost.size} posts with media in view: ${byPost.size - missing.length} found in X's data, ${labeled.length} of them labeled sensitive by X` +
+      (missing.length ? `; not in any X data Custos read: ${missing.join(', ')}` : '') + (open.length ? `; labeled but shown: ${open.join(', ')}` : '');
+    add(open.length ? 'fail' : missing.length ? 'warn' : 'pass', 'Labels per post', detail);
   }
   // A cover the size of the screen hides the whole page and the buttons on it.
   const fullScreen = page.layers?.fullScreenCovers || [];
@@ -276,7 +294,7 @@ async function runCheck() {
       const injected = await session.evaluate(context, 'document.documentElement.getAttribute("data-custos-live-bridge")', { awaitPromise: false });
       const summary = injected === 'ready' ? await ask({ action: 'summary' }) : null;
       const page = summary?.ok ? summary.page : { bridge: injected || null, href: url, media: [] };
-      const bridge = injected === 'ready' ? await ask({ action: 'report', since }) : null;
+      const bridge = injected === 'ready' ? await ask({ action: 'report', since, postIds: [...new Set(page.media.map(item => item.postId).filter(Boolean))] }) : null;
       const content = injected === 'ready' ? await ask({ action: 'content' }) : null;
       const probe = injected === 'ready' ? await ask({ action: 'probe' }) : null;
       const browserApi = responses.map(item => ({ url: item.request.url, status: item.response.status }))
@@ -446,7 +464,7 @@ ${previous === build
       ? 'The test copy changed. If an older one is loaded, click Reload under "Custos (live test)" in about:debugging and reload your X tabs.\nOtherwise, load it:'
       : 'Load the test copy:'}
   1. In Zen, open about:addons and turn off Custos. Your rules and settings stay as they are;
-     while it is off they do not apply. The test copy protects X meanwhile, with settings "${flags.get('settings') || 'full'}"${settings.x.sacredArt ? ',\n     paintings over hidden media, and 30 s of temporary reveals a day (--blur for no paintings)' : ''}.
+     while it is off they do not apply. The test copy protects X meanwhile, with settings "${presetName}"${settings.x.sacredArt ? ',\n     paintings over hidden media, and 30 s of temporary reveals a day (--blur for no paintings)' : ''}.
   2. Open  about:debugging#/runtime/this-firefox , click "Load Temporary Add-on..." and choose
      ${manifest}
      It stays until you remove it there or restart Zen, and has storage of its own.

@@ -15,6 +15,9 @@
   const apiRequests = [];
   const dataEvents = [];
   const pagePayloadMessages = [];
+  const postSignals = [];
+  const userSignals = [];
+  const schemaSamples = {};
 
   // Firefox suspends an idle background page and starts it again on the next
   // event, which would forget these records; session storage keeps them for
@@ -82,6 +85,124 @@
     };
   }
 
+  // Every post in X's data, with what X said about its sensitivity and what
+  // Custos made of it: the post ID and field values, never text or names.
+  const signalKey = /sensitiv|adult|nudity|interstitial|withheld|visibility|warning|blur|age_?verif|restrict|limited_action|violence|gore|nsfw|mature|moderation|safety|policy/i;
+  // Compact schema snapshot: key names + booleans/nulls/short enums only (no free text, handles, or URLs).
+  function shapeOf(value, depth = 0, seen = new Set()) {
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return 'number';
+    if (typeof value === 'string') return /^(?:true|false|null|none|photo|video|animated_gif|Tweet\w*|User\w*|Api\w*|Available|Unavailable|[A-Z][a-zA-Z0-9_]{1,32}|[a-z]+_[a-z_]{1,32})$/.test(value) ? value : 'str(' + value.length + ')';
+    if (typeof value !== 'object' || depth > 8 || seen.has(value)) return typeof value === 'object' ? '...' : typeof value;
+    seen.add(value);
+    if (Array.isArray(value)) return value.length ? [shapeOf(value[0], depth + 1, seen)] : [];
+    const out = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value)) {
+      if (count++ >= 45) { out['…'] = Object.keys(value).length; break; }
+      if (/^(?:full_text|text|description|name|screen_name|url|expanded_url|display_url|media_url|media_url_https|variants|indices|sizes|original_info|rgb|palette|ext_media_color|features|entities|hashtags|symbols|user_mentions|urls|ext_alt_text)$/i.test(k)) {
+        out[k] = Array.isArray(v) ? 'arr(' + v.length + ')' : v == null ? null : typeof v;
+      } else {
+        out[k] = shapeOf(v, depth + 1, seen);
+      }
+    }
+    return out;
+  }
+  function signalsOf(payload, found, usersFound, opName, labeledSet) {
+    const seen = new Set();
+    let budget = 25000;
+    function scanObject(target, prefix, warnings, level, localSeen) {
+      if (!target || typeof target !== 'object' || level > 10 || warnings.length >= 24 || --budget < 0 || localSeen.has(target)) return;
+      localSeen.add(target);
+      for (const [key, child] of Object.entries(target)) {
+        if (signalKey.test(key) && child != null && child !== false && !(Array.isArray(child) && !child.length)) {
+          warnings.push(prefix.replace(/\.\d+\./g, '[].') + key + '=' +
+            (typeof child === 'object' ? 'object(' + Object.keys(child).slice(0, 6).join(',') + ')' : /^[\w.:-]{1,40}$/.test(String(child)) ? String(child) : 'text'));
+        }
+        // Not into other posts quoted or re-shared here, which are listed on their own.
+        if (child && typeof child === 'object' && !/^(?:quoted_status_result|retweeted_status_result|tweet|card|note_tweet|edit_control|views)$/.test(key)) {
+          scanObject(child, prefix + key + '.', warnings, level + 1, localSeen);
+        }
+      }
+    }
+    (function walk(node, depth, inheritedWarnings = null) {
+      if (!node || typeof node !== 'object' || depth > 30 || seen.has(node) || --budget < 0) return;
+      seen.add(node);
+      if (node.__typename === 'User' && typeof node.rest_id === 'string') {
+        const warnings = [];
+        scanObject(node, '', warnings, 0, new Set());
+        const flagged = typeof TabCloserXMetadata === 'object' ? TabCloserXMetadata.userIsFlagged(node) : null;
+        usersFound.push({ id: node.rest_id, operation: opName, flagged, warnings });
+        const userKey = 'user:' + (opName || 'embedded') + (flagged ? ':flagged' : '');
+        if (!schemaSamples[userKey]) schemaSamples[userKey] = shapeOf(node);
+      }
+      const legacy = node.legacy && typeof node.legacy === 'object' ? node.legacy : null;
+      const id = node.rest_id || legacy?.id_str;
+      if (typeof id === 'string' && /^\d{5,30}$/.test(id) && (legacy || node.__typename === 'Tweet' || node.media_entities2)) {
+        const warnings = inheritedWarnings ? [...inheritedWarnings] : [];
+        scanObject(node, '', warnings, 0, new Set());
+        const mediaList = Array.isArray(node.media_entities2) ? node.media_entities2 : (Array.isArray(legacy?.extended_entities?.media) ? legacy.extended_entities.media : []);
+        const sourceStatusIds = mediaList.map(m => m?.source_status_id_str || m?.additional_media_info?.source_status_id_str || null).filter(Boolean);
+        found.push({ id, typename: typeof node.__typename === 'string' ? node.__typename : null,
+          possiblySensitive: legacy?.possibly_sensitive ?? node.possibly_sensitive ?? null,
+          sourceStatusIds, warnings });
+        const isLabeled = labeledSet.has(id);
+        const tweetKey = 'tweet:' + (opName || 'embedded') + ':' + (isLabeled ? 'labeled' : 'unlabeled');
+        if (!schemaSamples[tweetKey] && mediaList.length) schemaSamples[tweetKey] = shapeOf(node);
+      }
+      let wrapperWarnings = null;
+      if (node.tweet && typeof node.tweet === 'object' && (node.mediaVisibilityResults || node.tweetInterstitial || node.softInterventionPivot)) {
+        wrapperWarnings = [];
+        for (const key of ['mediaVisibilityResults', 'tweetInterstitial', 'softInterventionPivot']) {
+          if (node[key] && typeof node[key] === 'object') scanObject(node[key], key + '.', wrapperWarnings, 0, new Set());
+        }
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (child && typeof child === 'object') walk(child, depth + 1, key === 'tweet' ? wrapperWarnings : null);
+      }
+    })(payload, 0, null);
+  }
+  if (typeof collectXPayloads === 'function') {
+    const originalCollect = collectXPayloads;
+    collectXPayloads = (healthKey, payloads, options = {}) => {
+      const result = originalCollect(healthKey, payloads, options);
+      // Later, and in memory only, so that X's responses never wait for it.
+      setTimeout(() => {
+        try {
+          const labeled = new Set((result?.metadata?.tweetIds || []).map(String));
+          const found = [];
+          const usersFound = [];
+          for (const payload of payloads) signalsOf(payload, found, usersFound, options.operation || null, labeled);
+          const time = Date.now();
+          for (const item of found) postSignals.push({ time, tab: healthKey, source: options.source || null, operation: options.operation || null, ...item, custosLabeled: labeled.has(item.id) });
+          if (postSignals.length > 1500) postSignals.splice(0, postSignals.length - 1500);
+          for (const u of usersFound) userSignals.push({ time, tab: healthKey, ...u });
+          if (userSignals.length > 1000) userSignals.splice(0, userSignals.length - 1000);
+        } catch (error) { record('logs', { level: 'warn', time: Date.now(), text: 'postSignals: ' + error }); }
+      }, 50);
+      return result;
+    };
+  }
+
+  // What X's data said about each of these posts, newest first.
+  function signalsFor(ids) {
+    const wanted = new Set(ids);
+    const out = {};
+    for (let index = postSignals.length - 1; index >= 0; index -= 1) {
+      const item = postSignals[index];
+      if (!wanted.has(item.id)) continue;
+      (out[item.id] ||= []).length < 4 && out[item.id].push(item);
+    }
+    return out;
+  }
+  function recentAuxSignals(since) {
+    return {
+      restIdPosts: postSignals.filter(item => item.time >= since && (item.operation === 'TweetResultByRestId' || item.operation === 'TweetDetail' || item.operation === 'tweetMediaViewerQuery')).slice(-30),
+      users: userSignals.filter(item => item.time >= since && (item.flagged || item.warnings.length || item.operation === 'UserByScreenName')).slice(-30),
+      schemas: schemaSamples,
+    };
+  }
+
   // Server-rendered batches the pages sent, with what became of them.
   if (typeof handleXPagePayloads === 'function') {
     const originalHandle = handleXPagePayloads;
@@ -101,11 +222,24 @@
   }
 
   // Every API-looking request the browser makes on X (address without the
-  // query), so a report can show endpoints Custos does not read.
+  // query), plus passive HTTP status / network error, so a report shows both
+  // endpoints Custos does not read and rate-limits / network failures.
+  const apiFilter = { urls: ['*://*.x.com/*', '*://x.com/*', '*://*.twitter.com/*', '*://twitter.com/*'], types: ['xmlhttprequest'] };
+  const apiById = new Map();
   browser.webRequest.onBeforeRequest.addListener(details => {
-    record('apiRequests', { time: Date.now(), url: details.url.split('?')[0], method: details.method, type: details.type, tabId: details.tabId,
+    const entry = record('apiRequests', { time: Date.now(), url: details.url.split('?')[0], method: details.method, type: details.type, tabId: details.tabId,
       frameId: details.frameId, originUrl: String(details.originUrl || '').split('?')[0], documentUrl: String(details.documentUrl || '').split('?')[0] });
-  }, { urls: ['*://*.x.com/*', '*://x.com/*', '*://*.twitter.com/*', '*://twitter.com/*'], types: ['xmlhttprequest'] });
+    apiById.set(details.requestId, entry);
+    if (apiById.size > 500) apiById.delete(apiById.keys().next().value);
+  }, apiFilter);
+  browser.webRequest.onCompleted.addListener(details => {
+    const entry = apiById.get(details.requestId);
+    if (entry) { entry.status = details.statusCode; apiById.delete(details.requestId); save(); }
+  }, apiFilter);
+  browser.webRequest.onErrorOccurred.addListener(details => {
+    const entry = apiById.get(details.requestId);
+    if (entry) { entry.error = details.error; apiById.delete(details.requestId); save(); }
+  }, apiFilter);
 
   async function applySettings(settings = {}) {
     if (bootPromise) await bootPromise;
@@ -182,6 +316,8 @@
       apiRequests: apiRequests.filter(item => item.time >= since && item.method !== 'OPTIONS' &&
         (item.tabId === tab.id || (item.tabId < 0 && isXUrl(item.documentUrl || item.originUrl)))),
       logs: logs.filter(item => item.time >= since),
+      posts: signalsFor([...new Set((message.page?.media || []).map(item => item.postId).filter(Boolean))]),
+      aux: recentAuxSignals(since),
     };
     let screenshot = null, screenshotError = null;
     try {
@@ -243,6 +379,8 @@
         pagePayloadMessages: pagePayloadMessages.filter(item => item.time >= since),
         apiRequests: apiRequests.filter(item => item.time >= since),
         logs: logs.filter(item => item.time >= since),
+        posts: signalsFor(Array.isArray(message.postIds) ? message.postIds.map(String) : []),
+        aux: recentAuxSignals(since),
       };
     }
     if (message.action === 'reset') {
