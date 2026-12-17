@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Custos",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Set browsing time limits, block known adult websites, and hide sensitive media on X with on-device protection.",
   "browser_specific_settings": {
     "gecko": {

@@ -1,4 +1,4 @@
-# Custos 0.5.2 release checklist
+# Custos 0.5.3 release checklist
 
 ## Automated gates
 
@@ -20,13 +20,13 @@ This script does not evaluate video sampling/aggregation or live X labels/DOM be
 
 ## Firefox and Zen QA
 
-- Check the popup with 0, 1, 5, and 10 tracked sites, mixed paused/blocked sites, and long domains. Verify Show more/fewer, keyboard focus, scrolling, and the pinned settings button.
+- Check the popup with 0, 1, 5, and 10 tracked sites, mixed paused/blocked sites, and long domains. Open it right after the browser starts, several times, in Zen too: it must come up at its full width. Verify Show more/fewer, keyboard focus, scrolling, and the pinned settings button.
 - Check the protection overview with X tiers off, labels only, and classifier enabled; verify partial tier locks and expired locks. Check adult protection off, on, locked, and list unavailable. Timer counts must exclude disabled/duplicate domains and include enabled timers currently in cooldown.
 - In `about:addons`, check the scalable icon, Custos name, description, author, version, project link, and Preferences/Options route. Check the lowered-eye toolbar icon at 16 px in light and dark browser themes, and the Lapis colors in the popup, settings, block page, and controls on X. The settings About section must match the manifest version.
 - Check the settings at-a-glance cards and side navigation lock chips against the real lock state. Open every `Lock…` popover with mouse and keyboard (presets, until a date, Escape, Cancel, errors for past dates); locked sections must show a banner with the exact end and time left instead of a lock control.
 - Check settings section links, keyboard focus, reduced motion, and narrow widths. Check the refreshed block page for a timer countdown, expired cooldown, adult-domain block, and list failure. No page may offer a lock bypass.
 - Open the popup on `blocked.html` and an internal browser page. The blocked domain should appear once with its cooldown; internal pages must never show an extension UUID as a site.
-- Switch between tracked sites/windows, reset an active timer, and let a timer expire. Only focused time should count; stale timeout/alarm notifications must not close a different site early.
+- Switch between tracked sites/windows, reset an active timer, and let a timer expire. Only focused time should count; stale timeout/alarm notifications must not close a different site early. Let a site reach its limit with a half-written comment in it: it closes without “Leave page?”.
 - Test parent/subdomain timer precedence, overlapping cooldowns, duplicate-domain validation, and locked-parent override prevention. Under a rule lock, confirm only stricter edits save, Reset timer is unavailable, and `https://<site>./` still counts and blocks.
 - With an active lock, move the system clock forward several days after browsing a few sites: locks, cooldowns, and the reveal allowance must hold, and must still end after the real time passes. (On a Mac, on Linux, and on a phone a cooldown may open until the next website answers.) Repeat it with the browser closed while the clock is moved: on the next start the locks must hold before any website has been opened, and settings must say what they wait for.
 - Test a clean install under the permanent ID `custos@pietrofilippo`: adult-site blocking and X protection (labels + classifier, Balanced) start on, also for tabs that are open already; everything else starts off, nothing is locked, and hidden media uses the blur cover. Update a copy of the previous version with both switched off: they stay off. Installing next to an old `tabcloser@personal.local` copy must not share or overwrite its storage; remove the old copy before testing. From here on, keep the Custos ID unchanged so future upgrades preserve rules, locks, and manual hides.
@@ -82,7 +82,7 @@ On a real phone, with a temporary copy under an ID of its own, so that an instal
 
 First submission (Developer Hub):
 
-1. Tag the release commit (`git tag v0.5.2`) and push the tag. Build `artifacts/custos-0.5.2.zip` (`npm run package`) and `artifacts/custos-0.5.2-source.zip` (`npm run package:source`) from that commit.
+1. Tag the release commit (`git tag v0.5.3`) and push the tag. Build `artifacts/custos-0.5.3.zip` (`npm run package`) and `artifacts/custos-0.5.3-source.zip` (`npm run package:source`) from that commit.
 2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** and **Firefox for Android**.
 3. Answer **Yes** to “Do you need to submit source code?” and upload the source archive.
 4. Fill in the listing from [docs/AMO_LISTING.md](docs/AMO_LISTING.md): summary, description (with the false-positive note), categories, tags, MIT license, homepage, support site, privacy policy (`PRIVACY.md`), screenshots, and the notes for reviewers.

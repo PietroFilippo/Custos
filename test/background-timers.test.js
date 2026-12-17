@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { JSDOM } = require('jsdom');
 
 const root = path.resolve(__dirname, '..');
 const rule = (domain, extra = {}) => ({
@@ -49,6 +50,28 @@ function phonePage(tab, tell) {
   return {
     run: func => vm.runInContext('(' + func + ')()', page),
     changed: name => Promise.all((listeners[name] || []).filter(({ first }) => first || !tab.muted).map(({ listener }) => listener())),
+  };
+}
+
+// A page with something half written, which asks "Leave page?" in both ways there are.
+function askingPage() {
+  const { window } = new JSDOM('', { runScripts: 'outside-only' });
+  window.eval(`var drafts = 0;
+    addEventListener('beforeunload', event => { drafts += 1; event.preventDefault(); event.returnValue = 'Leave?'; });
+    onbeforeunload = function () { if (this === window) drafts += 1; return 'Leave?'; };`);
+  return {
+    run: func => window.eval('(' + func + ')()'),
+    drafts: () => window.eval('drafts'),
+    asks() {
+      const event = new window.Event('beforeunload', { cancelable: true });
+      // What the attribute returns is a question too, and JSDOM drops it.
+      const own = window.onbeforeunload;
+      let answer;
+      if (own) window.onbeforeunload = function (...args) { answer = own.apply(this, args); };
+      window.dispatchEvent(event);
+      window.onbeforeunload = own;
+      return event.defaultPrevented || answer != null;
+    },
   };
 }
 
@@ -116,7 +139,10 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       },
       runtime: { getURL: value => 'moz-extension://test/' + value, onMessage: event('message'),
         onInstalled: { addListener: listener => events.installed.push(listener) } },
-      scripting: { async executeScript({ target, func }) {
+      scripting: { async executeScript({ target, func, world }) {
+        const asking = tabs.find(item => item.id === target.tabId)?.page;
+        if (asking === 'hangs') return new Promise(() => {});
+        if (asking && world === 'MAIN' && target.allFrames) return [{ result: asking.run(func) }];
         const tab = phone && tabs.find(item => item.id === target.tabId);
         if (!tab || !/^https?:/.test(tab.url)) throw new Error('Missing host permission for the tab');
         if (!pages.has(tab.id)) pages.set(tab.id, phonePage(tab, message => events.message(message, { tab })));
@@ -129,9 +155,12 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
         sendMessage: async (tabId, message) => { tabMessages.push({ tabId, message }); return tabReply ? tabReply(message) : {}; },
         update: async (id, change) => {
           updates.push({ id, ...change });
+          if (tabs.find(tab => tab.id === id)?.page?.asks?.()) return new Promise(() => {});
           Object.assign(tabs.find(tab => tab.id === id) || {}, change);
         },
         remove: async ids => {
+          const waiting = tabs.find(tab => [ids].flat().includes(tab.id) && (tab.page === 'hangs' || tab.page?.asks()));
+          if (waiting) return new Promise(() => {});
           removed.push(...[ids].flat());
           for (const id of [ids].flat()) {
             // A page that another app opened stays.
@@ -328,6 +357,42 @@ test('resetting an active timer reschedules its timeout and ignores an obsolete 
   assert.deepEqual(h.removed, []);
   await h.use(100);
   assert.deepEqual(h.removed, [1]);
+});
+
+test('a page with something half written is closed without “Leave page?”, and hears that it is left', async () => {
+  const page = askingPage();
+  assert.equal(page.asks(), true);
+  const h = await start({ tabs: [{ id: 1, url: 'https://x.com/home' }, { id: 2, url: 'https://x.com/compose', page }] });
+  await h.use(180);
+  assert.deepEqual(h.removed, [1, 2]);
+  assert.equal(page.drafts(), 4, 'both of its handlers ran again, to save a draft');
+  // Sent to the block page instead of closed.
+  const blocked = askingPage();
+  const back = await start({ tabs: [{ id: 1, url: 'https://example.org' }, { id: 2, url: 'https://x.com/compose', page: blocked }], blocks: { 'x.com': { until: 900000 } } });
+  await back.activate(2);
+  assert.match(back.updates[0].url, /blocked\.html\?domain=x\.com/);
+  assert.equal(blocked.asks(), false);
+});
+
+test('a page that cannot be closed holds up neither the other timers nor the settings', async () => {
+  const tabs = [{ id: 1, url: 'https://x.com/home', page: 'hangs' }, { id: 2, url: 'https://reddit.com' }];
+  const h = await start({ rules: [rule('x.com', { closeAfterSec: 20 }), rule('reddit.com', { closeAfterSec: 20 })], tabs });
+  h.advance(20);
+  h.tick();
+  let answered = false;
+  h.state().then(() => { answered = true; });
+  for (let second = 0; second < 6 && !answered; second += 1) {
+    for (let turn = 0; turn < 5; turn += 1) await new Promise(setImmediate);
+    h.advance(1);
+    h.tick();
+  }
+  for (let turn = 0; turn < 5; turn += 1) await new Promise(setImmediate);
+  assert.equal(answered, true);
+  assert.ok((await h.state()).blocks['x.com'], 'the site is blocked all the same');
+  assert.match(h.updates.at(-1).url, /blocked\.html\?domain=x\.com/, 'and its page is sent to the block page');
+  await h.activate(2);
+  await h.use(20);
+  assert.deepEqual(h.removed, [2]);
 });
 
 test('time the computer slept is not time spent on the site', async () => {

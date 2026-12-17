@@ -217,3 +217,11 @@ test('“Open settings” goes back to the settings tab of a phone instead of op
     assert.deepEqual(h.opened.map(item => (Array.isArray(item) ? [...item] : item)), expected);
   }
 });
+
+// Firefox takes the size of the popup's window from this width. Set by the window's
+// own width (vw), it opened as an empty strip now and then.
+test('the width of the popup does not depend on the window it opens in', () => {
+  const css = fs.readFileSync(path.join(root, 'popup.css'), 'utf8');
+  assert.match(css, /\nbody \{[^}]*\n  width: \d+px;/);
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\dvw/);
+});

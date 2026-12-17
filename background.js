@@ -508,7 +508,7 @@ async function enforceAdultSites() {
   const tabs = await browser.tabs.query({});
   await Promise.all(tabs.map(tab => {
     const domain = adultSiteDomain(tab.url);
-    return domain ? browser.tabs.update(tab.id, { url: adultBlockedUrl(domain) }).catch(() => {}) : null;
+    return domain ? sendTab(tab, adultBlockedUrl(domain)) : null;
   }));
 }
 
@@ -607,6 +607,34 @@ browser.webRequest.onBeforeRequest.addListener(details => {
 function findBlock(host) {
   return activeBlockForHost(state.blocks, host, trustedNow());
 }
+
+// === Leaving pages ===
+// A page with something half written asks "Leave page?". Firefox waits for the
+// answer, all timers would wait with it, and "Stay" would get around a limit.
+// The page still hears that it is left, so it can save a draft.
+function leaveUnasked() {
+  const own = window.onbeforeunload;
+  if (own) window.onbeforeunload = event => { own.call(window, event); };
+  addEventListener('beforeunload', event => {
+    Object.defineProperties(event, { preventDefault: { value() {}, configurable: true }, returnValue: { value: '', writable: true, configurable: true } });
+  }, true);
+}
+
+function within(ms, promise) {
+  let timer;
+  return Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, ms); })])
+    .catch(() => {}).finally(() => clearTimeout(timer));
+}
+
+// Neither a page that hangs nor one that asks all the same holds up the rest.
+async function leavePages(tabs, leave) {
+  await Promise.all(tabs.filter(tab => !tab.discarded).map(tab => within(500, browser.scripting.executeScript({
+    target: { tabId: tab.id, allFrames: true }, func: leaveUnasked, injectImmediately: true, world: 'MAIN',
+  }))));
+  await within(2000, leave());
+}
+
+const sendTab = (tab, url) => leavePages([tab], () => browser.tabs.update(tab.id, { url }));
 
 // === Focus / active tab ===
 // Firefox for Android has no windows to ask, and calls the tab selected last
@@ -731,19 +759,14 @@ async function triggerAutoClose(domainKey, shownTabId) {
   // Firefox there (bug 1814148).
   const tabs = (await browser.tabs.query({})).filter(tab => hostMatches(hostFromUrl(tab.url || ''), rule.domain));
   const kept = browser.windows ? [] : tabs.filter(tab => tab.active || tab.id === shownTabId);
-  const ids = tabs.filter(tab => !kept.includes(tab)).map(tab => tab.id);
-  if (ids.length) {
-    try {
-      await browser.tabs.remove(ids);
-    } catch (e) {
-      console.warn('tabs.remove failed', e);
-    }
-  }
+  const closing = tabs.filter(tab => !kept.includes(tab));
+  const ids = closing.map(tab => tab.id);
+  if (ids.length) await leavePages(closing, () => browser.tabs.remove(ids));
   if (browser.windows) return;
   // Pages that other apps opened stay, though Firefox says it closed them.
   const left = (await browser.tabs.query({})).filter(tab => ids.includes(tab.id));
   const url = browser.runtime.getURL(`blocked.html?domain=${encodeURIComponent(domainKey)}&until=${state.blocks[domainKey]?.until ?? 0}`);
-  await Promise.all([...kept, ...left].map(tab => browser.tabs.update(tab.id, { url }).catch(() => {})));
+  await Promise.all([...kept, ...left].map(tab => sendTab(tab, url)));
 }
 
 // "Close this tab" on the block page. Firefox for Android gets an empty tab
@@ -770,7 +793,7 @@ async function handleFocusChange() {
   if (host && tab) {
     const adultDomain = adultSiteDomain(tab.url);
     if (adultDomain) {
-      await browser.tabs.update(tab.id, { url: adultBlockedUrl(adultDomain) }).catch(() => {});
+      await sendTab(tab, adultBlockedUrl(adultDomain));
       state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
       await mirrorSessionFocus();
       if (dirty) await persist();
@@ -782,7 +805,7 @@ async function handleFocusChange() {
       const url = browser.runtime.getURL(
         `blocked.html?domain=${encodeURIComponent(blk.key)}&until=${blk.block.until}`
       );
-      try { await browser.tabs.update(tab.id, { url }); } catch {}
+      await sendTab(tab, url);
       state.focus = { tabId: null, domain: null, enteredAt: null, enteredMono: null };
       await mirrorSessionFocus();
       if (dirty) await persist();
