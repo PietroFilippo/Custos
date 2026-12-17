@@ -9,6 +9,16 @@ let protectionKey = null;
 let operationId = 0;
 const sensitiveUrls = new Set();
 const sensitiveTweetIds = new Set();
+// Page-memory-only X-flagged author IDs (possibly_sensitive or sensitive
+// profile interstitial from UserByScreenName / timeline payloads) and pending
+// media-tweet attribution maps. Cleared on tab reload; never stored on disk.
+// Restores author-flag and re-shared-video label propagation when X's
+// late-2026 timelines strip sensitivity fields from embedded user_results.
+const flaggedAuthorIds = new Set();
+const mediaTweetsByAuthorId = new Map();
+const mediaTweetsBySourceStatusId = new Map();
+const maxTrackedAuthorBuckets = 500;
+const maxTweetsPerAuthorBucket = 150;
 // Session-level visual verdicts: tweet IDs whose video the classifier hid.
 // Remounted media (Media tab grid, re-rendered detail view) is protected from
 // this set without checking the video again. Safe verdicts are never stored.
@@ -2491,6 +2501,20 @@ function recheckNamedVideos(tweetIds) {
   }
 }
 
+function rememberBucketedMediaTweet(map, key, tweetId, urls) {
+  let bucket = map.get(key);
+  if (bucket) {
+    map.delete(key);
+  } else {
+    bucket = new Map();
+  }
+  map.set(key, bucket);
+  bucket.delete(tweetId);
+  bucket.set(tweetId, urls);
+  while (bucket.size > maxTweetsPerAuthorBucket) bucket.delete(bucket.keys().next().value);
+  while (map.size > maxTrackedAuthorBuckets) map.delete(map.keys().next().value);
+}
+
 function addSensitiveMetadata(metadata) {
   const directVideoTweetIds = new Set();
   for (const [tweetId, source] of Object.entries(metadata?.videoSourcesByTweetId || {})) {
@@ -2512,6 +2536,21 @@ function addSensitiveMetadata(metadata) {
     if (entry?.tweetId != null) wakeDirectVideoWaiters(String(entry.tweetId), null);
   }
   let receivedSensitive = false;
+  const promoteSensitiveTweet = (tweetId, urls = []) => {
+    const id = String(tweetId);
+    const newlyAdded = !sensitiveTweetIds.has(id);
+    sensitiveTweetIds.add(id);
+    receivedSensitive = true;
+    for (const raw of urls) {
+      const normalized = TabCloserXMetadata.normalizeMediaUrl(raw);
+      if (normalized) sensitiveUrls.add(normalized);
+    }
+    if (newlyAdded && mediaTweetsBySourceStatusId.has(id)) {
+      const dependents = mediaTweetsBySourceStatusId.get(id);
+      mediaTweetsBySourceStatusId.delete(id);
+      for (const [depId, depUrls] of dependents) promoteSensitiveTweet(depId, depUrls);
+    }
+  };
   for (const url of metadata?.urls || []) {
     const normalized = TabCloserXMetadata.normalizeMediaUrl(url);
     if (normalized) {
@@ -2520,11 +2559,34 @@ function addSensitiveMetadata(metadata) {
     }
   }
   for (const tweetId of metadata?.tweetIds || []) {
-    sensitiveTweetIds.add(String(tweetId));
-    receivedSensitive = true;
+    promoteSensitiveTweet(tweetId);
+  }
+  for (const rawAuthorId of metadata?.flaggedAuthorIds || []) {
+    const authorId = String(rawAuthorId);
+    if (!authorId) continue;
+    flaggedAuthorIds.delete(authorId);
+    flaggedAuthorIds.add(authorId);
+    if (mediaTweetsByAuthorId.has(authorId)) {
+      const tweets = mediaTweetsByAuthorId.get(authorId);
+      mediaTweetsByAuthorId.delete(authorId);
+      for (const [tweetId, urls] of tweets) promoteSensitiveTweet(tweetId, urls);
+    }
+  }
+  for (const entry of metadata?.mediaTweets || []) {
+    const tweetId = entry?.id == null ? null : String(entry.id);
+    if (!tweetId || sensitiveTweetIds.has(tweetId)) continue;
+    const authors = Array.isArray(entry.authors) ? entry.authors.map(String).filter(Boolean) : [];
+    const sources = Array.isArray(entry.sources) ? entry.sources.map(String).filter(Boolean) : [];
+    const urls = Array.isArray(entry.urls) ? entry.urls : [];
+    if (authors.some(id => flaggedAuthorIds.has(id)) || sources.some(id => sensitiveTweetIds.has(id))) {
+      promoteSensitiveTweet(tweetId, urls);
+      continue;
+    }
+    for (const authorId of authors) rememberBucketedMediaTweet(mediaTweetsByAuthorId, authorId, tweetId, urls);
+    for (const sourceId of sources) rememberBucketedMediaTweet(mediaTweetsBySourceStatusId, sourceId, tweetId, urls);
   }
   // Long sessions keep receiving labels; keep the newest few thousand.
-  for (const labels of [sensitiveUrls, sensitiveTweetIds]) {
+  for (const labels of [sensitiveUrls, sensitiveTweetIds, flaggedAuthorIds]) {
     while (labels.size > maxSensitiveLabels) labels.delete(labels.values().next().value);
   }
   recheckNamedVideos(directVideoTweetIds);

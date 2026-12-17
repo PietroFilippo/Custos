@@ -1719,3 +1719,31 @@ test('while a phone sleeps, a cooldown goes on and a lock waits for a website', 
   website(h, 'https://wiki.example/', until + 1000);
   assert.equal((await h.send({ type: 'saveAdultSites', enabled: false }, settingsSender)).ok, true);
 });
+
+test('in labeled-only mode without profile protection, UserByScreenName delivers flaggedAuthorIds (opaque IDs only, never stored) for slim timelines', async () => {
+  const userPayload = new TextEncoder().encode(JSON.stringify({
+    data: {
+      user: {
+        result: {
+          __typename: 'User',
+          rest_id: '1619309316330213378',
+          core: { screen_name: 'secret_handle', name: 'Secret Name' },
+          possibly_sensitive: true,
+          profile_metadata: { profile_interstitial_type: 'sensitive_media' },
+        },
+      },
+    },
+  }));
+  const h = await start({ xProtection: { labeled: { enabled: true }, model: { enabled: false }, profile: { images: 'off', names: false, collapse: false } } });
+  h.events.request({ tabId: 4, requestId: 'u1', method: 'GET', url: 'https://api.x.com/graphql/abc/UserByScreenName?variables=%7B%7D' });
+  assert.equal(h.filters.length, 1);
+  h.filters[0].ondata({ data: userPayload.buffer });
+  await h.filters[0].onstop();
+  const delivered = h.tabMessages.find(entry => entry.message.type === 'xSensitiveMediaMetadata');
+  assert.equal(delivered.tabId, 4);
+  assert.deepEqual(JSON.parse(JSON.stringify(delivered.message.metadata.flaggedAuthorIds)), ['1619309316330213378']);
+  assert.deepEqual(JSON.parse(JSON.stringify(delivered.message.metadata.accounts)), [], 'profile accounts stay empty when profile protection is off');
+  assert.equal(JSON.stringify(delivered.message).includes('secret_handle'), false);
+  assert.equal(JSON.stringify(delivered.message).includes('Secret Name'), false);
+  assert.equal(h.saved()?.flaggedAuthorIds, undefined, 'flagged author IDs are never stored');
+});

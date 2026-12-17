@@ -523,3 +523,73 @@ test('single-pass extractPayloadBundle matches all individual extractors', () =>
   assert.equal(bundle.viewerHandle, metadata.extractViewerHandle(payload));
   assert.deepEqual(bundle.ageVerificationTweetIds, metadata.extractAgeVerificationTweetIds(payload));
 });
+
+test('X 2026 data: flagged User objects emit flaggedAuthorIds, resolve same-payload slim tweets, and preserve source refs on re-shared videos', () => {
+  const metadata = require('../x-metadata.js');
+  const userByScreenName = {
+    data: {
+      user: {
+        result: {
+          __typename: 'User',
+          rest_id: '1619309316330213378',
+          possibly_sensitive: true,
+          profile_metadata: { profile_interstitial_type: 'sensitive_media' },
+        },
+      },
+      benign_user: {
+        result: {
+          __typename: 'User',
+          rest_id: '999999999999999999',
+          profile_metadata: { profile_interstitial_type: 'fake_account' },
+        },
+      },
+    },
+  };
+  const userBundle = metadata.extractPayloadBundle(userByScreenName);
+  assert.deepEqual(userBundle.flaggedAuthorIds, ['1619309316330213378']);
+  assert.deepEqual(userBundle.tweetIds, []);
+
+  // UserOriginalsTimeline carries slim User objects (no possibly_sensitive or
+  // profile_metadata) plus late-2026 source_status_id_str / source_user_results.
+  const timeline = {
+    data: {
+      entries: [
+        {
+          __typename: 'Tweet',
+          rest_id: '2131037322166546591',
+          core: { user_results: { result: { __typename: 'User', rest_id: '1619309316330213378' } } },
+          legacy: { possibly_sensitive: false },
+          media_entities2: [{
+            media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/2130369/img/clip.jpg',
+            source_status_id_str: '2130369973575135583',
+            source_user_results: { result: { __typename: 'User', rest_id: '2125744992048050176' } },
+            type: 'video',
+            video_info: { variants: [] },
+          }],
+        },
+        {
+          __typename: 'Tweet',
+          rest_id: '2131037322166546592',
+          core: { user_results: { result: { __typename: 'User', rest_id: '1619309316330213378' } } },
+          legacy: { possibly_sensitive: false, full_text: 'text only post' },
+        },
+      ],
+    },
+  };
+  const timelineBundle = metadata.extractPayloadBundle(timeline);
+  assert.deepEqual(timelineBundle.tweetIds, []);
+  assert.deepEqual(timelineBundle.mediaTweets, [{
+    id: '2131037322166546591',
+    authors: ['1619309316330213378', '2125744992048050176'],
+    sources: ['2130369973575135583'],
+    urls: ['https://pbs.twimg.com/amplify_video_thumb/2130369/img/clip'],
+  }]);
+
+  // When both User and slim Tweet arrive in the same payload, the media tweet
+  // is promoted immediately while the text-only tweet stays untouched.
+  const combined = metadata.extractPayloadBundle({ data: { u: userByScreenName.data, t: timeline.data } });
+  assert.deepEqual(combined.tweetIds, ['2131037322166546591']);
+  assert.deepEqual(combined.urls, ['https://pbs.twimg.com/amplify_video_thumb/2130369/img/clip']);
+  assert.deepEqual(combined.mediaTweets, []);
+  assert.deepEqual({ urls: combined.urls, tweetIds: combined.tweetIds }, metadata.extractSensitiveMedia({ data: { u: userByScreenName.data, t: timeline.data } }));
+});

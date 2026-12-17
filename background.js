@@ -937,20 +937,25 @@ function recordXDataHealth(tabId, source, payloads, tweets) {
 // or from data embedded in a server-rendered page. Returns the metadata for
 // the page, or null when there is nothing to tell it.
 function collectXPayloads(healthKey, payloads, { source, operation = null, focalTweetId = null, debug = false, capturedBytes = 0, tabId = null } = {}) {
-  if (!state.xProtection.labeled.enabled && !xProfileActive()) return null;
-  const metadata = { urls: [], tweetIds: [], accounts: [], videoSourcesByTweetId: {}, videoSourcesByPoster: {} };
+  const labeledEnabled = state.xProtection.labeled.enabled;
+  const profileActive = xProfileActive();
+  if (!labeledEnabled && !profileActive) return null;
+  const metadata = { urls: [], tweetIds: [], flaggedAuthorIds: [], mediaTweets: [], accounts: [], videoSourcesByTweetId: {}, videoSourcesByPoster: {} };
   const regionalTweetIds = [];
   let tweets = 0;
-  const profileActive = xProfileActive();
   for (const payload of payloads) {
     const bundle = TabCloserXMetadata.extractPayloadBundle(payload, {
       includeAccounts: profileActive,
       includeAgeVerification: debug,
     });
-    metadata.urls.push(...bundle.urls);
-    metadata.tweetIds.push(...bundle.tweetIds);
-    Object.assign(metadata.videoSourcesByTweetId, bundle.videoSources.byTweet);
-    Object.assign(metadata.videoSourcesByPoster, bundle.videoSources.byPoster);
+    if (labeledEnabled) {
+      metadata.urls.push(...bundle.urls);
+      metadata.tweetIds.push(...bundle.tweetIds);
+      metadata.flaggedAuthorIds.push(...bundle.flaggedAuthorIds);
+      metadata.mediaTweets.push(...bundle.mediaTweets);
+      Object.assign(metadata.videoSourcesByTweetId, bundle.videoSources.byTweet);
+      Object.assign(metadata.videoSourcesByPoster, bundle.videoSources.byPoster);
+    }
     tweets += bundle.tweets;
     if (debug) regionalTweetIds.push(...bundle.ageVerificationTweetIds);
     // Account flags go only to this tab's page memory; nothing is stored.
@@ -961,6 +966,7 @@ function collectXPayloads(healthKey, payloads, { source, operation = null, focal
   }
   metadata.urls = [...new Set(metadata.urls)];
   metadata.tweetIds = [...new Set(metadata.tweetIds)];
+  metadata.flaggedAuthorIds = [...new Set(metadata.flaggedAuthorIds)];
   recordXDataHealth(healthKey, source, payloads.length, tweets);
   if (debug && Number.isInteger(tabId)) sendXMetadataDiagnostic(tabId, 'intercept-complete', {
     operation,
@@ -973,7 +979,8 @@ function collectXPayloads(healthKey, payloads, { source, operation = null, focal
     directVideoSourceCount: Object.keys(metadata.videoSourcesByTweetId).length,
     signals: payloads[0] ? TabCloserXMetadata.summarizeSensitivitySignals(payloads[0], focalTweetId) : null,
   });
-  const useful = metadata.urls.length || metadata.tweetIds.length || metadata.accounts.length || metadata.viewerHandle ||
+  const useful = metadata.urls.length || metadata.tweetIds.length || metadata.flaggedAuthorIds.length ||
+    metadata.mediaTweets.length || metadata.accounts.length || metadata.viewerHandle ||
     Object.keys(metadata.videoSourcesByTweetId).length || Object.keys(metadata.videoSourcesByPoster).length;
   return useful ? { metadata, tweets } : { metadata: null, tweets };
 }

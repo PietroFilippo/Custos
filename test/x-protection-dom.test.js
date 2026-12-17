@@ -4685,3 +4685,73 @@ test('where a phone may not read a video’s frames, its thumbnail decides, at o
     } finally { h.dom.window.close(); }
   }
 });
+
+test('in labeled mode, a flagged profile from UserByScreenName hides slim-author timeline media in either delivery order, plus re-shared source-status videos', async () => {
+  const html =
+    '<main>' +
+      '<div role="article" data-href="/flagged/status/7101"><article role="none">' +
+        '<div id="post-before" inert><img src="https://pbs.twimg.com/amplify_video_thumb/7101/img/a?format=jpg"></div>' +
+      '</article></div>' +
+      '<div role="article" data-href="/flagged/status/7102"><article role="none">' +
+        '<div id="post-after" inert><img src="https://pbs.twimg.com/amplify_video_thumb/7102/img/b?format=jpg"></div>' +
+      '</article></div>' +
+      '<div role="article" data-href="/clean/status/7103"><article role="none">' +
+        '<div id="post-clean" inert><img src="https://pbs.twimg.com/media/CLEAN7103?format=jpg"></div>' +
+      '</article></div>' +
+      '<div role="article" data-href="/reposter/status/7104"><article role="none">' +
+        '<div id="post-reshare" inert><img src="https://pbs.twimg.com/amplify_video_thumb/7104/img/c?format=jpg"></div>' +
+      '</article></div>' +
+    '</main>';
+  const h = await startCoordinator(html, {
+    url: 'https://x.com/flagged',
+    config: { labeled: { enabled: true }, model: { enabled: false, sensitivity: 'balanced' } },
+  });
+  try {
+    // 1. Timeline arrives BEFORE UserByScreenName: slim tweets with no inline author flag.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: {
+        urls: [],
+        tweetIds: [],
+        flaggedAuthorIds: [],
+        mediaTweets: [
+          { id: '7101', authors: ['9001'], sources: [], urls: ['https://pbs.twimg.com/amplify_video_thumb/7101/img/a'] },
+          { id: '7103', authors: ['9002'], sources: [], urls: ['https://pbs.twimg.com/media/CLEAN7103'] },
+          { id: '7104', authors: ['9003'], sources: ['8800'], urls: ['https://pbs.twimg.com/amplify_video_thumb/7104/img/c'] },
+        ],
+      },
+    });
+    assert.equal(h.window.document.getElementById('post-before').dataset.tabcloserMediaState, undefined);
+    assert.equal(h.window.document.getElementById('post-clean').dataset.tabcloserMediaState, undefined);
+
+    // 2. UserByScreenName arrives flagging author 9001 -> already-mounted post 7101 is hidden immediately.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], flaggedAuthorIds: ['9001'], mediaTweets: [] },
+    });
+    assert.equal(h.window.document.getElementById('post-before').dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('post-before').dataset.tabcloserMediaReason, 'metadata');
+    assert.equal(h.window.document.getElementById('post-clean').dataset.tabcloserMediaState, undefined, 'unflagged author stays untouched');
+
+    // 3. Subsequent scroll page arrives AFTER UserByScreenName -> post 7102 by 9001 is hidden immediately too.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: {
+        urls: [],
+        tweetIds: [],
+        flaggedAuthorIds: [],
+        mediaTweets: [{ id: '7102', authors: ['9001'], sources: [], urls: ['https://pbs.twimg.com/amplify_video_thumb/7102/img/b'] }],
+      },
+    });
+    assert.equal(h.window.document.getElementById('post-after').dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('post-after').dataset.tabcloserMediaReason, 'metadata');
+
+    // 4. Original source tweet 8800 is labeled -> re-shared video post 7104 is promoted and hidden.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: ['8800'], flaggedAuthorIds: [], mediaTweets: [] },
+    });
+    assert.equal(h.window.document.getElementById('post-reshare').dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('post-reshare').dataset.tabcloserMediaReason, 'metadata');
+  } finally { h.dom.window.close(); }
+});
