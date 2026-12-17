@@ -2,7 +2,7 @@
 
 Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in step with the README when features change.
 
-The listing texts are online since 0.5.2. For 0.5.3 only the release notes and the `scripting` sentence in the notes for reviewers are new.
+The listing descriptions have been online since 0.5.2. The notes below cover 0.5.4.
 
 ## Basics
 
@@ -96,17 +96,21 @@ AMO search only matches a listing in the language it is written in, so the listi
 >
 > Código aberto (MIT): https://github.com/PietroFilippo/Custos
 
-## Release notes for 0.5.3
+## Release notes for 0.5.4
 
 ### English
 
-> - The toolbar popup no longer opens as a narrow empty strip now and then.
-> - A page with something half written can no longer hold up your limits. When a site's time was up, its question “Leave page?” stopped all timers until it was answered. Now the tab closes without asking. A text you have not sent is lost then, unless the site saves it as a draft.
+> - Custos now matches X warnings about accounts and original posts to shared media, even when X sends the warning separately. “Why hidden?” explains the match.
+> - X sometimes sends no warning. New installations use X labels plus the Balanced on-device classifier. Updates keep your settings and locks.
+> - You can use X’s arrows to move between covered photos. While holding “Hold to reveal”, use the left and right arrow keys to change slides within the same time limit.
+> - Reload open X tabs after updating.
 
 ### Portuguese (pt-BR)
 
-> - O popup da barra de ferramentas não abre mais, de vez em quando, como uma faixa estreita e vazia.
-> - Uma página com algo escrito pela metade não consegue mais segurar seus limites. Quando o tempo de um site acabava, a pergunta “Sair da página?” parava todos os timers até ser respondida. Agora a aba fecha sem perguntar. Um texto que você não enviou se perde nesse caso, a não ser que o site o salve como rascunho.
+> - Agora o Custos aplica os avisos do X sobre contas e posts originais às mídias compartilhadas, mesmo quando o aviso chega separadamente. O painel “Why hidden?” explica o motivo.
+> - Às vezes o X não envia nenhum aviso. Em novas instalações, o Custos usa os rótulos do X e o classificador local no nível Balanced. A atualização mantém suas configurações e travas.
+> - Use as setas do X para navegar pelas fotos cobertas. Ao segurar “Hold to reveal”, use as setas do teclado para mudar de foto dentro do mesmo limite de tempo.
+> - Recarregue as abas abertas do X depois de atualizar.
 
 ## Screenshots to upload
 

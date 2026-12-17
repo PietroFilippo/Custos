@@ -8,7 +8,19 @@ let settings = { replaceText: false, blockLike: false, sacredArt: false, groupMe
 let protectionKey = null;
 let operationId = 0;
 const sensitiveUrls = new Set();
-const sensitiveTweetIds = new Set();
+// Remember how the post was first matched, so a separate account warning
+// or a source post can be explained even after X remounts the player.
+const sensitiveTweetIds = new Map();
+// Page-memory-only X-flagged author IDs (possibly_sensitive or sensitive
+// profile interstitial from UserByScreenName / timeline payloads) and pending
+// media-tweet attribution maps. Cleared on tab reload; never stored on disk.
+// Restores author-flag and re-shared-video label propagation when X's
+// late-2026 timelines strip sensitivity fields from embedded user_results.
+const flaggedAuthorIds = new Set();
+const mediaTweetsByAuthorId = new Map();
+const mediaTweetsBySourceStatusId = new Map();
+const maxTrackedAuthorBuckets = 500;
+const maxTweetsPerAuthorBucket = 150;
 // Session-level visual verdicts: tweet IDs whose video the classifier hid.
 // Remounted media (Media tab grid, re-rendered detail view) is protected from
 // this set without checking the video again. Safe verdicts are never stored.
@@ -1111,6 +1123,14 @@ function updateLikeBlock(article) {
 
 function setRootState(root, state, reason) {
   if (!root?.isConnected || pageLevel(root)) return;
+  // X's label is final. Invalidate the work token even for a check already
+  // awaiting the video address, a frame result, or a scheduled retry. A stale
+  // verdict must never replace the label or offer a classifier-only mark.
+  if (reason === 'metadata') {
+    rootRecords.delete(root);
+    rootDecisions.delete(root);
+    if (observedRoots.delete(root)) intersectionObserver.unobserve(root);
+  }
   if (globalThis.TabCloserXInteractions?.manuallyHidden(root)) {
     state = 'protected';
     reason = 'manual';
@@ -1522,6 +1542,7 @@ async function sampleDetachedVideoSource(source, control, thumbnail, webgl) {
     const decide = () => TabCloserXVerdict.decideVideo({ thumbnail, frames }, settings.sensitivity);
 
     const scoreOf = async (imageData, frameKey) => {
+      ensureClassificationActive(control.needed);
       const result = await browser.runtime.sendMessage({
         type: 'classifyXMedia',
         kind: 'frame',
@@ -1539,9 +1560,11 @@ async function sampleDetachedVideoSource(source, control, thumbnail, webgl) {
       if (!times.length) return;
       if (!probe.isConnected) throw new Error('detached video probe canceled');
       await seekDetachedVideoProbe(probe, times[0]);
+      ensureClassificationActive(control.needed);
       // Only now is there something to read: see mayReadVideo() in background.js.
       if (webgl && !samplesChecked) webgl = await browser.runtime.sendMessage({ type: 'takeVideoPlace', thumbnail });
       for (let index = 0; index < times.length; index += 1) {
+        ensureClassificationActive(control.needed);
         if (!probe.isConnected) throw new Error('detached video probe canceled');
         const frameKey = 'direct-video|' + mediaKey + '|t=' + times[index];
         // Both pictures are copied (under 0.2 ms) before the seek to the next
@@ -1617,7 +1640,8 @@ const inVideoLine = createLine(4);
 const inProbeLine = createLine(2);
 
 // `thumbnail` is the video's own thumbnail score, when it has been checked.
-function classifyDirectVideoSource(source, thumbnail) {
+function classifyDirectVideoSource(source, thumbnail, isActive) {
+  ensureClassificationActive(isActive);
   const normalized = mediaAddress(source);
   const cacheKey = settings.sensitivity + '|' + normalized;
   const cached = directVideoVerdictCache.get(cacheKey);
@@ -1630,9 +1654,15 @@ function classifyDirectVideoSource(source, thumbnail) {
     if (decision.settled || cached.samplesChecked > TabCloserXVerdict.VIDEO_LOOKS.base.length) return Promise.resolve({ ...cached, ...decision });
   }
   const existing = directVideoProbeInFlight.get(cacheKey);
-  // The same frames, judged next to this thumbnail.
-  if (existing) return existing.then(result => (result.reason === 'visual' ? classifyDirectVideoSource(source, thumbnail) : result));
-  const job = checkVideoFrames(source, thumbnail)
+  // A label may have settled one post while another still needs the same
+  // file. Only start or continue the page's fallback player if needed.
+  if (existing) {
+    existing.consumers.push(isActive);
+    return existing.promise.then(result => result.reason === 'visual'
+      ? classifyDirectVideoSource(source, thumbnail, isActive) : result);
+  }
+  const job = { consumers: [isActive] };
+  job.promise = checkVideoFrames(source, thumbnail, () => job.consumers.some(active => active()))
     .catch(error => ({
       verdict: 'safe',
       reason: error instanceof TabCloserXMediaUtils.UnreadableVideo ? 'unsupported' : 'probe-unavailable',
@@ -1651,20 +1681,21 @@ function classifyDirectVideoSource(source, thumbnail) {
       if (directVideoProbeInFlight.get(cacheKey) === job) directVideoProbeInFlight.delete(cacheKey);
     });
   directVideoProbeInFlight.set(cacheKey, job);
-  return job;
+  return job.promise;
 }
 
 // The background reads the few frames it needs straight out of the video's
 // file. Where it cannot (a browser without a frame decoder, an unusual file),
 // a hidden copy of the video is sampled in this page.
-async function checkVideoFrames(source, thumbnail) {
+async function checkVideoFrames(source, thumbnail, needed) {
   const result = await browser.runtime.sendMessage({ type: 'classifyXVideo', url: source, thumbnail });
   if (!result) throw new Error('no answer');
   if (result.reason !== 'unsupported') return result;
   return inProbeLine(async () => {
+    ensureClassificationActive(needed);
     TabCloserXMediaUtils.expectFrames(result.webgl);
     const centers = settings.sensitivity !== 'lenient';
-    const seen = await probeVideoInPage(source, thumbnail, result.webgl);
+    const seen = await probeVideoInPage(source, thumbnail, result.webgl, needed);
     if (seen.reason === 'visual') {
       // For the next page that shows it.
       browser.runtime.sendMessage({ type: 'keepVideoLooks', url: source, frames: seen.frames, samplesChecked: seen.samplesChecked, centers }).catch(() => {});
@@ -1673,8 +1704,8 @@ async function checkVideoFrames(source, thumbnail) {
   });
 }
 
-function probeVideoInPage(source, thumbnail, webgl) {
-  const control = { probe: null };
+function probeVideoInPage(source, thumbnail, webgl, needed) {
+  const control = { probe: null, needed };
   let timeout = null;
   const timedOut = new Promise((_, reject) => {
     const arm = delayMs => {
@@ -1979,10 +2010,7 @@ async function classifyRoot(root, fingerprint, token, leaveLane = () => {}) {
     ensureClassificationActive(isActive);
     if (directVideoSource) {
       leaveLane();
-      const checkFrames = () => {
-        ensureClassificationActive(isActive);
-        return classifyDirectVideoSource(directVideoSource, thumbnail);
-      };
+      const checkFrames = () => classifyDirectVideoSource(directVideoSource, thumbnail, isActive);
       let result = await inVideoLine(checkFrames, isNearViewport(root.getBoundingClientRect()));
       // A slow connection is busiest while the page loads its own pictures:
       // one more try, after the other videos. This one stays covered meanwhile.
@@ -2458,7 +2486,7 @@ function takeOverPage() {
     const tweetId = statusIdFor(root);
     const reason = root.dataset.tabcloserMediaReason;
     if (reason === 'metadata') {
-      if (tweetId) sensitiveTweetIds.add(tweetId);
+      if (tweetId) sensitiveTweetIds.set(tweetId, 'metadata');
       for (const value of sourceValues(root)) {
         const url = TabCloserXMetadata.normalizeMediaUrl(value);
         if (url) sensitiveUrls.add(url);
@@ -2491,6 +2519,20 @@ function recheckNamedVideos(tweetIds) {
   }
 }
 
+function rememberBucketedMediaTweet(map, key, tweetId, urls) {
+  let bucket = map.get(key);
+  if (bucket) {
+    map.delete(key);
+  } else {
+    bucket = new Map();
+  }
+  map.set(key, bucket);
+  bucket.delete(tweetId);
+  bucket.set(tweetId, urls);
+  while (bucket.size > maxTweetsPerAuthorBucket) bucket.delete(bucket.keys().next().value);
+  while (map.size > maxTrackedAuthorBuckets) map.delete(map.keys().next().value);
+}
+
 function addSensitiveMetadata(metadata) {
   const directVideoTweetIds = new Set();
   for (const [tweetId, source] of Object.entries(metadata?.videoSourcesByTweetId || {})) {
@@ -2512,6 +2554,22 @@ function addSensitiveMetadata(metadata) {
     if (entry?.tweetId != null) wakeDirectVideoWaiters(String(entry.tweetId), null);
   }
   let receivedSensitive = false;
+  const promoteSensitiveTweet = (tweetId, urls = [], origin = 'metadata') => {
+    const id = String(tweetId);
+    const newlyAdded = !sensitiveTweetIds.has(id);
+    if (newlyAdded) sensitiveTweetIds.set(id, origin);
+    wakeDirectVideoWaiters(id, null);
+    receivedSensitive = true;
+    for (const raw of urls) {
+      const normalized = TabCloserXMetadata.normalizeMediaUrl(raw);
+      if (normalized) sensitiveUrls.add(normalized);
+    }
+    if (newlyAdded && mediaTweetsBySourceStatusId.has(id)) {
+      const dependents = mediaTweetsBySourceStatusId.get(id);
+      mediaTweetsBySourceStatusId.delete(id);
+      for (const [depId, depUrls] of dependents) promoteSensitiveTweet(depId, depUrls, 'source');
+    }
+  };
   for (const url of metadata?.urls || []) {
     const normalized = TabCloserXMetadata.normalizeMediaUrl(url);
     if (normalized) {
@@ -2520,12 +2578,36 @@ function addSensitiveMetadata(metadata) {
     }
   }
   for (const tweetId of metadata?.tweetIds || []) {
-    sensitiveTweetIds.add(String(tweetId));
-    receivedSensitive = true;
+    promoteSensitiveTweet(tweetId);
+  }
+  for (const rawAuthorId of metadata?.flaggedAuthorIds || []) {
+    const authorId = String(rawAuthorId);
+    if (!authorId) continue;
+    flaggedAuthorIds.delete(authorId);
+    flaggedAuthorIds.add(authorId);
+    if (mediaTweetsByAuthorId.has(authorId)) {
+      const tweets = mediaTweetsByAuthorId.get(authorId);
+      mediaTweetsByAuthorId.delete(authorId);
+      for (const [tweetId, urls] of tweets) promoteSensitiveTweet(tweetId, urls, 'account');
+    }
+  }
+  for (const entry of metadata?.mediaTweets || []) {
+    const tweetId = entry?.id == null ? null : String(entry.id);
+    if (!tweetId || sensitiveTweetIds.has(tweetId)) continue;
+    const authors = Array.isArray(entry.authors) ? entry.authors.map(String).filter(Boolean) : [];
+    const sources = Array.isArray(entry.sources) ? entry.sources.map(String).filter(Boolean) : [];
+    const urls = Array.isArray(entry.urls) ? entry.urls : [];
+    const flaggedAccount = authors.some(id => flaggedAuthorIds.has(id));
+    if (flaggedAccount || sources.some(id => sensitiveTweetIds.has(id))) {
+      promoteSensitiveTweet(tweetId, urls, flaggedAccount ? 'account' : 'source');
+      continue;
+    }
+    for (const authorId of authors) rememberBucketedMediaTweet(mediaTweetsByAuthorId, authorId, tweetId, urls);
+    for (const sourceId of sources) rememberBucketedMediaTweet(mediaTweetsBySourceStatusId, sourceId, tweetId, urls);
   }
   // Long sessions keep receiving labels; keep the newest few thousand.
-  for (const labels of [sensitiveUrls, sensitiveTweetIds]) {
-    while (labels.size > maxSensitiveLabels) labels.delete(labels.values().next().value);
+  for (const labels of [sensitiveUrls, sensitiveTweetIds, flaggedAuthorIds]) {
+    while (labels.size > maxSensitiveLabels) labels.delete(labels.keys().next().value);
   }
   recheckNamedVideos(directVideoTweetIds);
   // Skip expensive whole-document rescans when a response carried zero
@@ -2804,6 +2886,7 @@ function marksChanged(changes) { // media key → { active, video }
 
 globalThis.TabCloserXCoordinator = {
   decisionFor: root => rootDecisions.get(root),
+  labelOriginFor: root => sensitiveTweetIds.get(statusIdFor(root)) || null,
   invalidate(root) { const record = rootRecords.get(root); if (record) record.status = 'stale'; },
   isVideoRoot,
   marksChanged,

@@ -1,4 +1,4 @@
-# Custos 0.5.3 release checklist
+# Custos 0.5.4 release checklist
 
 ## Automated gates
 
@@ -55,6 +55,7 @@ This script does not evaluate video sampling/aggregation or live X labels/DOM be
 - Right-click-hide one image and, separately, a post’s text. Confirm author details, timestamps, and actions remain visible. Verify legacy whole-post choices hide media/text without an article-wide painting. Verify persistence, timeline/detail views, quoted-post isolation, removal, and automatic protection off. Locks must prevent removing manual hides.
 - Configure 4 seconds/day and reveal two different posts: at most 3 seconds on the first and 1 on the second. Set the time per post to 5 seconds and confirm one post can then be revealed for up to 5 seconds, and that the daily allowance cannot exceed 50 seconds; under a reveal or X lock the time per post must only go down. Repeat a hold after early release, refresh, restart, and use concurrent tabs. No action may reset usage except the next local calendar day.
 - During a reveal test release, blur, tab changes, navigation, DOM remounts, and the deadline. Text and media must rehide; videos must never autoplay. Check pointer and keyboard holds.
+- On a covered X carousel, use the native arrows in both directions, including to the last photo. Check the covers stay on and the viewer stays closed. Use Left and Right while holding the reveal button. Check that moving between photos never restarts the timer and release covers them all. Repeat with blur and paintings, then check a side-by-side pair.
 - Independently lock the reveal allowance with X tiers unlocked, including allowance zero. Reload/restart, try increasing or shortening the lock, lower the allowance, and verify expiry. Save feedback must clear locally; zero time disables pointer and keyboard holds, and available post time must not exceed the daily remainder.
 - Enable adult-site protection with multiple matching tabs open. Check HTTP/HTTPS, subdomains, embedded frames, back/forward navigation, lookalike domains, and unrelated sites. Lock, reload/restart, attempt disabling/shortening, and check expiry leaves protection enabled. Test the bundled-list error page and settings recovery.
 - Confirm the popup identifies an adult block instead of saying the timer cooldown expired. Check the settings and block page at narrow widths. The block page must say why the site is blocked, show the early-unblock lock when one applies, close its own tab with Close this tab, and never offer a way back before the cooldown ends.
@@ -82,7 +83,7 @@ On a real phone, with a temporary copy under an ID of its own, so that an instal
 
 First submission (Developer Hub):
 
-1. Tag the release commit (`git tag v0.5.3`) and push the tag. Build `artifacts/custos-0.5.3.zip` (`npm run package`) and `artifacts/custos-0.5.3-source.zip` (`npm run package:source`) from that commit.
+1. Tag the release commit (`git tag v0.5.4`) and push the tag. Build `artifacts/custos-0.5.4.zip` (`npm run package`) and `artifacts/custos-0.5.4-source.zip` (`npm run package:source`) from that commit.
 2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** and **Firefox for Android**.
 3. Answer **Yes** to “Do you need to submit source code?” and upload the source archive.
 4. Fill in the listing from [docs/AMO_LISTING.md](docs/AMO_LISTING.md): summary, description (with the false-positive note), categories, tags, MIT license, homepage, support site, privacy policy (`PRIVACY.md`), screenshots, and the notes for reviewers.

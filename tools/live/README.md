@@ -39,6 +39,10 @@ It builds a test copy of Custos in `artifacts/live/attach-addon/`, starts a smal
 
 Each page is checked 12 seconds after it opens, again after you scroll, and when X opens a dialog such as its photo viewer, and the results print as you go. Press Ctrl+C when you are done, then turn Custos back on. The test copy goes away when you remove it in `about:debugging` or restart Zen.
 
+Use `node tools/live/run.mjs attach labels` for X warnings alone or `node tools/live/run.mjs attach full` for warnings plus the local classifier. Check the printed settings before loading the temporary add-on.
+
+In a report, `background.posts` keeps the search observation alongside recent viewer results. `possiblySensitive` is X's post field. `custosLabeled` describes that response alone. `authorFlag` gives the time and operation of a matching account warning seen since the document loaded. Under `page.media`, `labeledPost` and `labeledUrl` reflect what the tab knows across responses. A `labelOrigin` of `account` or `source` identifies a match across responses. The recorder keeps a bounded history in memory, so a missing entry cannot rule out an earlier warning.
+
 The test copy is named “Custos (live test)” and has an ID and storage of its own, with the test settings below, plus what you would use while browsing: paintings over hidden media (`--blur` for the plain blur) and 30 seconds of temporary reveals a day. It never touches your installed Custos: Firefox deletes an add-on's data when a temporary add-on with the same ID is removed. It also has the `management` permission, which the packaged add-on does not, only to see whether your installed Custos is still on; both on one page would spoil the results, so that fails the check.
 
 Run `npm run live -- attach` again any time. If the test copy did not change, the loaded one keeps working; if it did, the harness tells you to click **Reload** under it in `about:debugging`.

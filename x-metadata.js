@@ -410,9 +410,58 @@
     return buildDirectVideoResult(selected, videosByTweet, byPoster);
   }
 
+  function isUserNode(node, typename = typeof node?.__typename === 'string' ? node.__typename : '') {
+    if (!node || typeof node !== 'object') return false;
+    if (typename === 'User') return true;
+    if (typename) return false;
+    return !!(node.core?.screen_name || node.legacy?.screen_name || node.profile_metadata || node.profile_interstitial);
+  }
+
+  function userIdFromNode(node) {
+    const value = node?.rest_id ?? node?.legacy?.id_str;
+    return value == null ? null : String(value);
+  }
+
+  function mediaUrlsFromList(media) {
+    const out = new Set();
+    for (let i = 0; i < media.length; i += 1) {
+      const item = media[i];
+      for (const raw of [item?.media_url_https, item?.media_url, item?.video_info?.poster]) {
+        const normalized = normalizeMediaUrl(raw);
+        if (normalized) out.add(normalized);
+      }
+      const variants = item?.video_info?.variants;
+      if (Array.isArray(variants)) {
+        for (let j = 0; j < variants.length; j += 1) {
+          const normalized = normalizeMediaUrl(variants[j]?.url);
+          if (normalized) out.add(normalized);
+        }
+      }
+    }
+    return [...out];
+  }
+
+  function sourceRefsFromMedia(media) {
+    const userIds = new Set();
+    const statusIds = new Set();
+    for (let i = 0; i < media.length; i += 1) {
+      const item = media[i];
+      if (!item || typeof item !== 'object') continue;
+      const sourceStatus = item.source_status_id_str ?? item.additional_media_info?.source_status_id_str;
+      if (sourceStatus != null && /^\d{5,30}$/.test(String(sourceStatus))) statusIds.add(String(sourceStatus));
+      const sourceUser = item.source_user_results?.result ||
+        item.additional_media_info?.source_user?.user_results?.result;
+      const sourceUserId = sourceUser ? userIdFromNode(sourceUser) : null;
+      if (sourceUserId) userIds.add(sourceUserId);
+    }
+    return { userIds: [...userIds], statusIds: [...statusIds] };
+  }
+
   // Fused single-pass extractor for GraphQL and server-rendered payloads:
-  // gathers sensitive labels, direct video sources, tweet counts, accounts,
-  // viewer handle, and optional age-verification prompts in one traversal.
+  // gathers sensitive labels, flagged author IDs, media-tweet attribution
+  // links (for cross-response author/source correlation), direct video
+  // sources, tweet counts, accounts, viewer handle, and optional
+  // age-verification prompts in one traversal.
   function extractPayloadBundle(payload, {
     includeAccounts = false,
     includeAgeVerification = false,
@@ -421,6 +470,8 @@
   } = {}) {
     const urls = new Set();
     const tweetIds = new Set();
+    const flaggedAuthorIds = new Set();
+    const pendingMediaTweets = [];
     const selectedVideos = new Map();
     const videosByTweet = new Map();
     const byPoster = {};
@@ -453,6 +504,11 @@
         tweets += 1;
       }
 
+      if (isUserNode(node, typename)) {
+        const userId = userIdFromNode(node);
+        if (userId && userIsFlagged(node)) flaggedAuthorIds.add(userId);
+      }
+
       if (accounts && accounts.size < accountLimit && (!typename || typename === 'User') &&
           (node.core?.screen_name || node.legacy?.screen_name)) {
         const account = accountFromUser(node);
@@ -475,7 +531,7 @@
         !!node.media_entities2 || !!node.media_entities || !!legacy.extended_entities || !!legacy.entities;
       const media = mayBeTweet ? mediaFromTweetNode(node) : undefined;
       const hasMedia = Array.isArray(media) && media.length > 0;
-      const tweetNode = mayBeTweet && isTweetNode(node, media, pairedTweet);
+      const tweetNode = isTweetNode(node, media, pairedTweet);
 
       if (tweetId && tweetNode && hasMedia) {
         collectNodeVideoSources(tweetId, media, selectedVideos, videosByTweet, byPoster);
@@ -491,16 +547,19 @@
         if (sensitive) {
           if (tweetId) tweetIds.add(tweetId);
           if (hasMedia) {
-            for (let i = 0; i < media.length; i += 1) {
-              const item = media[i];
-              addUrl(item.media_url_https);
-              addUrl(item.media_url);
-              addUrl(item.video_info?.poster);
-              const variants = item.video_info?.variants;
-              if (Array.isArray(variants)) {
-                for (let j = 0; j < variants.length; j += 1) addUrl(variants[j].url);
-              }
-            }
+            for (const normalized of mediaUrlsFromList(media)) urls.add(normalized);
+          }
+        } else if (tweetId && hasMedia && pendingMediaTweets.length < 500) {
+          const authorId = authorIdFromTweetNode(node);
+          const { userIds, statusIds } = sourceRefsFromMedia(media);
+          const authors = authorId ? [authorId, ...userIds.filter(id => id !== authorId)] : userIds;
+          if (authors.length || statusIds.length) {
+            pendingMediaTweets.push({
+              id: tweetId,
+              authors,
+              sources: statusIds,
+              urls: mediaUrlsFromList(media),
+            });
           }
         }
       }
@@ -525,9 +584,36 @@
     }
 
     inspect(payload);
+
+    // Resolve same-payload author flags and source-status labels onto media
+    // tweets (e.g., when X sends profile_metadata on a User object elsewhere
+    // in the response while omitting it on each tweet's slim user_results).
+    let remaining = pendingMediaTweets;
+    for (let pass = 0; pass < 3 && remaining.length; pass += 1) {
+      let promoted = false;
+      const next = [];
+      for (let i = 0; i < remaining.length; i += 1) {
+        const entry = remaining[i];
+        if (tweetIds.has(entry.id)) continue;
+        const matched = entry.authors.some(id => flaggedAuthorIds.has(id)) ||
+          entry.sources.some(id => tweetIds.has(id));
+        if (matched) {
+          tweetIds.add(entry.id);
+          for (let j = 0; j < entry.urls.length; j += 1) urls.add(entry.urls[j]);
+          promoted = true;
+        } else {
+          next.push(entry);
+        }
+      }
+      remaining = next;
+      if (!promoted) break;
+    }
+
     return {
       urls: [...urls],
       tweetIds: [...tweetIds],
+      flaggedAuthorIds: [...flaggedAuthorIds],
+      mediaTweets: remaining,
       videoSources: buildDirectVideoResult(selectedVideos, videosByTweet, byPoster),
       tweets,
       accounts: accounts ? [...accounts.values()] : [],
@@ -545,53 +631,8 @@
   }
 
   function extractSensitiveMedia(payload) {
-    const urls = new Set();
-    const tweetIds = new Set();
-    const seen = new Set();
-
-    function addUrl(value) {
-      const normalized = normalizeMediaUrl(value);
-      if (normalized) urls.add(normalized);
-    }
-
-    function inspect(node, inheritedSensitive = false, pairedTweet = false) {
-      if (!node || typeof node !== 'object' || seen.has(node)) return;
-      seen.add(node);
-
-      const legacy = node.legacy && typeof node.legacy === 'object' ? node.legacy : node;
-      const media = mediaFromTweetNode(node);
-      const tweetId = tweetIdFromNode(node);
-      const tweetNode = isTweetNode(node, media, pairedTweet);
-      const authorSensitive = Array.isArray(media) && media.length > 0 && authorHasSensitivityMarker(node);
-      const sensitive = tweetNode && (inheritedSensitive ||
-        hasDirectSensitivityMarker(node) ||
-        hasDirectSensitivityMarker(legacy) ||
-        authorSensitive ||
-        (Array.isArray(media) && media.some(item => containsSensitivityMarker(item))));
-
-      // X visibility wrappers can keep the tweet-level sensitivity flag while
-      // moving or redacting extended_entities. Preserve the authoritative ID
-      // even when this response contains no inline media array.
-      if (tweetId && tweetNode && sensitive) tweetIds.add(String(tweetId));
-      if (Array.isArray(media) && media.length && sensitive) {
-        for (const item of media) {
-          addUrl(item.media_url_https);
-          addUrl(item.media_url);
-          addUrl(item.video_info?.poster);
-          for (const variant of item.video_info?.variants ?? []) addUrl(variant.url);
-        }
-      }
-
-      const pairedTweetSensitive = containsSensitivityMarker(node.mediaVisibilityResults);
-      for (const [key, child] of Object.entries(node)) {
-        if (child && typeof child === 'object') {
-          inspect(child, pairedTweetSensitive && key === 'tweet', key === 'tweet');
-        }
-      }
-    }
-
-    inspect(payload);
-    return { urls: [...urls], tweetIds: [...tweetIds] };
+    const bundle = extractPayloadBundle(payload);
+    return { urls: bundle.urls, tweetIds: bundle.tweetIds };
   }
 
   // A GraphQL response body: one JSON document, or incremental delivery

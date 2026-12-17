@@ -1498,6 +1498,71 @@ test('hold reveals presentation only, then rehides on deadline without changing 
   } finally { h.dom.window.close(); }
 });
 
+test('covered X carousels keep the arrows above the covers and share one reveal across slides', async () => {
+  const strip = (id, count) => `<article><div class="snap-x overflow-x-auto" id="strip-${id}">${Array.from({ length: count }, (_, i) =>
+    `<div class="snap-center"><div class="relative"><div inert><img src="https://pbs.twimg.com/media/P${id}_${i}.jpg"></div>
+      <a class="absolute z-10" href="/nasa/status/${id}/photo/${i + 1}"></a></div></div>`).join('')}</div>
+      <div><button aria-label="Next media"></button></div></article>`;
+  const messages = [];
+  const h = await startCoordinator('<main>' + strip('123', 4) + strip('456', 2) + '</main>', {
+    url: 'https://x.com/home', interactions: true, config: { model: { enabled: true } },
+    prepare(window) {
+      Object.defineProperty(window.document, 'visibilityState', { value: 'visible' });
+      window.document.hasFocus = () => true;
+    },
+    classify: () => ({ verdict: 'protect', reason: 'visual' }),
+    controlMessage(message) {
+      messages.push(message);
+      if (message.type === 'xControlRevealStart') return { ok: true, token: 'test', postId: message.postId, durationMs: 3000 };
+      return { ok: true, posts: [], media: [], revealDailySec: 30, dailyMs: 30000, postMs: 3000 };
+    },
+  });
+  try {
+    const { document, KeyboardEvent } = h.window;
+    const style = document.createElement('style');
+    style.textContent = readFileSync(path.join(root, 'x-protection-v3.css'), 'utf8');
+    document.head.appendChild(style);
+    const first = document.querySelector('#strip-123');
+    const second = document.querySelector('#strip-456');
+    for (const track of [first, second]) {
+      assert.equal(track.querySelectorAll('.tabcloser-media-overlay').length, track.children.length);
+      assert.equal(h.window.getComputedStyle(track).isolation, 'isolate', 'covers stack only within the scrolling strip');
+      const next = track.parentElement.querySelector('[aria-label="Next media"]');
+      let clicks = 0;
+      next.addEventListener('click', () => clicks++);
+      next.click();
+      assert.equal(clicks, 1);
+      assert.equal(document.querySelector('[data-tabcloser-revealed]'), null);
+    }
+    let offset = 0;
+    Object.defineProperties(first, { scrollWidth: { value: 1200 }, clientWidth: { value: 300 } });
+    first.getBoundingClientRect = () => new h.window.DOMRect(0, 0, 300, 200);
+    first.scrollBy = ({ left }) => { offset += left; };
+    [...first.children].forEach((slide, i) => {
+      slide.getBoundingClientRect = () => new h.window.DOMRect(300 * i - offset, 0, 300, 200);
+    });
+    first.querySelector('.tabcloser-media-actions button').click();
+    await flush(h.window, 3);
+    const hold = document.querySelector('.tabcloser-hold');
+    const key = (key, type = 'keydown') => hold.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }));
+    key('ArrowRight');
+    assert.equal(offset, 300);
+    assert.equal(document.querySelector('[data-tabcloser-revealed]'), null);
+    key(' ');
+    await flush(h.window, 2);
+    key('ArrowRight'); key('ArrowRight');
+    assert.equal(offset, 900);
+    assert.equal(first.querySelectorAll('[data-tabcloser-revealed]').length, 4);
+    assert.equal(second.querySelector('[data-tabcloser-revealed]'), null);
+    key('ArrowLeft');
+    assert.equal(offset, 600);
+    key(' ', 'keyup');
+    assert.equal(document.querySelector('[data-tabcloser-revealed]'), null);
+    assert.equal(messages.filter(m => m.type === 'xControlRevealStart').length, 1);
+    assert.equal(messages.filter(m => m.type === 'xControlRevealEnd').length, 1);
+  } finally { h.dom.window.close(); }
+});
+
 test('manually hiding one image during classification does not spread to its siblings', async () => {
   let finish;
   const key = '123|https://pbs.twimg.com/media/fixture.jpg';
@@ -3318,6 +3383,130 @@ const carouselShowing = name => window => {
 };
 const harmless = { verdict: 'safe', reason: 'visual', adultScore: 0.01 };
 const harmlessClip = { verdict: 'safe', reason: 'visual', adultScore: 0.01, samplesChecked: 3, frames: [1, 2, 3].map(t => ({ t, full: 0.01, crop: null })) };
+const searchVideo = (id, sensitive, warning = false) => ({
+  __typename: 'Tweet', rest_id: id,
+  legacy: sensitive == null ? {} : { possibly_sensitive: sensitive },
+  core: { user_results: { result: { __typename: 'User', rest_id: '9' + id } } },
+  media_entities2: [{
+    type: 'video', media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/v.jpg',
+    sensitive_media_warning: warning ? { adult_content: true } : null,
+    video_info: { variants: [{ content_type: 'video/mp4', url: 'https://video.twimg.com/amplify_video/' + id + '/vid/v.mp4' }] },
+  }],
+});
+function searchData(...posts) {
+  const { videoSources, ...signals } = metadata.extractPayloadBundle({ data: { entries: posts } });
+  return { type: 'xSensitiveMediaMetadata', metadata: { ...signals,
+    videoSourcesByTweetId: videoSources.byTweet, videoSourcesByPoster: videoSources.byPoster } };
+}
+const searchTile = id => '<a id="v' + id + '" href="/u/status/' + id + '/video/1">' +
+  '<img src="https://pbs.twimg.com/amplify_video_thumb/' + id + '/img/v?format=jpg"></a>';
+
+test('search uses X warnings first and checks videos with false or absent flags under cover', async () => {
+  const checks = [];
+  const h = await startCoordinator('<main></main>', {
+    classify: () => harmless,
+    classifyVideo: ({ url }) => new Promise(resolve => checks.push({ url, resolve })),
+  });
+  try {
+    const { document } = h.window;
+    await h.sendContentMessage(searchData(searchVideo('81001', true), searchVideo('81002', false, true),
+      searchVideo('81003', false), searchVideo('81004', null)));
+    const tiles = ['81001', '81002', '81003', '81004'];
+    document.querySelector('main').innerHTML = tiles.map(searchTile).join('');
+    await flush(h.window, 16);
+    const reasons = () => tiles.map(id => document.getElementById('v' + id).dataset.tabcloserMediaReason);
+    assert.deepEqual(reasons(), ['metadata', 'metadata', 'pending', 'pending']);
+    assert.deepEqual(h.classificationMessages.map(m => m.url.split('/')[4]).sort(), ['81003', '81004']);
+    assert.deepEqual(checks.map(check => check.url.split('/')[4]).sort(), ['81003', '81004']);
+    for (const check of checks) check.resolve(check.url.includes('81003') ? { ...harmlessClip, verdict: 'protect', adultScore: 0.95 } : harmlessClip);
+    await flush(h.window, 16);
+    assert.deepEqual(tiles.map(id => document.getElementById('v' + id).dataset.tabcloserMediaState),
+      ['protected', 'protected', 'protected', 'safe']);
+  } finally { h.dom.window.close(); }
+});
+
+test('a profile flag during a search thumbnail check wins even if the classifier returns a different reason', async () => {
+  let finish;
+  const h = await startCoordinator('<main></main>', { interactions: true, classify: () => new Promise(resolve => { finish = resolve; }) });
+  try {
+    await h.sendContentMessage(searchData(searchVideo('81101', false)));
+    h.window.document.querySelector('main').innerHTML = searchTile('81101');
+    await flush(h.window);
+    const tile = h.window.document.getElementById('v81101');
+    assert.equal(tile.dataset.tabcloserMediaState, 'pending');
+    await h.sendContentMessage(searchData({ __typename: 'User', rest_id: '981101', possibly_sensitive: true }));
+    assert.equal(tile.dataset.tabcloserMediaReason, 'metadata');
+    finish({ verdict: 'protect', reason: 'visual', adultScore: 0.99 });
+    await flush(h.window);
+    assert.equal(tile.dataset.tabcloserMediaReason, 'metadata');
+    assert.equal(h.window.TabCloserXCoordinator.decisionFor(tile), undefined);
+    tile.querySelector('.tabcloser-media-actions button').click();
+    assert.match(h.window.document.querySelector('.tabcloser-control-panel').textContent, /X flagged an account/);
+  } finally { h.dom.window.close(); }
+});
+
+test('an X label delivered with the video file stops a waiting viewer before it samples frames', async () => {
+  let frames = 0;
+  const h = await startCoordinator('<main><div role="dialog"><div data-testid="videoComponent" id="player">' +
+    '<video poster="https://pbs.twimg.com/amplify_video_thumb/81201/img/v.jpg"></video></div></div></main>', {
+    url: 'https://x.com/u/status/81201/video/1', classify: () => harmless,
+    classifyVideo: () => { frames++; return harmlessClip; },
+  });
+  try {
+    const player = h.window.document.getElementById('player');
+    assert.equal(player.dataset.tabcloserMediaState, 'pending');
+    await h.sendContentMessage(searchData(searchVideo('81201', true)));
+    assert.equal(player.dataset.tabcloserMediaReason, 'metadata');
+    assert.equal(frames, 0);
+  } finally { h.dom.window.close(); }
+});
+
+test('a late account warning cancels further attempts and takes precedence over an in-flight frame verdict', async () => {
+  for (const result of [{ ...harmlessClip, verdict: 'protect' }, { verdict: 'safe', reason: 'probe-unavailable', probeError: 'timed out' }]) {
+    let finish, attempts = 0;
+    const h = await startCoordinator('<main></main>', {
+      classify: () => harmless,
+      classifyVideo: () => ++attempts === 1 ? new Promise(resolve => { finish = resolve; }) : harmlessClip,
+    });
+    try {
+      await h.sendContentMessage(searchData(searchVideo('81301', false)));
+      h.window.document.querySelector('main').innerHTML = searchTile('81301');
+      await flush(h.window, 16);
+      assert.equal(attempts, 1);
+      await h.sendContentMessage(searchData({ __typename: 'User', rest_id: '981301', possibly_sensitive: true }));
+      finish(result);
+      await flush(h.window, 16);
+      const tile = h.window.document.getElementById('v81301');
+      assert.equal(tile.dataset.tabcloserMediaState, 'protected');
+      assert.equal(tile.dataset.tabcloserMediaReason, 'metadata');
+      assert.equal(attempts, 1);
+    } finally { h.dom.window.close(); }
+  }
+});
+
+test('the hidden player fallback runs only while an unlabelled post still needs the shared video', async () => {
+  for (const shared of [false, true]) {
+    const source = 'https://video.twimg.com/amplify_video/81401/vid/v.mp4';
+    let answer, requests = 0;
+    const h = await startCoordinator('<main></main>', {
+      prepare: window => probeFixture(window, source), classify: () => harmless,
+      classifyVideo: () => { requests++; return new Promise(resolve => { answer = resolve; }); },
+    });
+    try {
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { videoSourcesByTweetId: { 81401: source, 81402: source } } });
+      h.window.document.querySelector('main').innerHTML = searchTile('81401') + (shared ? searchTile('81402') : '');
+      await flush(h.window, 16);
+      assert.equal(requests, 1);
+      await h.sendContentMessage({ type: 'xSensitiveMediaMetadata', metadata: { tweetIds: ['81401'] } });
+      answer({ verdict: 'safe', reason: 'unsupported', samplesChecked: 0 });
+      await flush(h.window, 30);
+      assert.equal(h.classificationMessages.filter(m => m.kind === 'frame').length, shared ? 3 : 0);
+      assert.equal(h.window.document.getElementById('v81401').dataset.tabcloserMediaReason, 'metadata');
+      if (shared) assert.equal(h.window.document.getElementById('v81402').dataset.tabcloserMediaState, 'safe');
+    } finally { h.dom.window.close(); }
+  }
+});
+
 const clipNamed = (tweetId, name) => ({ type: 'xSensitiveMediaMetadata', metadata: { urls: [], tweetIds: [],
   videoSourcesByPoster: { [stillAddress(name)]: { url: 'https://video.twimg.com/amplify_video/' + name + '/a.mp4', tweetId } } } });
 
@@ -4684,4 +4873,76 @@ test('where a phone may not read a video’s frames, its thumbnail decides, at o
       assert.ok(h.classificationMessages.every(message => message.kind === 'url'), 'an empty frame is never judged');
     } finally { h.dom.window.close(); }
   }
+});
+
+test('in labeled mode, a flagged profile from UserByScreenName hides slim-author timeline media in either delivery order, plus re-shared source-status videos', async () => {
+  const html =
+    '<main>' +
+      '<div role="article" data-href="/flagged/status/7101"><article role="none">' +
+        '<div id="post-before" inert><img src="https://pbs.twimg.com/amplify_video_thumb/7101/img/a?format=jpg"></div>' +
+      '</article></div>' +
+      '<div role="article" data-href="/flagged/status/7102"><article role="none">' +
+        '<div id="post-after" inert><img src="https://pbs.twimg.com/amplify_video_thumb/7102/img/b?format=jpg"></div>' +
+      '</article></div>' +
+      '<div role="article" data-href="/clean/status/7103"><article role="none">' +
+        '<div id="post-clean" inert><img src="https://pbs.twimg.com/media/CLEAN7103?format=jpg"></div>' +
+      '</article></div>' +
+      '<div role="article" data-href="/reposter/status/7104"><article role="none">' +
+        '<div id="post-reshare" inert><img src="https://pbs.twimg.com/amplify_video_thumb/7104/img/c?format=jpg"></div>' +
+      '</article></div>' +
+    '</main>';
+  const h = await startCoordinator(html, {
+    url: 'https://x.com/flagged',
+    config: { labeled: { enabled: true }, model: { enabled: false, sensitivity: 'balanced' } },
+  });
+  try {
+    // 1. Timeline arrives BEFORE UserByScreenName: slim tweets with no inline author flag.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: {
+        urls: [],
+        tweetIds: [],
+        flaggedAuthorIds: [],
+        mediaTweets: [
+          { id: '7101', authors: ['9001'], sources: [], urls: ['https://pbs.twimg.com/amplify_video_thumb/7101/img/a'] },
+          { id: '7103', authors: ['9002'], sources: [], urls: ['https://pbs.twimg.com/media/CLEAN7103'] },
+          { id: '7104', authors: ['9003'], sources: ['8800'], urls: ['https://pbs.twimg.com/amplify_video_thumb/7104/img/c'] },
+        ],
+      },
+    });
+    assert.equal(h.window.document.getElementById('post-before').dataset.tabcloserMediaState, undefined);
+    assert.equal(h.window.document.getElementById('post-clean').dataset.tabcloserMediaState, undefined);
+
+    // 2. UserByScreenName arrives flagging author 9001 -> already-mounted post 7101 is hidden immediately.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: [], flaggedAuthorIds: ['9001'], mediaTweets: [] },
+    });
+    assert.equal(h.window.document.getElementById('post-before').dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('post-before').dataset.tabcloserMediaReason, 'metadata');
+    assert.equal(h.window.document.getElementById('post-clean').dataset.tabcloserMediaState, undefined, 'unflagged author stays untouched');
+
+    // 3. Subsequent scroll page arrives AFTER UserByScreenName -> post 7102 by 9001 is hidden immediately too.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: {
+        urls: [],
+        tweetIds: [],
+        flaggedAuthorIds: [],
+        mediaTweets: [{ id: '7102', authors: ['9001'], sources: [], urls: ['https://pbs.twimg.com/amplify_video_thumb/7102/img/b'] }],
+      },
+    });
+    assert.equal(h.window.document.getElementById('post-after').dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('post-after').dataset.tabcloserMediaReason, 'metadata');
+
+    // 4. Original source tweet 8800 is labeled -> re-shared video post 7104 is promoted and hidden.
+    await h.sendContentMessage({
+      type: 'xSensitiveMediaMetadata',
+      metadata: { urls: [], tweetIds: ['8800'], flaggedAuthorIds: [], mediaTweets: [] },
+    });
+    assert.equal(h.window.document.getElementById('post-reshare').dataset.tabcloserMediaState, 'protected');
+    assert.equal(h.window.document.getElementById('post-reshare').dataset.tabcloserMediaReason, 'metadata');
+    const origin = id => h.window.TabCloserXCoordinator.labelOriginFor(h.window.document.getElementById(id));
+    assert.deepEqual(['post-before', 'post-after', 'post-clean', 'post-reshare'].map(origin), ['account', 'account', null, 'source']);
+  } finally { h.dom.window.close(); }
 });

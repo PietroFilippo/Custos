@@ -100,13 +100,13 @@
             <label class="choice">
               <input type="radio" name="xLevel" value="labels">
               <span class="choice-title">X labels only</span>
-              <span class="choice-desc">Hide media that X or the poster labelled sensitive. Nothing is analysed on your device; unlabelled media is untouched.</span>
+              <span class="choice-desc">Hide media when X flags the post, media or account. Without a warning, media stays visible. X can send an account warning after playback starts.</span>
             </label>
             <div class="choice">
               <label class="choice-main">
                 <input type="radio" name="xLevel" value="classifier">
                 <span class="choice-title">Labels + on-device classifier</span>
-                <span class="choice-desc">Also check every image and sampled video frames with a local model. Uses CPU/GPU while you browse X. It can hide harmless media and can miss some.</span>
+                <span class="choice-desc">Hide flagged media immediately. Keep the rest covered while a local model checks images, video thumbnails and sampled frames. Uses CPU/GPU while you browse X.</span>
               </label>
               <div class="choice-nested">
                 <div class="segmented" role="radiogroup" aria-label="Classifier sensitivity">

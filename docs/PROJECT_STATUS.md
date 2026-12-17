@@ -1,6 +1,19 @@
-# Project status — 16 December 2026
+# Project status — 17 December 2026
 
-## Current milestone: 0.5.3
+## Current milestone: 0.5.4
+
+- X can send the warning for an account or the original post separately from a search result or shared video. Custos now matches those responses in either order within the tab. **Why hidden?** explains when an account or original post triggered the cover. With labels only, a warning that arrives during playback can still cause a late cover.
+- New installations keep **Labels + on-device classifier** at **Balanced**. Known warnings take priority. The local classifier checks media without a warning under cover. A later warning takes precedence over a running check. Upgrades keep existing settings and locks.
+- Photo links and Custos covers used to sit above X’s carousel arrows. They now stay inside the scrolling strip. The arrows work while photos are covered, and Left and Right work while holding **Hold to reveal**. The post still has one shared time allowance.
+
+### Validation of 0.5.4 (17 December 2026)
+
+- All 417 automated tests passed. Extension lint reported no errors, warnings or notices.
+- In Zen, X’s arrows reached the seventh photo and went back with every cover on. Holding on a later photo, switching slides with the keyboard and releasing restored all seven covers. Tested with blur and paintings on a public post with simulated labels. Desktop and phone-layout checks passed on photo and video posts.
+- In isolated Zen profiles, upgrades from the signed 0.5.2 and 0.5.3 packages preserved labels only with a lock, Off, and the reveal allowance. A fresh install enabled labels and Balanced.
+- The classifier, video sampling rules and thresholds are unchanged. The private corpus check remains open as described under 0.5.1. The original test images were not retained.
+
+## Previous milestone: 0.5.3
 
 0.5.3 corrects two faults in timers and popup; nothing else changes.
 

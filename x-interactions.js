@@ -72,7 +72,12 @@
     const reason = root.dataset.tabcloserMediaReason;
     if (reason === 'manual') return { kind: 'Hidden by you', text: 'You chose to hide this image or video. The choice is saved on this device.' };
     if (reason === 'group') return { kind: 'Same post', text: 'Another image or video in this post was hidden, and “Hide all of a post’s media when one is hidden” is on.' };
-    if (reason === 'metadata') return { kind: 'X label', text: 'X supplied a sensitive-content label or warning for this media, post, or author. Labels come from X or the poster and can be wrong.' };
+    if (reason === 'metadata') {
+      const origin = TabCloserXCoordinator.labelOriginFor(root);
+      if (origin === 'account') return { kind: 'X account warning', text: 'X flagged an account that posted or supplied this media. The account warning can arrive separately from the post.' };
+      if (origin === 'source') return { kind: 'Shared media', text: 'An X warning applies to the original post that supplied this media.' };
+      return { kind: 'X label', text: 'X supplied a sensitive-content label or warning for this media, post, or author. Labels come from X or the poster and can be wrong.' };
+    }
     if (reason !== 'visual') return { kind: 'Could not check', text: 'The media could not be checked (' + (reason || 'unknown error') + '). It stays covered while Custos retries when possible.' };
     const decision = TabCloserXCoordinator.decisionFor(root);
     if (!decision) return { kind: 'On-device classifier', text: 'The on-device model flagged this media during an earlier check in this page. Models can make mistakes.' };
@@ -167,6 +172,20 @@
     if (Array.isArray(result.safeMarks)) snapshot.safeMarks = result.safeMarks;
     renderAllowance(result, root);
   }
+  // Move only this strip. Scrolling a slide into view could scroll the page
+  // too, and activating a photo link would leave the current reveal.
+  function stepCarousel(strip, direction) {
+    const view = strip.getBoundingClientRect();
+    const center = view.left + view.width / 2;
+    let step = Infinity;
+    for (const slide of strip.children) {
+      const rect = slide.getBoundingClientRect();
+      const distance = direction * (rect.left + rect.width / 2 - center);
+      if (rect.width && distance > 1) step = Math.min(step, distance);
+    }
+    if (Number.isFinite(step)) strip.scrollBy({ left: direction * step, behavior: 'instant' });
+  }
+
   function openPanel(root) {
     const reason = explanation(root);
     messagePanel(reason.text, 'Why hidden?', reason.kind);
@@ -174,6 +193,10 @@
     const heading = document.createElement('h4');
     heading.textContent = 'Temporary reveal';
     const details = paragraph('Hold the button to show this post’s hidden media and text for up to ' + perPostSec(snapshot) + ' seconds a day. Videos stay paused. Let go or leave this tab to hide it again.', 'tabcloser-control-note');
+    const strip = root.closest('.snap-x');
+    if (strip && strip.scrollWidth > strip.clientWidth) {
+      details.append(' Use the left and right arrow keys to change slides while holding.');
+    }
     const track = document.createElement('div');
     track.className = 'tabcloser-meter';
     track.setAttribute('aria-hidden', 'true');
@@ -195,6 +218,12 @@
     // after half a second, which would end the reveal.
     holdButton.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
     holdButton.addEventListener('keydown', event => {
+      if (strip && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        if (!strip.contains(root) || strip.scrollWidth <= strip.clientWidth) return;
+        event.preventDefault();
+        stepCarousel(strip, event.key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
       if (![' ', 'Enter'].includes(event.key)) return;
       event.preventDefault();
       if (!event.repeat) startReveal(root);
