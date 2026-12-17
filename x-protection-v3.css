@@ -93,6 +93,12 @@
   position: relative !important;
 }
 
+/* X puts its arrows after the scrolling strip. Keep each cover above the
+   photo link, but keep both underneath the arrows outside the strip. */
+.snap-x:has([data-tabcloser-overlay-host]) {
+  isolation: isolate !important;
+}
+
 .tabcloser-media-overlay {
   align-items: center !important;
   /* background-color, not the shorthand: the shorthand would reset the

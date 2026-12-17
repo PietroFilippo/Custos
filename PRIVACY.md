@@ -1,6 +1,6 @@
 # Custos privacy policy
 
-*Last updated: 16 December 2026*
+*Last updated: 17 December 2026*
 
 Custos does not collect, sell, or share any data. It has no account, no analytics, no telemetry, and no server of its own. Everything it does runs inside your browser.
 
@@ -20,7 +20,7 @@ This data never leaves your browser. Removing the add-on deletes it.
 ## What is processed and then discarded
 
 - **Media on X.** To check an image, Custos downloads it from X's media servers (`pbs.twimg.com`, and `*.video.pscp.tv` for the thumbnail of a live broadcast). To check a video, it also reads small parts of the video file (`video.twimg.com`), enough for a few frames; where that does not work, and when you mark a video “Not sensitive”, it loads the file as a player would. These are the pictures and videos the X page shows, mostly in a smaller size, requested without cookies. The on-device model scores them inside the extension. Pixels are discarded right away; scores are kept only in memory, in a short cache of recent results, and on Android, for videos, until the browser closes. Custos writes neither to disk and sends neither anywhere. Firefox may keep a downloaded picture in its own cache for a while, as it does with the pictures a page shows; for private windows Custos tells it not to.
-- **X's own responses.** Custos reads the responses X sends to the X page to find X's sensitive-content labels and account flags. It keeps only what it needs, in the X tab's memory: which posts and media are labelled, where a post's video file is, and, for profile protection, the accounts named in X's data (ID, handle, picture, and banner), whether X marks them as sensitive or their name or bio has an explicit marker, whether you follow them, and your own handle. None of this is saved; reloading X forgets it.
+- **X's own responses.** Custos reads X's sensitive-content labels and account flags from the responses X sends to the page. In that tab it matches post and account IDs, original posts, media addresses and video files so that a warning can apply even when it arrives separately. For profile protection it also uses account handles, pictures and banners, whether X flags the account or its name or bio has an explicit marker, whether you follow it, and your own handle. These matches stay in the tab's memory and disappear when you reload X.
 - **Web addresses.** To apply your site timers and the adult-site block, Custos checks the address of the pages you open against your rules and against a list of adult domains bundled with the extension. Your browsing history is not recorded, and nothing is looked up online.
 - **Server time.** Custos reads the `Date` header of responses your browser already receives. It sends no extra requests for this.
 

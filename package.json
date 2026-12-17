@@ -1,6 +1,6 @@
 {
   "name": "custos",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "license": "MIT",
   "description": "Firefox and Zen extension for site timers, adult-site blocking, and local sensitive-media protection on X.",

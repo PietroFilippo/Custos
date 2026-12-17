@@ -203,14 +203,24 @@ function judge(page, bridge, browserApi) {
     const byPost = new Map();
     for (const item of shown) (byPost.get(item.postId) || byPost.set(item.postId, []).get(item.postId)).push(item);
     const said = id => (bridge.posts[id] || []);
-    const labeledByX = id => said(id).some(item => item.custosLabeled || item.possiblySensitive === true || item.warnings.some(text => !/^core\./.test(text)));
-    const hidden = items => items.every(item => item.state === 'protected' || item.state === 'pending');
+    // The search response can say false even when an account or source
+    // warning received later caused Custos to cover the player.
+    const labeledByX = id => said(id).some(item => item.custosLabeled || item.possiblySensitive === true ||
+      item.authorFlag || item.warnings.some(text => /sensitive_media_warning|possibly_sensitive=true|AgeVerificationPrompt/.test(text))) ||
+      byPost.get(id).some(item => item.labeledPost);
+    const hidden = item => item.state === 'protected' || item.state === 'pending';
     const missing = [...byPost.keys()].filter(id => !said(id).length);
-    const open = [...byPost.entries()].filter(([id, items]) => labeledByX(id) && !hidden(items)).map(([id]) => id);
-    const labeled = [...byPost.keys()].filter(labeledByX);
-    const detail = `${byPost.size} posts with media in view: ${byPost.size - missing.length} found in X's data, ${labeled.length} of them labeled sensitive by X` +
+    const labeled = [], open = [];
+    for (const [id, items] of byPost) {
+      const warned = labeledByX(id) ? items : items.filter(item => item.labeledUrl);
+      if (warned.length) labeled.push(id);
+      if (!warned.every(hidden)) open.push(id);
+    }
+    const inherited = labeled.filter(id => byPost.get(id).some(item => ['account', 'source'].includes(item.labelOrigin)));
+    const detail = `${byPost.size} ${byPost.size === 1 ? 'post' : 'posts'} with media in view: ${byPost.size - missing.length} found in X's data, ${labeled.length} with X warnings` +
+      (inherited.length ? ` (${inherited.length} matched by account or original post)` : '') +
       (missing.length ? `; not in any X data Custos read: ${missing.join(', ')}` : '') + (open.length ? `; labeled but shown: ${open.join(', ')}` : '');
-    add(open.length ? 'fail' : missing.length ? 'warn' : 'pass', 'Labels per post', detail);
+    add(open.length ? 'fail' : missing.length || !byPost.size ? 'warn' : 'pass', 'Labels per post', detail);
   }
   // A cover the size of the screen hides the whole page and the buttons on it.
   const fullScreen = page.layers?.fullScreenCovers || [];

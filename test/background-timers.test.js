@@ -1668,6 +1668,7 @@ test('an update changes no setting, nor does installing again over settings that
   const off = { adultSites: { enabled: false }, xProtection: { labeled: { enabled: false }, model: { enabled: false } } };
   for (const [settings, reason, expected] of [
     [never, 'update', [false, false, false]],
+    [{ ...off, xProtection: { labeled: { enabled: true }, model: { enabled: false } } }, 'update', [false, true, false]],
     [off, 'update', [false, false, false]],
     [off, 'install', [false, false, false]],
     [{ ...off, adultSites: null }, 'install', [true, false, false]],

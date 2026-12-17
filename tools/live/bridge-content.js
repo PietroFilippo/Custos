@@ -96,11 +96,15 @@
     let { left, top, right, bottom } = rect;
     for (let node = element.parentElement; node && node !== document.documentElement; node = node.parentElement) {
       const style = getComputedStyle(node);
-      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
-      const clip = node.getBoundingClientRect();
-      if (style.overflowX !== 'visible') { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
-      if (style.overflowY !== 'visible') { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
-      if (right <= left || bottom <= top) return false;
+      if (style.display !== 'contents' && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
+        const clip = node.getBoundingClientRect();
+        if (style.overflowX !== 'visible') { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+        if (style.overflowY !== 'visible') { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+        if (right <= left || bottom <= top) return false;
+      }
+      // X fixes its viewer to the viewport over a collapsed, scrolled page.
+      // The player is clipped by the carousel inside that viewer only.
+      if (style.position === 'fixed') break;
     }
     return bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
   }
@@ -112,6 +116,7 @@
     const decision = coordinator?.decisionFor?.(root);
     return {
       reason: root.dataset.tabcloserMediaReason || null,
+      labelOrigin: root.dataset.tabcloserMediaReason === 'metadata' ? coordinator?.labelOriginFor?.(root) || null : null,
       postId: typeof statusIdFor === 'function' ? statusIdFor(root) : null,
       isVideo: coordinator?.isVideoRoot?.(root) ?? null,
       decision: decision ? {

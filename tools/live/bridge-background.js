@@ -138,12 +138,15 @@
       }
       const legacy = node.legacy && typeof node.legacy === 'object' ? node.legacy : null;
       const id = node.rest_id || legacy?.id_str;
-      if (typeof id === 'string' && /^\d{5,30}$/.test(id) && (legacy || node.__typename === 'Tweet' || node.media_entities2)) {
+      if (node.__typename !== 'User' && typeof id === 'string' && /^\d{5,30}$/.test(id) && (legacy || node.__typename === 'Tweet' || node.media_entities2)) {
         const warnings = inheritedWarnings ? [...inheritedWarnings] : [];
         scanObject(node, '', warnings, 0, new Set());
         const mediaList = Array.isArray(node.media_entities2) ? node.media_entities2 : (Array.isArray(legacy?.extended_entities?.media) ? legacy.extended_entities.media : []);
         const sourceStatusIds = mediaList.map(m => m?.source_status_id_str || m?.additional_media_info?.source_status_id_str || null).filter(Boolean);
+        const author = node.core?.user_results?.result || node.author_results?.result || node.user_results?.result;
+        const authorId = legacy?.user_id_str || node.user_id_str || author?.rest_id || author?.legacy?.id_str;
         found.push({ id, typename: typeof node.__typename === 'string' ? node.__typename : null,
+          authorId: authorId || null,
           possiblySensitive: legacy?.possibly_sensitive ?? node.possibly_sensitive ?? null,
           sourceStatusIds, warnings });
         const isLabeled = labeledSet.has(id);
@@ -166,6 +169,7 @@
     const originalCollect = collectXPayloads;
     collectXPayloads = (healthKey, payloads, options = {}) => {
       const result = originalCollect(healthKey, payloads, options);
+      const time = Date.now();
       // Later, and in memory only, so that X's responses never wait for it.
       setTimeout(() => {
         try {
@@ -173,10 +177,11 @@
           const found = [];
           const usersFound = [];
           for (const payload of payloads) signalsOf(payload, found, usersFound, options.operation || null, labeled);
-          const time = Date.now();
           for (const item of found) postSignals.push({ time, tab: healthKey, source: options.source || null, operation: options.operation || null, ...item, custosLabeled: labeled.has(item.id) });
           if (postSignals.length > 1500) postSignals.splice(0, postSignals.length - 1500);
-          for (const u of usersFound) userSignals.push({ time, tab: healthKey, ...u });
+          for (const u of usersFound) {
+            if (u.flagged || u.warnings.length || u.operation === 'UserByScreenName') userSignals.push({ time, tab: healthKey, ...u });
+          }
           if (userSignals.length > 1000) userSignals.splice(0, userSignals.length - 1000);
         } catch (error) { record('logs', { level: 'warn', time: Date.now(), text: 'postSignals: ' + error }); }
       }, 50);
@@ -184,21 +189,36 @@
     };
   }
 
-  // What X's data said about each of these posts, newest first.
-  function signalsFor(ids) {
+  // A viewer can open several navigations after the search. Keep both the
+  // search and the first matching account warning since this document loaded.
+  // Worker responses are broadcast. A server-rendered page with no tab ID
+  // can't safely be attributed to any one of several open tabs.
+  const inDocument = (item, tabId, loadedAt) => item.time >= loadedAt &&
+    (item.tab === tabId || item.tab === 'worker');
+  function signalsFor(ids, tabId, loadedAt) {
     const wanted = new Set(ids);
+    const flags = new Map();
+    for (const item of userSignals) {
+      if (item.flagged && inDocument(item, tabId, loadedAt) && !flags.has(item.id)) {
+        flags.set(item.id, { operation: item.operation, time: item.time });
+      }
+    }
     const out = {};
     for (let index = postSignals.length - 1; index >= 0; index -= 1) {
       const item = postSignals[index];
-      if (!wanted.has(item.id)) continue;
-      (out[item.id] ||= []).length < 4 && out[item.id].push(item);
+      if (!wanted.has(item.id) || !inDocument(item, tabId, loadedAt)) continue;
+      const list = out[item.id] ||= [];
+      if (list.length >= 4 && (item.operation !== 'SearchByRawQuery' || list.some(other => other.operation === item.operation))) continue;
+      const { authorId, ...signal } = item;
+      list.push({ ...signal, authorFlag: flags.get(authorId) || null });
     }
     return out;
   }
-  function recentAuxSignals(since) {
+  function recentAuxSignals(since, tabId) {
     return {
-      restIdPosts: postSignals.filter(item => item.time >= since && (item.operation === 'TweetResultByRestId' || item.operation === 'TweetDetail' || item.operation === 'tweetMediaViewerQuery')).slice(-30),
-      users: userSignals.filter(item => item.time >= since && (item.flagged || item.warnings.length || item.operation === 'UserByScreenName')).slice(-30),
+      restIdPosts: postSignals.filter(item => inDocument(item, tabId, since) && (item.operation === 'TweetResultByRestId' || item.operation === 'TweetDetail' || item.operation === 'tweetMediaViewerQuery')).slice(-30)
+        .map(({ authorId, ...signal }) => signal),
+      users: userSignals.filter(item => inDocument(item, tabId, since)).slice(-30),
       schemas: schemaSamples,
     };
   }
@@ -316,8 +336,8 @@
       apiRequests: apiRequests.filter(item => item.time >= since && item.method !== 'OPTIONS' &&
         (item.tabId === tab.id || (item.tabId < 0 && isXUrl(item.documentUrl || item.originUrl)))),
       logs: logs.filter(item => item.time >= since),
-      posts: signalsFor([...new Set((message.page?.media || []).map(item => item.postId).filter(Boolean))]),
-      aux: recentAuxSignals(since),
+      posts: signalsFor((message.page?.media || []).map(item => item.postId).filter(Boolean), tab.id, loadedAt),
+      aux: recentAuxSignals(since, tab.id),
     };
     let screenshot = null, screenshotError = null;
     try {
@@ -379,8 +399,8 @@
         pagePayloadMessages: pagePayloadMessages.filter(item => item.time >= since),
         apiRequests: apiRequests.filter(item => item.time >= since),
         logs: logs.filter(item => item.time >= since),
-        posts: signalsFor(Array.isArray(message.postIds) ? message.postIds.map(String) : []),
-        aux: recentAuxSignals(since),
+        posts: signalsFor(Array.isArray(message.postIds) ? message.postIds.map(String) : [], port.sender?.tab?.id, since),
+        aux: recentAuxSignals(since, port.sender?.tab?.id),
       };
     }
     if (message.action === 'reset') {
