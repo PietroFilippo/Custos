@@ -68,8 +68,9 @@ Run `npm run live -- attach` again any time. If the test copy did not change, th
 
 Each page gets a screenshot (`NN.png`, or `NN.jpg` in attach mode), a screenshot after the cover check (`NN-covered.png`, automated), and a JSON report (`NN.json`) in `artifacts/live/<time>/`. The process exits with code 1 if any check fails.
 
-- **Content scripts injected**: Custos's scripts run on the page.
+- **Content scripts injected**: Custos's scripts run on the page. The check asks them, since X clears what others write on `<html>`.
 - **Tab visible to Custos**: the add-on can address the tab. Zen opens its first window on a placeholder tab it hides from add-ons, so the automated check works in a tab of its own.
+- **Other media visible** (with X labels only, or protection off): media without a Custos state is visible. Only the classifier hides media before it was checked.
 - **X data read**: Custos recognized posts in X's data, from GraphQL responses or from the data X embeds in server-rendered pages. Posts on screen but none recognized means X changed its data format or where it sends it: compare the `--capture` output with `x-metadata.js`. When signed in, X can show a page from data it loaded earlier; that is a warning, not a failure, if the tab recognized posts since it loaded.
 - **Media discovered**: every post image and video on screen (found by its `pbs.twimg.com` / `video.twimg.com` address, independent of X's markup) has a Custos state. Missing states mean X changed its markup: compare with `mediaRootFor` and `postMediaCandidateSelector` in `x-protection-v2.js`.
 - **Media decided**: a warning while media in view is still waiting for the classifier. It stays hidden meanwhile; media further down is classified as it scrolls into view. "In view" means on screen and not clipped by a scrolling box, such as the carousel that holds a post's photos.

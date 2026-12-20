@@ -694,6 +694,44 @@ test('turning protection off cancels an in-flight video-poster classification', 
   }
 });
 
+// What X's client does to <html> when it takes over a page (late December 2026).
+const takeOverRoot = html => {
+  while (html.attributes.length) html.removeAttributeNode(html.attributes[0]);
+  html.setAttribute('lang', 'en');
+};
+
+for (const [name, labeled, model, mark] of [
+  ['off', false, false, 'off'], ['X labels only', true, false, 'labeled'], ['the classifier', true, true, 'full'],
+]) {
+  test(`the marks on <html> come back when X clears its attributes, with ${name}`, async () => {
+    const harness = await startCoordinator('<main></main>', {
+      config: { labeled: { enabled: labeled }, model: { enabled: model, sensitivity: 'balanced' }, blockLike: true },
+    });
+    try {
+      const html = harness.window.document.documentElement;
+      takeOverRoot(html);
+      await flush(harness.window);
+      assert.equal(html.dataset.tabcloserXProtection, mark);
+      assert.equal(html.hasAttribute('data-tabcloser-block-like'), mark !== 'off');
+      assert.equal(html.lang, 'en');
+
+      // A later change of the settings still counts, also after X did it again.
+      await harness.sendContentMessage({ type: 'xProtectionChanged', xProtection: { labeled: { enabled: mark === 'off' }, model: { enabled: false } } });
+      takeOverRoot(html);
+      await flush(harness.window);
+      assert.equal(html.dataset.tabcloserXProtection, mark === 'off' ? 'labeled' : 'off');
+      assert.equal(html.hasAttribute('data-tabcloser-block-like'), false);
+
+      // Never a tug-of-war with another copy of the script, as after an update.
+      html.dataset.tabcloserXProtection = 'full';
+      await flush(harness.window);
+      assert.equal(html.dataset.tabcloserXProtection, 'full');
+    } finally {
+      harness.dom.window.close();
+    }
+  });
+}
+
 test('visibility-only TweetDetail metadata protects the current detail video', async () => {
   const harness = await startCoordinator(
 

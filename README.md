@@ -2,7 +2,7 @@
 
 *Custody of the eyes for Firefox, on computers and Android phones.* Custos sets time limits on distracting sites, blocks known adult websites, and hides sensitive media on X (Twitter) with an on-device classifier. Nothing you browse or see is sent anywhere.
 
-*Formerly TabCloser.* Version **0.5.4**, Manifest V3, for Firefox 140 or later (142 or later on Android) and recent builds of Zen. See [Project status](docs/PROJECT_STATUS.md) for the state of development.
+*Formerly TabCloser.* Version **0.5.5**, Manifest V3, for Firefox 140 or later (142 or later on Android) and recent builds of Zen. See [Project status](docs/PROJECT_STATUS.md) for the state of development.
 
 > **Custos is not perfect.** Automatic detection can hide harmless media and can miss sensitive media, and the adult-site list can block a harmless site or miss a new one. Custos lowers exposure; it cannot guarantee that nothing gets through.
 

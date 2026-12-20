@@ -2419,6 +2419,19 @@ function refreshProtectedPresentation() {
   });
 }
 
+// The stylesheet goes by these marks on <html>.
+function markPage() {
+  document.documentElement.dataset.tabcloserXProtection = mode;
+  document.documentElement.toggleAttribute('data-tabcloser-block-like', settings.blockLike && mode !== 'off');
+}
+
+// X's client clears every attribute of <html> but its own when it takes over
+// the page, about two seconds into loading. Without the mode, media that nothing
+// covers would stay invisible with X labels only and with protection off.
+new MutationObserver(() => {
+  if (protectionKey !== null && !document.documentElement.hasAttribute('data-tabcloser-x-protection')) markPage();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-tabcloser-x-protection'] });
+
 function setProtection(config) {
   globalThis.TabCloserXInteractions?.stopReveal();
   const modelEnabled = config?.model?.enabled === true;
@@ -2431,7 +2444,6 @@ function setProtection(config) {
     sensitivity: config?.model?.sensitivity || 'balanced',
   };
   const nextMode = modelEnabled ? 'full' : labeledEnabled ? 'labeled' : 'off';
-  document.documentElement.toggleAttribute('data-tabcloser-block-like', nextSettings.blockLike && nextMode !== 'off');
   const key = JSON.stringify([nextMode, nextSettings.sensitivity, nextSettings.replaceText, nextSettings.blockLike, nextSettings.groupMedia]);
   // Before the early return: profile protection needs page data even when
   // media protection is unchanged.
@@ -2447,7 +2459,7 @@ function setProtection(config) {
   protectionKey = key;
   settings = nextSettings;
   mode = nextMode;
-  document.documentElement.dataset.tabcloserXProtection = mode;
+  markPage();
   xMetadataDebug('protection-state', {
     diagnosticVersion: 'video-looks-v3',
     sensitivity: settings.sensitivity,
