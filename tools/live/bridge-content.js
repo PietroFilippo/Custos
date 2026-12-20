@@ -141,6 +141,7 @@
         inArticle: !!element.closest('article'),
         inView: shownOnScreen(element, rect),
         state: root ? root.dataset.tabcloserMediaState : null,
+        invisible: getComputedStyle(element).visibility === 'hidden',
         rootTag: root ? root.tagName.toLowerCase() : null,
         postId,
         labeledPost: !!(postId && typeof sensitiveTweetIds !== 'undefined' && sensitiveTweetIds.has(postId)),
@@ -159,7 +160,7 @@
       title: document.title,
       // Links only the signed-in navigation has.
       loggedIn: !!document.querySelector('a[href="/notifications"], a[href="/i/bookmarks"], a[href="/compose/post"], [aria-label="Account menu"]'),
-      bridge: document.documentElement.getAttribute('data-custos-live-bridge'),
+      bridge: 'ready',
       articles: document.querySelectorAll('article').length,
       statusLinks: document.querySelectorAll('a[href*="/status/"]').length,
       testIdCount: Object.keys(testIds).length,
@@ -342,6 +343,4 @@
     if (document.readyState === 'complete') pageStart('load', loadedAt);
     else addEventListener('load', () => pageStart('load', loadedAt), { once: true });
   }
-
-  document.documentElement.setAttribute('data-custos-live-bridge', 'ready');
 })();

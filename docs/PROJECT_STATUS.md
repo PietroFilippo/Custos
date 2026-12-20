@@ -1,6 +1,20 @@
-# Project status — 17 December 2026
+# Project status — 19 December 2026
 
-## Current milestone: 0.5.4
+## Current milestone: 0.5.5
+
+0.5.5 answers a change in X's website; nothing else changes.
+
+- **Pictures and videos in posts stayed invisible** with **X labels only** and with X protection **Off**. Custos's stylesheet goes by the mode that its script writes on `<html>`. X's client now clears every attribute there but its own when it takes over the page, about two seconds into loading, and without the mode the stylesheet hides all media that has no verdict, as it should with the classifier only. Custos puts its marks back at once, before the page is drawn again. With the classifier on, only the greyed-out like button was missing.
+- X now sends a signed-out page as an empty shell, and its posts come through GraphQL. Custos reads them there.
+- **The live check missed this.** With labels only it took media without a Custos state for fine, seen or not, and it knew from a mark of its own on `<html>`, which X clears as well, whether Custos's scripts had run. Now it asks the scripts, and it fails when media that Custos has no reason to hide is invisible.
+
+### Validation of 0.5.5 (19 December 2026)
+
+- All 421 automated tests pass, and `npm run lint:extension` reports no errors, warnings, or notices. The three new tests fail without the fix.
+- In throwaway profiles of Zen 1.27.1b, signed out on X, all 11 post pictures of a profile page were invisible in 0.5.4 with labels only and with protection off. In 0.5.5 they show in all three modes, on a profile and on a post. With labels only and with the classifier, posts that the check labels are still covered. The layout for phones was checked with labels only.
+- Open: whether X clears `<html>` for signed-in visitors too. In the signed-in reports up to 17 December it did not.
+
+## Previous milestone: 0.5.4
 
 - X can send the warning for an account or the original post separately from a search result or shared video. Custos now matches those responses in either order within the tab. **Why hidden?** explains when an account or original post triggered the cover. With labels only, a warning that arrives during playback can still cause a late cover.
 - New installations keep **Labels + on-device classifier** at **Balanced**. Known warnings take priority. The local classifier checks media without a warning under cover. A later warning takes precedence over a running check. Upgrades keep existing settings and locks.
