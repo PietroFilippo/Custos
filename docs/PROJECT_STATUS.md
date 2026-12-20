@@ -241,6 +241,8 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
+0.5.4 is public on addons.mozilla.org since 17 December 2026 (tag `v0.5.4`), as an update of the listed add-on, with the source archive and an updated privacy policy. 0.5.3 was public from 16 December 2026 (tag `v0.5.3`).
+
 0.5.2 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.2`), as an update of the listed add-on, with the source archive, new listing texts, and a new privacy policy.
 
 0.5.1 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.1`), as an update of the listed add-on, with the source archive, new listing texts, screenshots, and privacy policy, and the link to Buy Me a Coffee as contributions URL. The update from 0.5.0 and a fresh install from the store were tested in a clean Firefox 162, and the release notes are on GitHub. On the same day the summary and description were rewritten so that the store's search finds them; see `docs/AMO_LISTING.md`.
