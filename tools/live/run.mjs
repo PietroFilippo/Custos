@@ -155,7 +155,7 @@ function judge(page, bridge, browserApi) {
   const checks = [];
   const add = (status, name, detail) => checks.push({ status, name, detail });
   const injected = page?.bridge === 'ready';
-  add(injected ? 'pass' : 'fail', 'Content scripts injected', injected ? 'bridge ready' : 'the X content scripts did not run');
+  add(injected ? 'pass' : 'fail', 'Content scripts injected', injected ? 'bridge ready' : page?.problem || 'the X content scripts did not run');
   if (!injected) return checks;
   if (!bridge?.ok) {
     add('fail', 'Background reachable', bridge?.error || 'no reply');
@@ -167,6 +167,13 @@ function judge(page, bridge, browserApi) {
     : 'browser.tabs sees no X tab, so nothing Custos sends to a tab can arrive');
   const xOn = bridge.xProtection.labeled.enabled || bridge.xProtection.model.enabled;
   if (!xOn) add('warn', 'X protection', 'off in the settings, so the data and media checks were skipped');
+  // Only the classifier hides media before it was checked. Otherwise, media
+  // without a Custos state is X's alone and has to be visible.
+  const untouched = bridge.xProtection.model.enabled ? [] : page.media.filter(item => !item.state);
+  const gone = untouched.filter(item => item.invisible);
+  if (untouched.length) add(gone.length ? 'fail' : 'pass', 'Other media visible', gone.length
+    ? `${gone.length} of ${untouched.length} media items that Custos has no reason to hide are invisible`
+    : `${untouched.length} media items without a Custos state, all visible`);
   // X's data reaches Custos two ways: GraphQL responses, and data embedded in
   // server-rendered pages. Posts on screen with no recognized posts in that
   // data means X changed its format (or where it sends it).
@@ -301,12 +308,14 @@ async function runCheck() {
       }
       await session.evaluate(context, 'scrollTo(0, 0)', { awaitPromise: false });
       await sleep(2500);
-      const injected = await session.evaluate(context, 'document.documentElement.getAttribute("data-custos-live-bridge")', { awaitPromise: false });
-      const summary = injected === 'ready' ? await ask({ action: 'summary' }) : null;
-      const page = summary?.ok ? summary.page : { bridge: injected || null, href: url, media: [] };
-      const bridge = injected === 'ready' ? await ask({ action: 'report', since, postIds: [...new Set(page.media.map(item => item.postId).filter(Boolean))] }) : null;
-      const content = injected === 'ready' ? await ask({ action: 'content' }) : null;
-      const probe = injected === 'ready' ? await ask({ action: 'probe' }) : null;
+      // Only the content scripts can answer. A mark of theirs in the page is no
+      // proof: X's client clears what others put on <html>.
+      const summary = await ask({ action: 'summary' });
+      const injected = summary.ok;
+      const page = injected ? summary.page : { bridge: null, problem: summary.error === 'bridge timeout' ? null : summary.error, href: url, media: [] };
+      const bridge = injected ? await ask({ action: 'report', since, postIds: [...new Set(page.media.map(item => item.postId).filter(Boolean))] }) : null;
+      const content = injected ? await ask({ action: 'content' }) : null;
+      const probe = injected ? await ask({ action: 'probe' }) : null;
       const browserApi = responses.map(item => ({ url: item.request.url, status: item.response.status }))
         .filter(item => /api\.x\.com|\/i\/api\//.test(item.url));
       const checks = judge(page, bridge, browserApi);
@@ -328,7 +337,7 @@ async function runCheck() {
         }
         record.html = await session.evaluate(context, '(document.querySelector("main") || document.body).outerHTML', { awaitPromise: false });
       }
-      if (injected === 'ready' && !flags.has('no-covers') && settings.x?.labeled !== false) {
+      if (injected && !flags.has('no-covers') && settings.x?.labeled !== false) {
         // Last, since it changes the page: label every post and look at the covers.
         const { ids = [] } = await ask({ action: 'statusIds' });
         const labeled = await ask({ action: 'label', tweetIds: ids });

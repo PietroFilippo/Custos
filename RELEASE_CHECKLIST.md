@@ -1,4 +1,4 @@
-# Custos 0.5.4 release checklist
+# Custos 0.5.5 release checklist
 
 ## Automated gates
 
@@ -7,7 +7,7 @@
 3. Run `npm test`; all tests must pass (includes end-to-end WASM verification of the built `classifier-worker.js`).
 4. Run the private corpus evaluator as described below (this remains a release qualification gate, not a claim that the current branch has met it). The configured operating point must protect 100% of known misses, achieve unsafe recall of at least 98%, and release at least 90% of clearly safe samples. A recommended alternative threshold alone does not pass this gate.
 5. Run `npm run package`; inspect the archive and confirm it contains `LICENSE`, `licenses/`, and `THIRD_PARTY_NOTICES.md`, and no corpus media, credentials, source maps, development tools, or remote code.
-6. Run `npm run live` and `npm run live -- --mobile` (logged out) and `npm run live -- attach` (signed in, in your everyday Zen: home timeline, a profile's media tab, a post, your own profile); every check must pass, and the screenshots must show covered media where expected. Turn the installed Custos back on afterwards. See `tools/live/README.md`.
+6. Run `npm run live`, also with `--settings=labels` and `--settings=off`, and `npm run live -- --mobile` (logged out), and `npm run live -- attach` (signed in, in your everyday Zen: home timeline, a profile's media tab, a post, your own profile); every check must pass, and the screenshots must show covered media where expected. Turn the installed Custos back on afterwards. See `tools/live/README.md`.
 7. Commit everything, then run `npm run package:source` (it refuses a dirty tree). Unpack the source archive in a fresh folder, run `npm ci` and `npm run package` there, and confirm it contains the same files as the package from step 5. Upload the package built from the unpacked archive, so the upload and the reviewed source always match.
 
 ## Private corpus evaluation
@@ -83,7 +83,7 @@ On a real phone, with a temporary copy under an ID of its own, so that an instal
 
 First submission (Developer Hub):
 
-1. Tag the release commit (`git tag v0.5.4`) and push the tag. Build `artifacts/custos-0.5.4.zip` (`npm run package`) and `artifacts/custos-0.5.4-source.zip` (`npm run package:source`) from that commit.
+1. Tag the release commit (`git tag v0.5.5`) and push the tag. Build `artifacts/custos-0.5.5.zip` (`npm run package`) and `artifacts/custos-0.5.5-source.zip` (`npm run package:source`) from that commit.
 2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** and **Firefox for Android**.
 3. Answer **Yes** to “Do you need to submit source code?” and upload the source archive.
 4. Fill in the listing from [docs/AMO_LISTING.md](docs/AMO_LISTING.md): summary, description (with the false-positive note), categories, tags, MIT license, homepage, support site, privacy policy (`PRIVACY.md`), screenshots, and the notes for reviewers.

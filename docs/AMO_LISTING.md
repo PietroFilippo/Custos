@@ -2,7 +2,7 @@
 
 Copy for the Custos listing and the notes for Mozilla's reviewers. Keep it in step with the README when features change.
 
-The listing descriptions have been online since 0.5.2. The notes below cover 0.5.4.
+The listing descriptions have been online since 0.5.2. The notes below cover 0.5.5.
 
 ## Basics
 
@@ -96,20 +96,16 @@ AMO search only matches a listing in the language it is written in, so the listi
 >
 > Código aberto (MIT): https://github.com/PietroFilippo/Custos
 
-## Release notes for 0.5.4
+## Release notes for 0.5.5
 
 ### English
 
-> - Custos now matches X warnings about accounts and original posts to shared media, even when X sends the warning separately. “Why hidden?” explains the match.
-> - X sometimes sends no warning. New installations use X labels plus the Balanced on-device classifier. Updates keep your settings and locks.
-> - You can use X’s arrows to move between covered photos. While holding “Hold to reveal”, use the left and right arrow keys to change slides within the same time limit.
+> - X changed its website. With “X labels only”, and with X protection turned off, pictures and videos in posts could stay invisible because of that. They show again.
 > - Reload open X tabs after updating.
 
 ### Portuguese (pt-BR)
 
-> - Agora o Custos aplica os avisos do X sobre contas e posts originais às mídias compartilhadas, mesmo quando o aviso chega separadamente. O painel “Why hidden?” explica o motivo.
-> - Às vezes o X não envia nenhum aviso. Em novas instalações, o Custos usa os rótulos do X e o classificador local no nível Balanced. A atualização mantém suas configurações e travas.
-> - Use as setas do X para navegar pelas fotos cobertas. Ao segurar “Hold to reveal”, use as setas do teclado para mudar de foto dentro do mesmo limite de tempo.
+> - O X mudou o próprio site. Por causa disso, com “X labels only” ou com a proteção do X desligada, as imagens e os vídeos dos posts podiam ficar invisíveis. Agora eles aparecem de novo.
 > - Recarregue as abas abertas do X depois de atualizar.
 
 ## Screenshots to upload
