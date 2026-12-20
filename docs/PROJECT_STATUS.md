@@ -241,6 +241,8 @@ Regression tests replay these score patterns through the real coordinator. Unobs
 
 ## Release
 
+0.5.5 is public on addons.mozilla.org since 19 December 2026 (tag `v0.5.5`), as an update of the listed add-on, with the source archive. The signed files were tested in Firefox 162.0.1: the update from 0.5.4 keeps rules, settings and locks, post media shows again on X with labels only and with protection off, and a fresh install starts protected.
+
 0.5.4 is public on addons.mozilla.org since 17 December 2026 (tag `v0.5.4`), as an update of the listed add-on, with the source archive and an updated privacy policy. 0.5.3 was public from 16 December 2026 (tag `v0.5.3`).
 
 0.5.2 is public on addons.mozilla.org since 16 December 2026 (tag `v0.5.2`), as an update of the listed add-on, with the source archive, new listing texts, and a new privacy policy.
