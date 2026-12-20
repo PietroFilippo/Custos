@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Custos label test</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="pages.css">
+</head>
+<body class="panel">
+  <main>
+    <h1>Custos label test</h1>
+    <p id="notice" class="notice" hidden></p>
+    <ol id="steps">
+      <li data-step="home"><b>Home</b><span>Scroll down until this ticks.</span></li>
+      <li data-step="search"><b>Search</b><span>Search for anything with pictures. Scroll until this ticks.</span></li>
+      <li data-step="labelled"><b>A post X marks as sensitive</b><span>Search for one. Its pictures stay blurred.</span></li>
+      <li data-step="post"><b>Its replies</b><span>Open that post, or any other with replies.</span></li>
+      <li data-step="account"><b>Its account</b><span>Open the profile of the account that posted it.</span></li>
+      <li data-step="media"><b>Media</b><span>Open the Media tab on that profile.</span></li>
+    </ol>
+    <p class="help">If a step does not tick, go on without it.</p>
+    <p class="help" id="count"></p>
+    <section id="finish">
+      <h2>Did X work as usual?</h2>
+      <textarea id="remark" rows="2" placeholder="If not: what was different?" aria-label="What was different"></textarea>
+      <div class="buttons"><button id="yes" class="btn">Yes, finish</button><button id="no" class="btn">No, finish</button></div>
+    </section>
+    <section id="done" hidden>
+      <h2 id="result"></h2>
+      <p id="next"></p>
+      <button id="remove" class="btn">Remove this test</button>
+    </section>
+  </main>
+  <script src="panel.js"></script>
+</body>
+</html>

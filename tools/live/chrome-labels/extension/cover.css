@@ -1,0 +1,8 @@
+/* The test hides nothing by label, so every picture and video on X stays
+   blurred while it is installed, as strongly as Custos blurs them. */
+img[src*="pbs.twimg.com/"], img[src*=".pscp.tv/"], video, [style*="pbs.twimg.com/"] {
+  filter: blur(56px) saturate(0.6) brightness(0.55) !important;
+}
+[role="dialog"] img, [role="dialog"] video, [aria-modal="true"] img, [aria-modal="true"] video {
+  filter: blur(max(56px, 12vmin)) saturate(0.6) brightness(0.55) !important;
+}
