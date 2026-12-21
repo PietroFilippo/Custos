@@ -56,19 +56,19 @@ for (const [stage, event] of [['begin', 'onBeforeRequest'], ['done', 'onComplete
 }
 
 // === The pages' notes, and the checklist in the side panel ===
-const fresh = () => ({ hook: null, replies: 0, batches: {}, labelledPosts: 0, labelledPictures: 0, flaggedProfiles: 0 });
+const fresh = () => ({ hook: null, careful: false, replies: 0, batches: {}, marked: {}, profiles: 0 });
 let progress = null;
 const loaded = chrome.storage.session.get('progress').then(data => { progress = data.progress || fresh(); });
 const pageOf = { HomeTimeline: 'home', SearchByRawQuery: 'search', TweetDetail: 'post' };
 function follow(entry) {
   if (entry.kind === 'document') progress.hook = entry.hook;
+  else if (entry.kind === 'careful') progress.careful = entry.on;
   else if (entry.kind === 'reply' || entry.kind === 'embedded') {
     if (entry.kind === 'reply') progress.replies += 1;
     const page = pageOf[entry.operation] || entry.page;
     if (entry.posts) progress.batches[page] = (progress.batches[page] || 0) + 1;
-    progress.labelledPosts += entry.labelledPosts;
-    if (entry.flaggedAccounts && (entry.operation === 'UserByScreenName' || entry.page.startsWith('profile'))) progress.flaggedProfiles += 1;
-  } else if (entry.kind === 'picture' && entry.label && entry.drawnAt) progress.labelledPictures += 1;
+    if (entry.operation === 'UserByScreenName' && entry.page.startsWith('profile')) progress.profiles += 1;
+  } else if (entry.kind === 'picture' && entry.label) progress.marked[entry.picture] = true;
 }
 async function take(entries, sender) {
   await loaded;

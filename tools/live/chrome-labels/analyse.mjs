@@ -52,13 +52,13 @@ export function analyse(raw) {
       continue;
     }
     replies.received += 1;
-    const row = replies.byOperation[name] ||= { received: 0, read: 0, posts: 0, labelledPosts: 0, flaggedAccounts: 0, statuses: {}, types: {} };
+    const row = replies.byOperation[name] ||= { received: 0, read: 0, posts: 0, mediaPosts: 0, markedPosts: 0, labelledPosts: 0, flaggedAccounts: 0, statuses: {}, types: {} };
     row.received += 1;
     add(row.statuses, request.status);
     if (call?.reply) {
       replies.read += 1;
       row.read += 1;
-      for (const field of ['posts', 'labelledPosts', 'flaggedAccounts']) row[field] += call.reply[field];
+      for (const field of ['posts', 'mediaPosts', 'markedPosts', 'labelledPosts', 'flaggedAccounts']) row[field] += call.reply[field] || 0;
       add(row.types, String(call.reply.type).split(';')[0]);
       if (!call.reply.payloads) replies.unreadable = (replies.unreadable || 0) + 1;
       continue;
@@ -89,8 +89,9 @@ export function analyse(raw) {
   // === 3. Pictures ===
   const shown = new Map(); // the last note on each picture of each page
   for (const entry of of('picture')) shown.set(entry.document + '|' + entry.picture, entry);
-  const pictures = { seen: shown.size, drawn: 0, withData: 0, withoutData: {}, dataBeforeDrawing: 0, labelled: {}, dataLead: [], late: [] };
+  const pictures = { seen: shown.size, drawn: 0, withData: 0, withoutData: {}, dataBeforeDrawing: 0, labelled: {}, covers: {}, dataLead: [], late: [] };
   for (const picture of shown.values()) {
+    add(pictures.covers, picture.cover ? picture.cover + (picture.shown ? ', shown before' : '') : 'visible');
     if (picture.dataAt) pictures.withData += 1;
     else add(pictures.withoutData, picture.page + ' · ' + picture.type + (picture.postKnown ? ' · its post is known' : '') + (picture.drawnAt ? '' : ' · not drawn'));
     if (picture.drawnAt) {
@@ -134,7 +135,7 @@ export function analyse(raw) {
   const marks = [...new Map([...of('loaded'), ...of('left')].filter(entry => documents.get(entry.document)?.hook).map(entry => [entry.document, entry])).values()];
   return {
     browser: installed?.browser, minutes: times.length ? round((Math.max(...times) - Math.min(...times)) / 60000) : 0,
-    signedIn: of('loaded').map(entry => entry.signedIn), pages,
+    signedIn: of('loaded').map(entry => entry.signedIn), pages, careful: of('careful').map(entry => entry.page + (entry.on ? ' on' : ' off')),
     documents: { withScript: [...documents.values()].filter(entry => entry.hook).length, without: [...documents.values()].filter(entry => !entry.hook).length, scriptsBefore: [...documents.values()].map(entry => entry.scriptsBefore) },
     marks: { pages: marks.length, clearedOn: new Set(of('mark cleared').map(entry => entry.document)).size, after: spread(of('mark cleared').map(entry => entry.after)), gone: marks.filter(entry => !entry.marked).length, otherRoot: marks.filter(entry => !entry.sameRoot).length },
     embedded: { scripts: embedded.length, payloads: embedded.reduce((sum, entry) => sum + entry.payloads, 0), posts: embedded.reduce((sum, entry) => sum + entry.posts, 0), labelledPosts: embedded.reduce((sum, entry) => sum + entry.labelledPosts, 0), flaggedAccounts: embedded.reduce((sum, entry) => sum + entry.flaggedAccounts, 0) },

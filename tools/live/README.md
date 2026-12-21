@@ -90,13 +90,18 @@ In automated runs the harness asks the bridges through a `runtime.connect` port,
 Firefox lets Custos read X's replies in the network layer. Chrome does not, so there a script inside X's own page has to read them. `chrome-labels/` is a small test extension that shows whether this works for signed-in visitors: whether it gets every reply (Chrome's own request counter checks it), whether `x-metadata.js` finds X's labels in them, whether they are known before the pictures are drawn, and whether X keeps working. It is not the Chrome version of Custos.
 
 ```sh
-node tools/live/chrome-labels/selftest.mjs     # a stand-in for signed-in X, in a throwaway Chrome
-node tools/live/chrome-labels/selftest.mjs x   # the real X, signed out
-node tools/live/chrome-labels/run.mjs          # build the test, and receive its results
-node tools/live/chrome-labels/analyse.mjs      # what the results say
+node tools/live/chrome-labels/selftest.mjs       # a stand-in for signed-in X, in a throwaway Chrome
+node tools/live/chrome-labels/selftest.mjs late  # the same, with late delivery and a second run
+node tools/live/chrome-labels/selftest.mjs x     # the real X, signed out
+node tools/live/chrome-labels/run.mjs            # build the test, and receive its results
+node tools/live/chrome-labels/analyse.mjs        # what the results say
 ```
 
-For the signed-in test, load `artifacts/chrome-labels/extension` in the Chrome you use X in (`chrome://extensions`, **Developer mode**, **Load unpacked**) and follow its checklist. While it is installed, every picture and video on X is blurred. It leaves X's sign-in pages alone, and reads nothing until someone is signed in. It notes counts, times, the names of data fields and scrambled numbers, no names, texts or addresses, and the results stay in `artifacts/chrome-labels/`.
+For the signed-in test, load `artifacts/chrome-labels/extension` in the Chrome you use X in (`chrome://extensions`, **Developer mode**, **Load unpacked**) and follow its checklist. After a new build, click the reload button under it there, with **Developer mode** still on.
+
+X looks as usual while it is installed: as with Custos's X labels alone, only the pictures and videos X marks as sensitive are blurred. X misses some, so once it marks a third of the posts in one reply, as in some searches, everything that comes after stays blurred until you go back to Home. A picture without any data from X stays blurred as well, and the results count it.
+
+The test leaves X's sign-in pages alone, and reads nothing until someone is signed in. It notes counts, times, the names of data fields and scrambled numbers, no names, texts or addresses, and the results stay in `artifacts/chrome-labels/`.
 
 ## Privacy
 

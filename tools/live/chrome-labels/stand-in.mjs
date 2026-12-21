@@ -19,11 +19,13 @@ export function post(id, account, { sensitive = false, media = {}, video = false
 }
 const timeline = posts => ({ data: { timeline: { instructions: [{ type: 'TimelineAddEntries', entries: posts.map(result => ({ entryId: 'e' + (result.rest_id ?? result.tweet.rest_id), content: { itemContent: { tweet_results: { result } } } })) }] } } });
 
-export const account = { plain: 11, flagged: 12, flaggedLater: 13, interstitial: 14, original: 15, resharer: 16 };
+export const account = { plain: 11, flagged: 12, flaggedLater: 13, interstitial: 14, original: 15, resharer: 16, often: 17, overlooked: 18 };
 const many = (from, count, options = () => ({})) => Array.from({ length: count }, (_, i) => post(from + i, account.plain, options(i)));
 const replies = {
   HomeTimeline: cursor => timeline(many(100000 + Number(cursor || 0) * 100, 20, i => ({ sensitive: i % 10 === 3, video: i % 10 === 5 }))),
-  SearchByRawQuery: () => timeline([
+  SearchByRawQuery: query => timeline(query === 'full of marked posts' ? [ // X marks four of six; it overlooked the others
+    ...[1, 2, 3, 4].map(i => post(600000 + i, account.often, { sensitive: true })), post(600005, account.often), post(600006, account.overlooked),
+  ] : [
     post(200001, account.plain, { sensitive: true }),
     post(200002, account.plain, { media: { sensitive_media_warning: { adult_content: true } } }),
     post(200003, account.plain, { media: { ext_sensitive_media_warning: { other: true } }, video: true }),
@@ -33,10 +35,12 @@ const replies = {
     post(200007, account.resharer, { video: true, source: { post: 200050, account: account.original } }), // the original is labelled later
     post(200008, account.plain),
     post(200009, account.plain, { media: { new_adult_warning: 'brand_new' } }), // a form Custos does not know
+    ...many(200010, 6),
   ]),
   UserByScreenName: name => ({ data: { user: { result: user(account[name], name === 'plain' ? { possibly_sensitive: false } : name === 'interstitial' ? { profile_metadata: { profile_interstitial_type: 'sensitive_media' } } : { possibly_sensitive: true }) } } }),
   UserMedia: name => timeline(name === 'flagged' ? [post(300001, account.flagged), post(300002, account.flagged, { video: true })] : [post(200050, account.original, { sensitive: true })]),
-  TweetDetail: () => timeline([post(400001, account.plain), post(400002, account.plain, { sensitive: true }), post(400003, account.plain)]),
+  TweetDetail: id => timeline(id === '600006' ? [post(600006, account.overlooked), post(600007, account.overlooked)]
+    : [post(400001, account.plain), post(400002, account.plain, { sensitive: true }), post(400003, account.plain)]),
 };
 
 const client = `
@@ -49,13 +53,19 @@ function show(data, where = 'main') {
     const result = entry.content.itemContent.tweet_results.result, tweet = result.tweet || result, media = tweet.media_entities2[0];
     const article = document.createElement('article');
     const address = media.media_url_https;
-    article.innerHTML = '<a href="/account/status/' + tweet.rest_id + '/photo/1">' + (media.type === 'video' ? '<video width="90" height="90" poster="' + address + '"></video>' : '<img width="90" height="90" src="' + address.replace('.jpg', '?format=jpg&name=small') + '">') + '</a>';
+    article.innerHTML = '<a href="/account"><img width="20" height="20" src="' + tweet.core.user_results.result.avatar.image_url + '"></a><a href="/account/status/' + tweet.rest_id + '/photo/1">' + (media.type === 'video' ? '<video width="90" height="90" poster="' + address + '"></video>' : '<img width="90" height="90" src="' + address.replace('.jpg', '?format=jpg&name=small') + '">') + '</a>';
     article.style.cssText = 'display:inline-block;margin:3px';
     box.append(article);
   }
   document.querySelector(where).prepend(box);
 }
 const go = path => history.pushState({}, '', path);
+// What can be seen: each picture and video, now and in any frame so far.
+const nameOf = element => { const path = new URL(element.poster || element.src).pathname.split('/'); return path[1] === 'profile_images' ? 'profile' + path[2] : path.at(-1).replace('.jpg', ''); };
+const isVisible = element => getComputedStyle(element).filter === 'none', all = () => [...document.querySelectorAll('img, video')], seenOnce = new Set();
+(function look() { for (const element of all()) if (isVisible(element)) seenOnce.add(nameOf(element)); requestAnimationFrame(look); })();
+const names = elements => [...new Set(elements.map(nameOf))].sort();
+window.covers = () => { const covered = names(all().filter(element => !isVisible(element))); return { visible: names(all().filter(isVisible)), covered, seenBefore: covered.filter(name => seenOnce.has(name)) }; };
 window.play = (async () => {
   await pause(300);
   const html = document.documentElement; // X's client clears what others wrote there
@@ -64,15 +74,19 @@ window.play = (async () => {
   show(await (await ask('HomeTimeline', '1')).json());
   show(await (await ask('HomeTimeline', '2', { method: 'POST', body: '{}' })).json());
   await pause(700);
-  show(await (await ask('UserByScreenName', 'flagged')).json().then(() => ask('UserMedia', 'flagged')).then(r => r.json())); // the warning first, then the posts
+  go('/account12'); show(await (await ask('UserByScreenName', 'flagged')).json().then(() => ask('UserMedia', 'flagged')).then(r => r.json())); // the warning first, then the posts
   await pause(500);
+  go('/home'); await pause(500);
   go('/search'); show(await (await ask('SearchByRawQuery', 'a')).json());
   await pause(900);
   go('/account13'); await (await ask('UserByScreenName', 'flaggedLater')).json(); // the posts first, then the warning
   await viaXhr('UserByScreenName', 'interstitial');
   go('/account15/media'); show(await (await ask('UserMedia', 'original')).json());
   go('/account/status/400001'); show(await viaXhr('TweetDetail', '400001'));
+  // X's photo viewer, on a marked picture and on another
+  const viewer = document.createElement('div'); viewer.setAttribute('role', 'dialog'); viewer.innerHTML = [2, 3].map(i => '<img width="90" height="90" src="https://pbs.twimg.com/media/P40000' + i + '?format=jpg&name=large">').join(''); document.body.append(viewer);
   await pause(500);
+  window.viewed = [...viewer.children].map(element => parseFloat(getComputedStyle(element).filter.slice(5)) || 0); viewer.remove();
   // Things that go wrong, as they do on any day
   const stopped = new AbortController(); const aborted = ask('TweetDetail', 'slow', { signal: stopped.signal }).then(r => r.json()).catch(e => e.name); await pause(120); stopped.abort(); window.aborted = await aborted;
   window.limited = (await ask('UserByScreenName', 'limited')).status;
@@ -83,6 +97,12 @@ window.play = (async () => {
   await pause(600);
   // A picture whose post never came in any reply
   const lost = document.createElement('article'); lost.innerHTML = '<a href="/account/status/999/photo/1"><img width="90" height="90" src="https://pbs.twimg.com/media/LOST?format=jpg"></a>'; document.querySelector('main').prepend(lost);
+  await pause(300);
+  go('/search'); show(await (await ask('SearchByRawQuery', 'full of marked posts')).json());
+  await pause(500);
+  go('/account/status/600006'); show(await (await ask('TweetDetail', '600006')).json());
+  await pause(500);
+  go('/home'); await pause(100); show(await (await ask('HomeTimeline', '3')).json());
   await pause(2500);
   document.title = 'played';
 })().catch(error => { document.title = 'stopped: ' + error.stack; });

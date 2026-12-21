@@ -11,17 +11,18 @@
     <h1>Custos label test</h1>
     <p id="notice" class="notice" hidden></p>
     <ol id="steps">
-      <li data-step="home"><b>Home</b><span>Scroll down until this ticks.</span></li>
-      <li data-step="search"><b>Search</b><span>Search for anything with pictures. Scroll until this ticks.</span></li>
-      <li data-step="labelled"><b>A post X marks as sensitive</b><span>Search for one. Its pictures stay blurred.</span></li>
-      <li data-step="post"><b>Its replies</b><span>Open that post, or any other with replies.</span></li>
-      <li data-step="account"><b>Its account</b><span>Open the profile of the account that posted it.</span></li>
+      <li data-step="home"><b>Home</b><span>Scroll down until this ticks. X looks as usual here.</span></li>
+      <li data-step="search"><b>Search</b><span>Search for anything with pictures, and scroll until this ticks.</span></li>
+      <li data-step="labelled"><b>Posts X marks as sensitive</b><span>Search for something X often marks, such as war footage. Marked pictures are blurred.</span></li>
+      <li data-step="post"><b>One of these posts</b><span>Open it and scroll to its replies.</span></li>
+      <li data-step="account"><b>Its account</b><span>Open the profile of whoever posted it.</span></li>
       <li data-step="media"><b>Media</b><span>Open the Media tab on that profile.</span></li>
     </ol>
     <p class="help">If a step does not tick, go on without it.</p>
     <p class="help" id="count"></p>
+    <p class="help" id="careful" hidden>X marks many posts here and misses others, so everything stays blurred until you go back to Home.</p>
     <section id="finish">
-      <h2>Did X work as usual?</h2>
+      <h2>Apart from the blur, did X work as usual?</h2>
       <textarea id="remark" rows="2" placeholder="If not: what was different?" aria-label="What was different"></textarea>
       <div class="buttons"><button id="yes" class="btn">Yes, finish</button><button id="no" class="btn">No, finish</button></div>
     </section>

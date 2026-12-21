@@ -42,6 +42,7 @@
   const dataByPost = new Map();
 
   function read(text, source, call = {}) {
+    look();
     const startedAt = now();
     const payloads = source === 'page' ? metadata.extractEmbeddedPayloads(text) : metadata.parseGraphqlBody(text);
     // As collectXPayloads in background.js puts one reply together.
@@ -54,13 +55,21 @@
     }
     labels.add(found);
     const readAt = now();
+    const media = new Set([...found.tweetIds, ...found.mediaTweets.map(post => post.id)].map(String));
+    const marked = [...media].filter(post => labels.of(null, post)).length;
+    if (marked >= 2 && marked * 3 >= media.size) beCareful(true);
+    refresh();
     const summary = {
       source, page: pageKind(), payloads: payloads.length, length: text.length, posts, readMs: Math.round((readAt - startedAt) * 100) / 100,
       labelledPosts: new Set(found.tweetIds).size, labelledAddresses: new Set(found.urls).size,
-      flaggedAccounts: new Set(found.flaggedAuthorIds).size, unlabelledMediaPosts: found.mediaTweets.length,
+      flaggedAccounts: new Set(found.flaggedAuthorIds).size, unlabelledMediaPosts: found.mediaTweets.length, mediaPosts: media.size, markedPosts: marked,
     };
     // X does not wait for this part.
-    setTimeout(() => log('warnings', { n: call.n ?? null, operation: call.operation ?? null, page: summary.page, ...study(payloads, found, source, readAt) }), 0);
+    setTimeout(() => {
+      const warnings = study(payloads, found, source, readAt);
+      refresh();
+      log('warnings', { n: call.n ?? null, operation: call.operation ?? null, page: summary.page, ...warnings });
+    }, 0);
     return { summary, readAt };
   }
 
@@ -181,6 +190,7 @@
     return (link?.getAttribute('href') || link?.getAttribute('data-href') || '').match(/\/status\/(\d+)/)?.[1] || null;
   }
   function note(element) {
+    cover(element);
     const address = pictureAddress(element);
     if (!address) return;
     if (element.getAttribute('elementtiming') !== address) element.setAttribute('elementtiming', address);
@@ -192,7 +202,45 @@
     if (node.nodeName === 'IMG' || node.nodeName === 'VIDEO') note(node);
     else if (node.firstElementChild) for (const element of node.querySelectorAll('img, video')) note(element);
   }
+
+  // === Covers ===
+  // cover.css blurs everything. A picture is shown once X's data on it is here
+  // and names no warning, which is what Custos does with X's labels alone. X
+  // misses some, and a search can be full of them: once it marks a third of the
+  // posts in one reply, whatever comes after stays blurred until Home.
+  const coverable = 'img[src*="pbs.twimg.com/"], img[src*=".pscp.tv/"], video, [style*="pbs.twimg.com/"]';
+  const covers = new Map(); // address, or post → why it is covered, or null
+  const shown = new Set(), guarded = new Set();
+  let careful = false;
+  function beCareful(on) {
+    if (careful === on) return;
+    careful = on;
+    log('careful', { on, page: pageKind() });
+  }
+  function cover(element) {
+    if (!element.matches(coverable)) return;
+    const source = element.nodeName === 'VIDEO' ? element.poster || element.currentSrc
+      : element.nodeName === 'IMG' ? element.src : element.getAttribute('style').match(/https:\/\/pbs\.twimg\.com\/[^"')\s]+/)?.[0];
+    const address = metadata.normalizeMediaUrl(source);
+    // Profile pictures, banners and the like: X has no warning for those alone.
+    const plain = address?.startsWith('https://pbs.twimg.com/') && !postMediaPath.test(new URL(address).pathname);
+    // A picture is not always inside a link to its post, but its post has one.
+    const post = plain ? null : postOf(element) ||
+      (element.closest('article')?.querySelector('a[href*="/status/"]')?.getAttribute('href') || location.pathname).match(/\/status\/(\d+)/)?.[1];
+    const known = plain || address?.includes('.pscp.tv/') || dataByPicture.has(address) || dataByPost.has(post);
+    const key = address ?? 'post ' + post;
+    if (careful && !shown.has(key)) guarded.add(key);
+    const why = labels.of(address, post) ? 'label' : !known ? 'no data' : guarded.has(key) ? 'careful' : null;
+    covers.set(key, why);
+    if (!why) shown.add(key);
+    if (element.hasAttribute('data-custos-clear') !== !why) element.toggleAttribute('data-custos-clear', !why);
+  }
+  function refresh() {
+    for (const element of document.querySelectorAll(coverable)) cover(element);
+  }
+
   new MutationObserver(mutations => {
+    look();
     for (const { type, target, addedNodes } of mutations) {
       if (type === 'attributes') { if (target.nodeName === 'IMG' || target.nodeName === 'VIDEO') note(target); continue; }
       for (const node of addedNodes) {
@@ -214,6 +262,7 @@
   }).observe({ type: 'element', buffered: true });
 
   function reportPictures() {
+    refresh();
     if (!hooked) return;
     for (const [address, picture] of pictures) {
       picture.post ??= picture.element.deref()?.isConnected ? postOf(picture.element.deref()) : null;
@@ -222,6 +271,7 @@
         picture: scramble(address), post: scramble(picture.post), page: picture.page, type: picture.type, tag: picture.tag,
         insertedAt: epoch(picture.insertedAt), loadedAt: picture.loadedAt && epoch(picture.loadedAt), drawnAt: picture.drawnAt && epoch(picture.drawnAt),
         dataAt: data && epoch(data.at), dataFrom: data?.source, postKnown: dataByPost.has(picture.post), labelAt: label && epoch(label.at), label: label?.origin,
+        cover: covers.get(address), shown: shown.has(address),
       };
       const state = JSON.stringify(summary);
       if (state === picture.reported) continue;
@@ -252,6 +302,7 @@
   function look() {
     if (location.pathname === path) return;
     path = location.pathname;
+    if (path === '/home') beCareful(false);
     log('view', { page: pageKind() });
   }
   setInterval(look, 400);

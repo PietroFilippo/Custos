@@ -73,7 +73,7 @@ export function buildTest({ out, port, token, signedOut = false }) {
   fill('scramble.js', 'const seed = 1;', `const seed = ${randomInt(1, 2 ** 31)};`);
   if (signedOut) {
     fill('page-hook.js', 'const signedOutToo = false;', 'const signedOutToo = true;');
-    fill('manifest.json', '"version": "1.0",', '"version": "1.0",\n  "version_name": "self-test",');
+    fill('manifest.json', '"manifest_version": 3,', '"manifest_version": 3,\n  "version_name": "self-test",');
   }
   return out;
 }

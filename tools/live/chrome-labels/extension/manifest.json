@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Custos label test",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Checks for a few minutes whether Custos can read X's warning labels in Chrome. Remove it afterwards.",
   "minimum_chrome_version": "153",
   "permissions": ["alarms", "sidePanel", "storage", "unlimitedStorage", "webRequest"],

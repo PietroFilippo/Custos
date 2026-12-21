@@ -3,16 +3,17 @@ const batches = (progress, page) => progress.batches[page] || 0; // replies with
 const done = {
   home: progress => batches(progress, 'home') >= 2,
   search: progress => batches(progress, 'search') >= 2,
-  labelled: progress => progress.labelledPictures > 0 || progress.labelledPosts > 2,
+  labelled: progress => Object.keys(progress.marked).length > 0,
   post: progress => batches(progress, 'post') >= 1,
-  account: progress => progress.flaggedProfiles > 0,
+  account: progress => progress.profiles > 0,
   media: progress => batches(progress, 'profile/media') >= 1,
 };
 
 function show(progress) {
   if (!progress) return;
   for (const step of document.querySelectorAll('[data-step]')) step.classList.toggle('done', done[step.dataset.step](progress));
-  $('count').textContent = progress.replies ? 'Replies from X read: ' + progress.replies : '';
+  $('count').textContent = progress.replies ? `Replies from X read: ${progress.replies}. Pictures X marks: ${Object.keys(progress.marked).length}.` : '';
+  $('careful').hidden = !progress.careful;
   $('notice').hidden = progress.hook !== false;
   $('notice').textContent = 'You are not signed in to X in this Chrome. Sign in as you normally do, then reload X. The test does nothing until then.';
 }
@@ -28,7 +29,7 @@ function showAnswer(answer) {
   $('finish').hidden = true;
   $('done').hidden = false;
   $('result').textContent = delivered ? 'Saved. Thank you!' : 'Not saved yet';
-  $('next').textContent = delivered ? 'You can remove this test now. Then reload X, and its pictures are normal again.'
+  $('next').textContent = delivered ? 'You can remove this test now.'
     : 'Leave this test installed and Chrome open, and tell Claude you are done. This changes by itself once the results are saved.';
   $('remove').hidden = !delivered;
 }
