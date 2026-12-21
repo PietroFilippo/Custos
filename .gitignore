@@ -2,6 +2,7 @@
 *.zip
 node_modules/
 dist/
+dist-chrome/
 artifacts/
 coverage/
 .model-corpus/

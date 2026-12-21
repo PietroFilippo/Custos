@@ -8,3 +8,24 @@ test('extension CSP permits the bundled classifier WebAssembly runtime', () => {
   assert.match(policy, /script-src[^;]*'wasm-unsafe-eval'/);
   assert.match(policy, /object-src 'self'/);
 });
+
+test('the Chrome package has the same version, pages and content scripts, and asks for nothing that only Firefox knows', async () => {
+  const { chromeManifest, serviceWorker } = await import('../scripts/chrome-manifest.mjs');
+  const before = structuredClone(manifest);
+  const chrome = chromeManifest(manifest);
+  assert.deepEqual(manifest, before, 'the Firefox manifest stays as it is');
+  for (const key of ['version', 'content_scripts', 'content_security_policy', 'host_permissions', 'web_accessible_resources', 'options_ui']) {
+    assert.deepEqual(chrome[key], manifest[key]);
+  }
+  assert.equal(chrome.browser_specific_settings, undefined);
+  assert.deepEqual(chrome.background, { service_worker: 'service-worker.js' });
+  assert.equal(chrome.minimum_chrome_version, '153');
+  assert.ok(chrome.permissions.includes('declarativeNetRequestWithHostAccess'));
+  assert.deepEqual(chrome.permissions.filter(name => /Blocking|FilterResponse|^menus$/.test(name)), []);
+
+  // The worker loads the same scripts in the same order, with Chrome's own ways just before the last.
+  const loaded = [];
+  new Function('importScripts', serviceWorker(manifest))((...files) => loaded.push(...files));
+  assert.deepEqual(loaded.filter(file => file !== 'platform.js'), manifest.background.scripts);
+  assert.equal(loaded.indexOf('platform.js'), loaded.indexOf('background.js') - 1);
+});

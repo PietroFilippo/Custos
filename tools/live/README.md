@@ -85,6 +85,16 @@ Each page gets a screenshot (`NN.png`, or `NN.jpg` in attach mode), a screenshot
 
 In automated runs the harness asks the bridges through a `runtime.connect` port, and `bidi.mjs`, a small BiDi client with no dependencies, drives the browser. In attach mode the page side reports on its own and the background posts each report to the harness's server, which listens only on `127.0.0.1` and accepts only requests that carry the test copy's token (`artifacts/live/attach-token.txt`). Firefox suspends an idle background page; the bridge keeps its records in session storage, so a report after a pause is still complete.
 
+## Chrome: timers and blocks
+
+`npm run build` also writes the Chrome version to `dist-chrome/`. It is not finished. This check tries its site timers and timed blocks in a throwaway Chrome without a window, on pages from this computer, and takes about a minute:
+
+```sh
+node tools/live/chrome-timers.mjs
+```
+
+It covers a limit that closes its tab on time, the block afterwards (no request reaches the site, also not from a frame), the end of the block, a page that wants to ask "Leave site?", a blocked page that Chrome loads ahead of time, and all of it again with the background worker stopped in between.
+
 ## Chrome: the label test
 
 Firefox lets Custos read X's replies in the network layer. Chrome does not, so there a script inside X's own page has to read them. `chrome-labels/` is a small test extension that shows whether this works for signed-in visitors: whether it gets every reply (Chrome's own request counter checks it), whether `x-metadata.js` finds X's labels in them, whether they are known before the pictures are drawn, and whether X keeps working. It is not the Chrome version of Custos.

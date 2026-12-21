@@ -4,6 +4,7 @@ import path from 'node:path';
 import jpeg from 'jpeg-js';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { chromeManifest, serviceWorker } from './chrome-manifest.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -202,3 +203,11 @@ await rm(path.join(root, 'models'), { recursive: true, force: true }); // left b
 await rm(path.join(root, 'wasm'), { recursive: true, force: true });
 await cp(path.join(dist, 'wasm'), path.join(root, 'wasm'), { recursive: true });
 console.log('Built extension in ' + dist);
+
+const distChrome = path.join(root, 'dist-chrome');
+await rm(distChrome, { recursive: true, force: true });
+await cp(dist, distChrome, { recursive: true });
+await copyNormalized(path.join(root, 'chrome'), distChrome);
+await writeFile(path.join(distChrome, 'manifest.json'), JSON.stringify(chromeManifest(manifestPkg), null, 2) + '\n');
+await writeFile(path.join(distChrome, 'service-worker.js'), serviceWorker(manifestPkg));
+console.log('Built the Chrome version in ' + distChrome);

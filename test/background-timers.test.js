@@ -78,7 +78,7 @@ function askingPage() {
 // Run the actual background script through its browser event/message seams.
 // Time, storage and tabs are isolated; no real tabs or extension data are touched.
 async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs: initialTabs,
-  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, adultListLoads = null, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null, phone = false, system = phone ? 'Android 16' : 'Windows NT 10.0', videoReads, videoLooks } = {}) {
+  url = 'https://x.com/home', xProtection = {}, xUserControls = {}, adultSites = {}, serverClock, wokenBy = null, failedReads = 0, adultListFails = false, adultListLoads = null, classify = null, tabReply = null, bitmapSize = null, picture = new ImageData(new Uint8ClampedArray([0, 0, 0, 255])), startNow = 100000, sessionFocus = null, visibleXTab = null, allTabsMatch = false, openVideo = null, fetchMedia = null, phone = false, chrome = false, system = phone ? 'Android 16' : 'Windows NT 10.0', videoReads, videoLooks, keptRules = [] } = {}) {
   let now = startNow;
   let mono = 0;
   let activeId = 1;
@@ -92,6 +92,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
   const events = { installed: [] }, timers = new Map(), alarms = new Map(), removed = [], updates = [], tabMessages = [], filters = [], menuUpdates = [];
   let menuRefreshes = 0;
   let warmUps = 0;
+  const siteRules = new Map();
   const event = name => ({ addListener(fn, filter) { events[name === 'request' && filter?.types?.includes('main_frame') ? 'adultRequest' : name] = fn; } });
   const context = vm.createContext({
     console, URL, TextDecoder, Uint8ClampedArray, ArrayBuffer, ImageData,
@@ -178,7 +179,9 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       },
       webRequest: {
         onBeforeRequest: event('request'),
-        onHeadersReceived: event('headers'),
+        // Chrome tells of its cache only at the later of the two.
+        onHeadersReceived: event(chrome ? 'headersTooEarly' : 'headers'),
+        onResponseStarted: event(chrome ? 'headers' : 'responseStarted'),
         filterResponseData(requestId) {
           const filter = { requestId, written: [], write(data) { this.written.push(data); }, close() {} };
           filters.push(filter);
@@ -191,10 +194,25 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
         refresh() { menuRefreshes += 1; },
         onShown: event('menuShown'), onHidden: event('menuHidden'), onClicked: event('menuClicked'),
       },
+      ...(chrome ? { declarativeNetRequest: {
+        getDynamicRules: async () => [...siteRules.values()],
+        updateDynamicRules: async ({ removeRuleIds = [], addRules = [] }) => {
+          const next = new Map([...siteRules].filter(([id]) => !removeRuleIds.includes(id)));
+          for (const added of addRules) {
+            if (next.has(added.id)) throw new Error('Rule with id ' + added.id + ' does not have a unique ID.');
+            if (added.condition.requestDomains.some(domain => /[^\x00-\x7f]/.test(domain))) throw new Error('requestDomains must be ASCII');
+            next.set(added.id, structuredClone(added));
+          }
+          siteRules.clear();
+          for (const [id, kept] of next) siteRules.set(id, kept);
+        },
+      } } : {}),
     },
   });
+  for (const kept of keptRules) siteRules.set(kept.id, kept);
   if (phone) for (const missing of ['windows', 'menus']) delete context.browser[missing];
-  for (const file of ['common.js', 'x-media-utils.js', 'background.js']) vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
+  if (chrome) delete context.browser.menus;
+  for (const file of ['common.js', 'x-media-utils.js', ...(chrome ? ['chrome/platform.js'] : []), 'background.js']) vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
   // The answer that wakes this page is handed over before anything saved has been read.
   if (wokenBy) events.headers({ url: 'https://mail.example/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(wokenBy).toUTCString() }] });
   // The waits between tries to read the settings.
@@ -213,7 +231,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     await state();
   };
   return {
-    events, timers, alarms, removed, updates, created, send, state, tabMessages, filters, menuUpdates,
+    events, timers, alarms, siteRules, removed, updates, created, send, state, tabMessages, filters, menuUpdates,
     install: async reason => { await Promise.all(events.installed.slice(0, 1).map(listener => listener({ reason }))); await state(); },
     // A page of a phone comes onto the screen or leaves it.
     async show(id, shown, change = 'visibilitychange') {
@@ -1747,4 +1765,69 @@ test('in labeled-only mode without profile protection, UserByScreenName delivers
   assert.equal(JSON.stringify(delivered.message).includes('secret_handle'), false);
   assert.equal(JSON.stringify(delivered.message).includes('Secret Name'), false);
   assert.equal(h.saved()?.flaggedAuthorIds, undefined, 'flagged author IDs are never stored');
+});
+
+const blockedPage = (domain, until) => `/blocked.html?domain=${domain}&until=${until}`;
+const openedInstead = h => Object.fromEntries([...h.siteRules.values()].filter(({ action }) => action.type === 'redirect')
+  .map(({ condition, action }) => [condition.requestDomains[0], action.redirect.extensionPath]));
+
+test('in Chrome a timed block stands as a rule of the browser for as long as it lasts', async () => {
+  const h = await start({ chrome: true, rules: [rule('x.com', { closeAfterSec: 60, blockDurationSec: 600 })], tabs: [
+    { id: 1, url: 'https://x.com/home', windowId: 1 }, { id: 2, url: 'https://free.example', windowId: 1 },
+  ] });
+  assert.equal(h.events.adultRequest, undefined, 'Chrome ignores a listener that wants to hold requests back');
+  assert.equal(h.events.request, undefined);
+  assert.equal(h.siteRules.size, 0);
+  assert.equal(h.alarms.get('autoclose').delayInMinutes, 1);
+  await h.use(60);
+  assert.deepEqual(h.removed, [1]);
+  const { until } = (await h.state()).blocks['x.com'];
+  assert.deepEqual([...h.siteRules.values()].map(({ condition, action }) => [condition.resourceTypes[0], condition.requestDomains[0], action.type]),
+    [['main_frame', 'x.com', 'redirect'], ['sub_frame', 'x.com', 'block']]);
+  assert.deepEqual(openedInstead(h), { 'x.com': blockedPage('x.com', until) });
+
+  assert.equal(h.alarms.get('siteRules').delayInMinutes, 10);
+  h.advance(599);
+  await h.events.alarm({ name: 'siteRules' });
+  assert.equal(h.siteRules.size, 2, 'an alarm that comes too early ends nothing');
+  h.advance(1);
+  await h.events.alarm({ name: 'siteRules' });
+  assert.equal(h.siteRules.size, 0);
+  assert.equal(h.alarms.has('siteRules'), false);
+});
+
+test('in Chrome a short limit has a backup alarm at the exact second', async () => {
+  const rules = [rule('x.com', { closeAfterSec: 6 })];
+  assert.equal((await start({ chrome: true, rules })).alarms.get('autoclose').delayInMinutes, 0.1);
+  assert.equal((await start({ rules })).alarms.get('autoclose').delayInMinutes, 0.5, 'Firefox allows no less than half a minute');
+});
+
+test('in Chrome the rules follow the blocks: ended early, overlapping, or with a name that Chrome refuses', async () => {
+  const blocks = { 'x.com': { until: 900000 }, 'mobile.x.com': { until: 500000 }, 'münchen.example': { until: 900000 }, 'old.example': { until: 50000 } };
+  const rules = Object.keys(blocks).map(domain => rule(domain));
+  // What was there before this start: a block that is over, and a rule of another part of Custos.
+  const kept = id => ({ id, priority: 1, condition: { requestDomains: ['old.example'], resourceTypes: ['main_frame'] }, action: { type: 'block' } });
+  const h = await start({ chrome: true, url: 'https://free.example', rules, blocks, keptRules: [kept(1), kept(100000)] });
+  assert.deepEqual(openedInstead(h), { 'x.com': blockedPage('x.com', 900000), 'mobile.x.com': blockedPage('mobile.x.com', 500000) });
+  const priority = domain => [...h.siteRules.values()].find(({ condition }) => condition.requestDomains[0] === domain).priority;
+  assert.ok(priority('x.com') > priority('mobile.x.com'), 'the page tells of the block that lasts longer');
+  assert.equal(h.siteRules.get(100000).action.type, 'block', 'rules of other parts stay');
+
+  assert.equal((await h.send({ type: 'unblock', domain: 'x.com' }, { url: 'moz-extension://test/options.html' })).ok, true);
+  assert.deepEqual(Object.keys(openedInstead(h)), ['mobile.x.com']);
+});
+
+test('in Chrome a clock set ahead ends a block only until a website gives the time', async () => {
+  const at = Date.UTC(2026, 11, 21, 12);
+  const answer = (host, time, more = {}) => ({ url: 'https://' + host + '/', fromCache: false, responseHeaders: [{ name: 'Date', value: new Date(time).toUTCString() }], ...more });
+  const h = await start({ chrome: true, url: 'https://free.example', startNow: at + 7200000,
+    serverClock: { server: at, wall: at }, blocks: { 'x.com': { until: at + 3600000 } } });
+  assert.equal(h.events.headersTooEarly, undefined);
+  assert.equal(h.siteRules.size, 0, 'the clock says that the block is over');
+  h.events.headers(answer('x.com', at - 86400000, { fromCache: true }));
+  await h.state();
+  assert.equal(h.siteRules.size, 0, 'an old answer from the cache tells nothing');
+  h.events.headers(answer('x.com', at + 1000));
+  await h.state();
+  assert.deepEqual(Object.keys(openedInstead(h)), ['x.com']);
 });
