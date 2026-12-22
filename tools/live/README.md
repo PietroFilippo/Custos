@@ -85,6 +85,36 @@ Each page gets a screenshot (`NN.png`, or `NN.jpg` in attach mode), a screenshot
 
 In automated runs the harness asks the bridges through a `runtime.connect` port, and `bidi.mjs`, a small BiDi client with no dependencies, drives the browser. In attach mode the page side reports on its own and the background posts each report to the harness's server, which listens only on `127.0.0.1` and accepts only requests that carry the test copy's token (`artifacts/live/attach-token.txt`). Firefox suspends an idle background page; the bridge keeps its records in session storage, so a report after a pause is still complete.
 
+## Chrome: timers, blocked sites and SafeSearch
+
+`npm run build` also writes the Chrome version to `dist-chrome/`. It is not finished. This check tries what is there in a throwaway Chrome without a window. Every address leads to this computer, so nothing is asked of a real site. It takes about a minute:
+
+```sh
+node tools/live/chrome-check.mjs
+```
+
+- **Timers:** a limit that closes its tab on time, the block afterwards (no request reaches the site, also not from a frame), the end of the block, a page that wants to ask "Leave site?", a blocked page that Chrome loads ahead of time, a site that opens from what it stored in the browser, and limits and blocks with the background worker stopped in between.
+- **Adult sites:** on after a new installation, no request to a listed site, the site's name on the block page, a similar name that is not listed, and off again.
+- **SafeSearch:** the strictest setting on all four search engines, also where the address already has another one.
+
+## Chrome: the label test
+
+Firefox lets Custos read X's replies in the network layer. Chrome does not, so there a script inside X's own page has to read them. `chrome-labels/` is a small test extension that shows whether this works for signed-in visitors: whether it gets every reply (Chrome's own request counter checks it), whether `x-metadata.js` finds X's labels in them, whether they are known before the pictures are drawn, and whether X keeps working. It is not the Chrome version of Custos.
+
+```sh
+node tools/live/chrome-labels/selftest.mjs       # a stand-in for signed-in X, in a throwaway Chrome
+node tools/live/chrome-labels/selftest.mjs late  # the same, with late delivery and a second run
+node tools/live/chrome-labels/selftest.mjs x     # the real X, signed out
+node tools/live/chrome-labels/run.mjs            # build the test, and receive its results
+node tools/live/chrome-labels/analyse.mjs        # what the results say
+```
+
+For the signed-in test, load `artifacts/chrome-labels/extension` in the Chrome you use X in (`chrome://extensions`, **Developer mode**, **Load unpacked**) and follow its checklist. After a new build, click the reload button under it there, with **Developer mode** still on.
+
+X looks as usual while it is installed: as with Custos's X labels alone, only the pictures and videos X marks as sensitive are blurred. X misses some, so once it marks a third of the posts in one reply, as in some searches, everything that comes after stays blurred until you go back to Home. A picture without any data from X stays blurred as well, and the results count it.
+
+The test leaves X's sign-in pages alone, and reads nothing until someone is signed in. It notes counts, times, the names of data fields and scrambled numbers, no names, texts or addresses, and the results stay in `artifacts/chrome-labels/`.
+
 ## Privacy
 
 Reports and screenshots in `artifacts/` show the pages you checked, including your timeline in attach mode. They never leave this computer, and Git ignores the folder.

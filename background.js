@@ -22,6 +22,9 @@ const state = {
   focus: { tabId: null, domain: null, enteredAt: null, enteredMono: null }, // mirrored to storage.session
 };
 
+// What Chrome does another way: chrome/platform.js. Firefox has no such file.
+const inChrome = globalThis.CustosChrome;
+
 let closeTimer = null;
 let stateReadyPromise = null;
 let bootPromise = null;
@@ -223,7 +226,11 @@ async function persist() {
   };
   if (serverClock) payload.serverClock = storedServerClock();
   await browser.storage.local.set(payload);
+  await updateRules();
 }
+
+// Firefox asks onNavigation() about every page instead.
+const updateRules = async () => inChrome?.setRules(state, trustedNow());
 
 // === Trusted time ===
 // Locks, cooldowns, and the reveal day must not end early because the system
@@ -382,13 +389,15 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
   // The system clock had been set ahead: a cooldown that seemed to be over goes
   // on, and its site may be open already.
   if (before - trustedNow() > 60000) enqueueStateChange(handleFocusChange);
+  if (inChrome) enqueueStateChange(updateRules);
   const ahead = wallNow - server;
   if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000 || !doubt !== !savedServerClock.doubt) {
     savedServerClock = { mono: monoNow ?? 0, ahead, doubt };
     saveServerClock();
   }
 }
-browser.webRequest.onHeadersReceived?.addListener(details => recordServerTime(details),
+// Chrome tells only at the later event that an answer comes from its cache.
+browser.webRequest[inChrome ? 'onResponseStarted' : 'onHeadersReceived']?.addListener(details => recordServerTime(details),
   { urls: ['https://*/*'], types: ['main_frame', 'sub_frame', 'xmlhttprequest'] }, ['responseHeaders']);
 
 function isLockActive(until) {
@@ -570,7 +579,7 @@ function checkAdultAndSafeSearchSync(details) {
 // enqueue this on stateQueue or wait for X tab restoration: once state (and,
 // if enabled, the list) are in memory, return synchronously without allocating
 // a Promise on every frame load.
-browser.webRequest.onBeforeRequest.addListener(details => {
+const onNavigation = details => {
   // "x.com." is "x.com": load the canonical host so no protection is skipped.
   if (details.type === 'main_frame') {
     try {
@@ -602,7 +611,11 @@ browser.webRequest.onBeforeRequest.addListener(details => {
       ? { cancel: true } : { redirectUrl: adultBlockedUrl(hostFromUrl(details.url) || '') + '&unavailable=1' };
     return checkAdultAndSafeSearchSync(details);
   })();
-}, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] }, ['blocking', 'requestBody']);
+};
+if (!inChrome) {
+  browser.webRequest.onBeforeRequest.addListener(onNavigation,
+    { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] }, ['blocking', 'requestBody']);
+}
 
 function findBlock(host) {
   return activeBlockForHost(state.blocks, host, trustedNow());
@@ -629,7 +642,7 @@ function within(ms, promise) {
 // Neither a page that hangs nor one that asks all the same holds up the rest.
 async function leavePages(tabs, leave) {
   await Promise.all(tabs.filter(tab => !tab.discarded).map(tab => within(500, browser.scripting.executeScript({
-    target: { tabId: tab.id, allFrames: true }, func: leaveUnasked, injectImmediately: true, world: 'MAIN',
+    target: { tabId: tab.id, allFrames: true }, func: inChrome?.leaveUnasked ?? leaveUnasked, injectImmediately: true, world: 'MAIN',
   }))));
   await within(2000, leave());
 }
@@ -706,7 +719,7 @@ async function scheduleClose(remainingSec) {
   browser.alarms.create('commit', { periodInMinutes: 0.5 });
   // Always keep a backup alarm in case the MV3 event page unloads even when
   // remainingSec < 30 (Firefox MV3 enforces 0.5 min minimum delay).
-  browser.alarms.create('autoclose', { delayInMinutes: Math.max(0.5, remainingSec / 60) });
+  browser.alarms.create('autoclose', { delayInMinutes: Math.max(inChrome?.shortestAlarmMin ?? 0.5, remainingSec / 60) });
 }
 
 // While a site is counted, its time is saved every 30 seconds. A stretch much
@@ -857,6 +870,8 @@ browser.tabs.onRemoved.addListener(tabId => enqueueStateChange(async () => {
 browser.alarms.onAlarm.addListener(alarm => enqueueStateChange(async () => {
   if (alarm.name === 'autoclose') {
     await fireClose();
+  } else if (alarm.name === 'siteRules') {
+    await updateRules();
   } else if (alarm.name === 'xSafeMarks') {
     await notifyXControls();
     await scheduleSafeMarkAlarm();
@@ -871,8 +886,10 @@ browser.alarms.onAlarm.addListener(alarm => enqueueStateChange(async () => {
   }
 }));
 
-// Block redirect on every navigation
-browser.webNavigation.onBeforeNavigate.addListener(details => enqueueStateChange(async () => {
+// Block redirect on every navigation. In Chrome the rules come first, and this
+// is for a page that opened all the same.
+if (inChrome) browser.webNavigation.onBeforeNavigate.addListener(inChrome.noteAddress);
+browser.webNavigation[inChrome ? 'onCommitted' : 'onBeforeNavigate'].addListener(details => enqueueStateChange(async () => {
   if (details.frameId !== 0) return; // only top-level
   const host = hostFromUrl(details.url);
   if (!host) return;
@@ -1105,7 +1122,7 @@ function observeXGraphqlResponse(details) {
   };
 }
 
-browser.webRequest.onBeforeRequest.addListener(
+if (!inChrome) browser.webRequest.onBeforeRequest.addListener(
   observeXGraphqlResponse,
   {
     // Broad on purpose: X has moved its API between hosts and paths
@@ -1932,6 +1949,7 @@ async function handleMessage(msg, sender) {
         lockNow: lockNow(),
       };
       if (msg.includeControls !== false) response.xUserControls = xControlSnapshot();
+      if (inChrome) response.blockedSite = adultSiteDomain(inChrome.lastAddress(sender?.tab?.id));
       return response;
     }
     case 'saveAdultSites': {
@@ -2239,6 +2257,7 @@ stateReadyPromise = (async () => {
 bootPromise = (async () => {
   try {
     await stateReadyPromise;
+    await updateRules();
     warmUpForVisibleXTab();
     if (state.adultSites.enabled) await loadAdultList();
     await ensureExistingXTabsProtected();

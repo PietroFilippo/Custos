@@ -1,0 +1,9 @@
+/* Blurred from the start, as strongly as Custos blurs. page-reader.js shows a
+   picture or video once X's data on it is here and names no warning. */
+:is(img[src*="pbs.twimg.com/"], img[src*=".pscp.tv/"], video, [style*="pbs.twimg.com/"]):not([data-custos-clear]) {
+  clip-path: inset(0) !important; /* else the blur spreads over what is beside it */
+  filter: blur(56px) saturate(0.6) brightness(0.55) !important;
+}
+:is([role="dialog"], [aria-modal="true"]) :is(img[src*="pbs.twimg.com/"], img[src*=".pscp.tv/"], video):not([data-custos-clear]) {
+  filter: blur(max(56px, 12vmin)) saturate(0.6) brightness(0.55) !important;
+}
