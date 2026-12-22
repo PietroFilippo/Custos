@@ -237,6 +237,37 @@ test('keeps a sensitive tweet ID when a visibility result omits inline media', (
   });
 });
 
+test('counts X’s own blur warning around a post, in either spelling of the field', () => {
+  const wrapped = (id, visibility) => ({
+    result: {
+      __typename: 'TweetWithVisibilityResults',
+      ...visibility,
+      tweet: {
+        __typename: 'Tweet',
+        rest_id: id,
+        legacy: { possibly_sensitive: false },
+        media_entities2: [{ __typename: 'ApiMediaEntity', type: 'photo', media_url_https: `https://pbs.twimg.com/media/${id}.jpg` }],
+      },
+    },
+  });
+  const warning = { blurred_image_interstitial: { title: { text: 'a title' }, text: { text: 'a text' } } };
+  const payload = {
+    data: {
+      entries: [
+        wrapped('2075297812791591381', { media_visibility_results: warning }), // the client of late 2026
+        wrapped('2075297812791591382', { mediaVisibilityResults: warning }), // the one before
+        wrapped('2075297812791591383', { media_visibility_results: { blurred_image_interstitial: null } }),
+        wrapped('2075297812791591384', { limited_action_results: { limited_actions: [{ limited_action_type: 'Reply' }] } }),
+      ],
+    },
+  };
+
+  assert.deepEqual(extractSensitiveMedia(payload), {
+    urls: ['https://pbs.twimg.com/media/2075297812791591381', 'https://pbs.twimg.com/media/2075297812791591382'],
+    tweetIds: ['2075297812791591381', '2075297812791591382'],
+  });
+});
+
 test('treats an age-verification visibility prompt as sensitive only for its paired tweet', () => {
   const payload = {
     data: {
