@@ -1,10 +1,12 @@
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import jpeg from 'jpeg-js';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromeManifest, serviceWorker } from './chrome-manifest.mjs';
+import { adultRules, safeSearchRules } from './chrome-rules.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -210,4 +212,10 @@ await cp(dist, distChrome, { recursive: true });
 await copyNormalized(path.join(root, 'chrome'), distChrome);
 await writeFile(path.join(distChrome, 'manifest.json'), JSON.stringify(chromeManifest(manifestPkg), null, 2) + '\n');
 await writeFile(path.join(distChrome, 'service-worker.js'), serviceWorker(manifestPkg));
+const adultDomains = gunzipSync(await readFile(path.join(root, 'data', 'adult-domains.txt.gz'))).toString('latin1').split(/\r?\n/).filter(Boolean);
+const { count } = JSON.parse(await readFile(path.join(root, 'data', 'adult-list.json'), 'utf8'));
+if (adultDomains.length !== count) throw new Error(`The adult list has ${adultDomains.length} domains instead of ${count}`);
+await mkdir(path.join(distChrome, 'rules'));
+await writeFile(path.join(distChrome, 'rules', 'adult.json'), JSON.stringify(adultRules(adultDomains)));
+await writeFile(path.join(distChrome, 'rules', 'safesearch.json'), JSON.stringify(safeSearchRules, null, 1) + '\n');
 console.log('Built the Chrome version in ' + distChrome);

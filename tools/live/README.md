@@ -85,15 +85,17 @@ Each page gets a screenshot (`NN.png`, or `NN.jpg` in attach mode), a screenshot
 
 In automated runs the harness asks the bridges through a `runtime.connect` port, and `bidi.mjs`, a small BiDi client with no dependencies, drives the browser. In attach mode the page side reports on its own and the background posts each report to the harness's server, which listens only on `127.0.0.1` and accepts only requests that carry the test copy's token (`artifacts/live/attach-token.txt`). Firefox suspends an idle background page; the bridge keeps its records in session storage, so a report after a pause is still complete.
 
-## Chrome: timers and blocks
+## Chrome: timers, blocked sites and SafeSearch
 
-`npm run build` also writes the Chrome version to `dist-chrome/`. It is not finished. This check tries its site timers and timed blocks in a throwaway Chrome without a window, on pages from this computer, and takes about a minute:
+`npm run build` also writes the Chrome version to `dist-chrome/`. It is not finished. This check tries what is there in a throwaway Chrome without a window. Every address leads to this computer, so nothing is asked of a real site. It takes about a minute:
 
 ```sh
-node tools/live/chrome-timers.mjs
+node tools/live/chrome-check.mjs
 ```
 
-It covers a limit that closes its tab on time, the block afterwards (no request reaches the site, also not from a frame), the end of the block, a page that wants to ask "Leave site?", a blocked page that Chrome loads ahead of time, and all of it again with the background worker stopped in between.
+- **Timers:** a limit that closes its tab on time, the block afterwards (no request reaches the site, also not from a frame), the end of the block, a page that wants to ask "Leave site?", a blocked page that Chrome loads ahead of time, a site that opens from what it stored in the browser, and limits and blocks with the background worker stopped in between.
+- **Adult sites:** on after a new installation, no request to a listed site, the site's name on the block page, a similar name that is not listed, and off again.
+- **SafeSearch:** the strictest setting on all four search engines, also where the address already has another one.
 
 ## Chrome: the label test
 

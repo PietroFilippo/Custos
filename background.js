@@ -226,11 +226,11 @@ async function persist() {
   };
   if (serverClock) payload.serverClock = storedServerClock();
   await browser.storage.local.set(payload);
-  await updateSiteRules();
+  await updateRules();
 }
 
 // Firefox asks onNavigation() about every page instead.
-const updateSiteRules = async () => inChrome?.blockSites(state.blocks, trustedNow());
+const updateRules = async () => inChrome?.setRules(state, trustedNow());
 
 // === Trusted time ===
 // Locks, cooldowns, and the reveal day must not end early because the system
@@ -389,7 +389,7 @@ function recordServerTime(details, monoNow = monotonic(), wallNow = Date.now()) 
   // The system clock had been set ahead: a cooldown that seemed to be over goes
   // on, and its site may be open already.
   if (before - trustedNow() > 60000) enqueueStateChange(handleFocusChange);
-  if (inChrome) enqueueStateChange(updateSiteRules);
+  if (inChrome) enqueueStateChange(updateRules);
   const ahead = wallNow - server;
   if (monoNow == null || monoNow - savedServerClock.mono > 600000 || Math.abs(ahead - savedServerClock.ahead) > 60000 || !doubt !== !savedServerClock.doubt) {
     savedServerClock = { mono: monoNow ?? 0, ahead, doubt };
@@ -871,7 +871,7 @@ browser.alarms.onAlarm.addListener(alarm => enqueueStateChange(async () => {
   if (alarm.name === 'autoclose') {
     await fireClose();
   } else if (alarm.name === 'siteRules') {
-    await updateSiteRules();
+    await updateRules();
   } else if (alarm.name === 'xSafeMarks') {
     await notifyXControls();
     await scheduleSafeMarkAlarm();
@@ -886,8 +886,10 @@ browser.alarms.onAlarm.addListener(alarm => enqueueStateChange(async () => {
   }
 }));
 
-// Block redirect on every navigation
-browser.webNavigation.onBeforeNavigate.addListener(details => enqueueStateChange(async () => {
+// Block redirect on every navigation. In Chrome the rules come first, and this
+// is for a page that opened all the same.
+if (inChrome) browser.webNavigation.onBeforeNavigate.addListener(inChrome.noteAddress);
+browser.webNavigation[inChrome ? 'onCommitted' : 'onBeforeNavigate'].addListener(details => enqueueStateChange(async () => {
   if (details.frameId !== 0) return; // only top-level
   const host = hostFromUrl(details.url);
   if (!host) return;
@@ -1947,6 +1949,7 @@ async function handleMessage(msg, sender) {
         lockNow: lockNow(),
       };
       if (msg.includeControls !== false) response.xUserControls = xControlSnapshot();
+      if (inChrome) response.blockedSite = adultSiteDomain(inChrome.lastAddress(sender?.tab?.id));
       return response;
     }
     case 'saveAdultSites': {
@@ -2254,7 +2257,7 @@ stateReadyPromise = (async () => {
 bootPromise = (async () => {
   try {
     await stateReadyPromise;
-    await updateSiteRules();
+    await updateRules();
     warmUpForVisibleXTab();
     if (state.adultSites.enabled) await loadAdultList();
     await ensureExistingXTabsProtected();

@@ -15,6 +15,8 @@ export function chromeManifest({ browser_specific_settings, background, ...share
     minimum_chrome_version: '153', // the first with alarms shorter than half a minute
     permissions: [...shared.permissions.filter(name => !firefoxOnly.includes(name)), ...chromeOnly],
     background: { service_worker: 'service-worker.js' },
+    // Off until the worker has read the settings.
+    declarative_net_request: { rule_resources: ['adult', 'safesearch'].map(id => ({ id, enabled: false, path: `rules/${id}.json` })) },
   };
 }
 

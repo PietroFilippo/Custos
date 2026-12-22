@@ -92,7 +92,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
   const events = { installed: [] }, timers = new Map(), alarms = new Map(), removed = [], updates = [], tabMessages = [], filters = [], menuUpdates = [];
   let menuRefreshes = 0;
   let warmUps = 0;
-  const siteRules = new Map();
+  const siteRules = new Map(), rulesets = new Set();
   const event = name => ({ addListener(fn, filter) { events[name === 'request' && filter?.types?.includes('main_frame') ? 'adultRequest' : name] = fn; } });
   const context = vm.createContext({
     console, URL, TextDecoder, Uint8ClampedArray, ArrayBuffer, ImageData,
@@ -188,7 +188,8 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
           return filter;
         },
       },
-      webNavigation: { onBeforeNavigate: event('navigate') },
+      // In Chrome the later of the two is for pages that opened in spite of the rules.
+      webNavigation: { onBeforeNavigate: event(chrome ? 'beforeNavigate' : 'navigate'), onCommitted: event(chrome ? 'navigate' : 'committed') },
       menus: {
         update: async (id, change) => { menuUpdates.push({ id, ...change }); },
         refresh() { menuRefreshes += 1; },
@@ -196,6 +197,11 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
       },
       ...(chrome ? { declarativeNetRequest: {
         getDynamicRules: async () => [...siteRules.values()],
+        getEnabledRulesets: async () => [...rulesets],
+        updateEnabledRulesets: async ({ enableRulesetIds, disableRulesetIds }) => {
+          for (const id of disableRulesetIds) rulesets.delete(id);
+          for (const id of enableRulesetIds) rulesets.add(id);
+        },
         updateDynamicRules: async ({ removeRuleIds = [], addRules = [] }) => {
           const next = new Map([...siteRules].filter(([id]) => !removeRuleIds.includes(id)));
           for (const added of addRules) {
@@ -231,7 +237,7 @@ async function start({ rules = [rule('x.com')], blocks = {}, accumSec = {}, tabs
     await state();
   };
   return {
-    events, timers, alarms, siteRules, removed, updates, created, send, state, tabMessages, filters, menuUpdates,
+    events, timers, alarms, siteRules, rulesets, removed, updates, created, send, state, tabMessages, filters, menuUpdates,
     install: async reason => { await Promise.all(events.installed.slice(0, 1).map(listener => listener({ reason }))); await state(); },
     // A page of a phone comes onto the screen or leaves it.
     async show(id, shown, change = 'visibilitychange') {
@@ -1830,4 +1836,79 @@ test('in Chrome a clock set ahead ends a block only until a website gives the ti
   h.events.headers(answer('x.com', at + 1000));
   await h.state();
   assert.deepEqual(Object.keys(openedInstead(h)), ['x.com']);
+});
+
+test('in Chrome the adult list and SafeSearch are rules that follow the settings, also after an update', async () => {
+  const settings = { url: 'moz-extension://test/options.html' };
+  const h = await start({ chrome: true, url: 'https://free.example', adultSites: { enabled: true, safeSearch: true } });
+  // Chrome forgets over an update which of them are on.
+  assert.deepEqual([...h.rulesets], ['adult', 'safesearch']);
+  assert.equal((await h.send({ type: 'saveAdultSites', enabled: true, safeSearch: false }, settings)).ok, true);
+  assert.deepEqual([...h.rulesets], ['adult']);
+  assert.equal((await h.send({ type: 'saveAdultSites', enabled: false, safeSearch: true }, settings)).ok, true);
+  assert.deepEqual([...h.rulesets], [], 'SafeSearch needs adult-site blocking, as in Firefox');
+
+  const locked = await start({ chrome: true, url: 'https://free.example', adultSites: { enabled: true, lockUntil: 900000 } });
+  assert.equal((await locked.send({ type: 'saveAdultSites', enabled: false }, settings)).ok, false);
+  assert.deepEqual([...locked.rulesets], ['adult']);
+
+  const fresh = await start({ chrome: true, url: 'https://free.example', adultSites: null, xProtection: null });
+  assert.deepEqual([...fresh.rulesets], []);
+  await fresh.install('install');
+  assert.deepEqual([...fresh.rulesets], ['adult']);
+});
+
+test('in Chrome the block page learns which listed site it stands for, and a listed page that opened all the same is sent away', async () => {
+  const h = await start({ chrome: true, url: 'https://free.example', adultSites: { enabled: true } });
+  const blockPage = { tab: { id: 1 }, url: 'moz-extension://test/blocked.html?reason=adult' };
+  const siteOf = async sender => (await h.send({ type: 'getState', includeControls: false }, sender)).blockedSite;
+  assert.equal(await siteOf(blockPage), null);
+  h.events.beforeNavigate({ tabId: 1, frameId: 0, url: 'https://www.adult.example/page?a=1' });
+  h.events.beforeNavigate({ tabId: 1, frameId: 7, url: 'https://free.example/frame' });
+  h.events.beforeNavigate({ tabId: 2, frameId: 0, url: 'https://free.example/' });
+  assert.equal(await siteOf(blockPage), 'adult.example');
+  assert.equal(await siteOf({ tab: { id: 2 } }), null);
+  assert.deepEqual(h.updates, [], 'the rule has done it');
+
+  await h.events.navigate({ tabId: 1, frameId: 0, url: 'https://adult.example/' });
+  assert.match(h.updates.at(-1).url, /blocked\.html\?reason=adult&domain=adult\.example$/);
+  assert.equal('blockedSite' in await (await start()).state(), false, 'Firefox names the site in the address');
+});
+
+test('in Chrome the SafeSearch rules change the same searches in the same way as Firefox', async () => {
+  const { safeSearchRules } = await import('../scripts/chrome-rules.mjs');
+  const h = await start({ adultSites: { enabled: true, safeSearch: true } });
+  // What Chrome does with such a rule.
+  const byRule = address => {
+    const rule = safeSearchRules.find(({ condition }) => new RegExp(condition.regexFilter, 'i').test(address));
+    if (!rule) return address;
+    const { removeParams: [gone], addOrReplaceParams: [{ key, value }] } = rule.action.redirect.transform.queryTransform;
+    const url = new URL(address);
+    url.searchParams.delete(gone);
+    url.searchParams.append(key, value);
+    return url.href;
+  };
+  const sorted = address => { const url = new URL(address); url.searchParams.sort(); return url.href; };
+  let changed = 0;
+  for (const address of [
+    'https://www.google.com/search?q=a', 'https://google.com.br/search?q=a&safe=off', 'https://www.google.co.uk/search?safe=active&q=a',
+    'https://www.google.de/search?q=a&safe=active&safe=off', 'https://images.google.com/search/?q=a&udm=2', 'https://www.google.com/maps?q=a',
+    'https://www.google.com/searchbyimage?q=a', 'https://mail.google.com/search?q=a', 'https://notgoogle.com/search?q=a', 'https://www.google.com.evil.example/search?q=a',
+    'https://www.bing.com/search?q=a', 'https://www.bing.com/images/search?q=a&adlt=off', 'https://cn.bing.com/videos/search?q=a', 'https://www.bing.com/maps?q=a',
+    'https://duckduckgo.com/?q=a&t=h_', 'https://duckduckgo.com/?t=h_&q=a&kp=-2', 'https://duckduckgo.com/', 'https://duckduckgo.com/about?q=a', 'https://html.duckduckgo.com/html/?q=a', 'https://lite.duckduckgo.com/lite/?q=a',
+    'https://search.brave.com/search?q=a', 'https://search.brave.com/images?q=a&safesearch=off', 'https://search.brave.com/settings', 'https://example.org/search?q=a',
+  ]) {
+    const byFirefox = h.events.adultRequest({ url: address, type: 'main_frame' }).redirectUrl;
+    if (byFirefox) changed += 1;
+    assert.equal(sorted(byRule(address)), sorted(byFirefox || address), address);
+  }
+  assert.equal(changed, 13);
+});
+
+test('Chrome gets the whole adult list as one rule for pages and one for frames, and no list with a name it refuses', async () => {
+  const { adultRules } = await import('../scripts/chrome-rules.mjs');
+  const [pages, frames] = adultRules(['adult.example', 'xn--mnchen-3ya.example']);
+  assert.deepEqual([pages.condition.resourceTypes, pages.action.redirect.extensionPath], [['main_frame'], '/blocked.html?reason=adult']);
+  assert.deepEqual([frames.condition.resourceTypes, frames.action.type], [['sub_frame'], 'block']);
+  assert.throws(() => adultRules(['adult.example', 'münchen.example']), /münchen/);
 });

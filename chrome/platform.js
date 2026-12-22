@@ -13,16 +13,17 @@ globalThis.CustosChrome = (() => {
     return Object.entries(blocks)
       // One name that Chrome refuses would keep out all the others.
       .filter(([domain, { until }]) => until > now && /^[a-z0-9._-]+$/.test(domain))
-      // Where two apply, the page tells of the one that lasts longer.
+      // Where two apply, the page tells of the one that lasts longer, and of a
+      // timer rather than the adult list: the built-in rules have priority 1.
       .sort(([a, one], [b, other]) => one.until - other.until || a.length - b.length)
       .flatMap(([domain, { until }], index) => [
         {
-          id: siteRuleIds.first + 2 * index, priority: index + 1,
+          id: siteRuleIds.first + 2 * index, priority: index + 2,
           condition: { requestDomains: [domain], resourceTypes: ['main_frame'] },
           action: { type: 'redirect', redirect: { extensionPath: `/blocked.html?domain=${encodeURIComponent(domain)}&until=${until}` } },
         },
         {
-          id: siteRuleIds.first + 2 * index + 1, priority: index + 1,
+          id: siteRuleIds.first + 2 * index + 1, priority: index + 2,
           condition: { requestDomains: [domain], resourceTypes: ['sub_frame'] },
           action: { type: 'block' },
         },
@@ -50,6 +51,36 @@ globalThis.CustosChrome = (() => {
     }
   }
 
+  // === The adult list and SafeSearch: rules that come with the package ===
+  // Chrome keeps which of them are on, but not over an update of Custos.
+  let rulesetsOn = null; // as this worker has set them; unknown after its start
+  async function switchRulesets({ enabled, safeSearch }) {
+    const wanted = enabled ? ['adult', ...(safeSearch ? ['safesearch'] : [])] : [];
+    if (rulesetsOn === wanted.join()) return;
+    try {
+      const on = await browser.declarativeNetRequest.getEnabledRulesets();
+      const enableRulesetIds = wanted.filter(id => !on.includes(id));
+      const disableRulesetIds = on.filter(id => !wanted.includes(id));
+      if (enableRulesetIds.length || disableRulesetIds.length) await browser.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds, disableRulesetIds });
+      rulesetsOn = wanted.join();
+    } catch (error) {
+      rulesetsOn = null;
+      console.warn('[Custos] Could not switch the rules for adult sites and SafeSearch', error);
+    }
+  }
+
+  const setRules = ({ blocks, adultSites }, now) => Promise.all([blockSites(blocks, now), switchRulesets(adultSites)]);
+
+  // The rule for the adult list does not tell the block page which site it was.
+  // Only in memory: the page asks as soon as it opens.
+  const lastAddresses = new Map();
+  function noteAddress({ tabId, frameId, url }) {
+    if (frameId !== 0 || !/^https?:/.test(url)) return;
+    lastAddresses.delete(tabId);
+    lastAddresses.set(tabId, url);
+    if (lastAddresses.size > 200) lastAddresses.delete(lastAddresses.keys().next().value);
+  }
+
   // Runs in the page. Chrome calls the listeners of a window in the order they
   // came, so one added now would be too late to stop the question.
   function leaveUnasked() {
@@ -60,5 +91,5 @@ globalThis.CustosChrome = (() => {
     if (own) window.onbeforeunload = event => { own.call(window, event); };
   }
 
-  return { shortestAlarmMin, blockSites, leaveUnasked };
+  return { shortestAlarmMin, setRules, noteAddress, lastAddress: tabId => lastAddresses.get(tabId), leaveUnasked };
 })();

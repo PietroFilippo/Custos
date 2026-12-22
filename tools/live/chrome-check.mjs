@@ -1,20 +1,32 @@
-// Site timers and timed blocks of the Chrome version, tried in a real Chrome
-// with a throwaway profile and local pages: node tools/live/chrome-timers.mjs
+// Site timers, timed blocks, the adult list and SafeSearch of the Chrome
+// version, tried in a real Chrome with a throwaway profile. Every address leads
+// to this computer: node tools/live/chrome-check.mjs
 // Needs dist-chrome (npm run build). Takes about a minute.
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { start, sleep } from './chrome-labels/cdp.mjs';
 
-const extension = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist-chrome');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const listed = gunzipSync(readFileSync(path.join(root, 'data/adult-domains.txt.gz'))).toString('latin1').split('\n').filter(domain => /^[a-z]{8,12}\.com$/.test(domain));
 const asks = `addEventListener('beforeunload', event => { fetch('/draft'); event.preventDefault(); event.returnValue = 'draft'; }); onbeforeunload = () => 'draft';`;
 const requests = [];
 const server = http.createServer((request, response) => {
   const host = request.headers.host.split(':')[0];
   requests.push(host + request.url);
+  if (request.url === '/own-worker.js') {
+    response.setHeader('content-type', 'text/javascript');
+    return response.end(`oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim());
+      onfetch = event => { if (event.request.mode === 'navigate') event.respondWith(new Response('<!doctype html><title>stored</title>', { headers: { 'content-type': 'text/html' } })); };`);
+  }
   response.setHeader('content-type', 'text/html');
   response.end(`<!doctype html><title>${host}</title><textarea style="width:400px;height:200px"></textarea>` +
     (host.startsWith('asks') ? `<script>${asks}</script>` : '') +
+    (host.startsWith('stores') ? `<script>navigator.serviceWorker.register('/own-worker.js'); navigator.serviceWorker.ready.then(() => { document.title = 'ready'; });</script>` : '') +
+    (request.url.startsWith('/frame-of-listed') ? `<iframe src="http://${listed[1]}:${port}/framed"></iframe>` : '') +
     (host.startsWith('frames') ? `<iframe src="http://short.localhost:${port}/framed"></iframe>` : '') +
     (host.startsWith('preloads') ? `<script type="speculationrules">{"prerender":[{"source":"list","urls":["http://short.preloads.localhost:${port}/ahead"],"eagerness":"immediate"}]}</script>` : ''));
 });
@@ -31,7 +43,10 @@ function check(name, ok, detail = '') {
 // Attached only to pages of Custos: a debugger keeps a worker awake, and stops
 // Chrome from loading pages ahead of time.
 async function browserWithCustos() {
-  const chrome = await start({ extra: ['--headless=new', '--host-resolver-rules=MAP *.localhost 127.0.0.1', '--disable-features=HttpsUpgrades'] });
+  // Chrome writes its index of the rules into the folder it loads, so each has its own.
+  const copy = mkdtempSync(path.join(tmpdir(), 'custos-copy-'));
+  cpSync(path.join(root, 'dist-chrome'), copy, { recursive: true, filter: file => !file.includes('_metadata') });
+  const chrome = await start({ extra: ['--headless=new', '--host-resolver-rules=MAP * 127.0.0.1', '--disable-features=HttpsUpgrades'] });
   const attach = async targetId => (await chrome.send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   const targets = async () => (await chrome.send('Target.getTargets', { filter: [{}] })).targetInfos;
   async function run(session, expression) {
@@ -39,7 +54,7 @@ async function browserWithCustos() {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
     return result.value;
   }
-  const { id } = await chrome.send('Extensions.loadUnpacked', { path: extension });
+  const { id } = await chrome.send('Extensions.loadUnpacked', { path: copy });
   const own = `chrome-extension://${id}/`;
   await sleep(1500);
   const { targetId } = await chrome.send('Target.createTarget', { url: own + 'options.html' });
@@ -57,18 +72,22 @@ async function browserWithCustos() {
   }
   const rules = list => send({ type: 'saveRules', rules: list.map(([domain, closeAfterSec, blockDurationSec]) => (
     { id: domain, domain, closeAfterSec, blockAfterClose: blockDurationSec > 0, blockDurationSec: blockDurationSec || 60, enabled: true })) });
-  return { chrome, id, own, attach, targets, run, ask, send, tabs, tab, open, awake, until, rules };
+  async function errors() {
+    const manager = await attach((await chrome.send('Target.createTarget', { url: 'chrome://extensions/' })).targetId);
+    await sleep(700);
+    return JSON.parse(await run(manager, `new Promise(resolve => chrome.developerPrivate.getExtensionInfo('${id}', resolve)).then(info => JSON.stringify([...info.manifestErrors, ...info.runtimeErrors].map(error => error.message)))`));
+  }
+  async function close() {
+    await chrome.close();
+    rmSync(copy, { recursive: true, force: true, maxRetries: 8, retryDelay: 400 });
+  }
+  return { chrome, close, own, attach, targets, ask, send, tab, open, awake, until, rules, errors };
 }
 
 async function shortLimits() {
   const b = await browserWithCustos();
   try {
-    const manager = await b.attach((await b.chrome.send('Target.createTarget', { url: 'chrome://extensions/' })).targetId);
-    await sleep(700);
-    const info = JSON.parse(await b.run(manager, `new Promise(resolve => chrome.developerPrivate.getExtensionInfo('${b.id}', resolve)).then(info => JSON.stringify({ manifest: info.manifestErrors, runtime: info.runtimeErrors }))`));
-    check('no errors in the manifest or at the start', !info.manifest.length && !info.runtime.length, [...info.manifest, ...info.runtime].map(error => error.message).join(' | '));
-
-    await b.rules([['short.localhost', 5, 12], ['asks.localhost', 4, 0], ['short.preloads.localhost', 1, 60]]);
+    await b.rules([['short.localhost', 5, 12], ['asks.localhost', 4, 0], ['short.preloads.localhost', 1, 60], ['stores.localhost', 3, 60]]);
     let opened = Date.now();
     const tab = await b.open(at('short'));
     const closed = await b.until(async () => !await b.tab(tab), 12);
@@ -113,7 +132,63 @@ async function shortLimits() {
     const preloads = await b.open(at('preloads'));
     await sleep(1200);
     check('a blocked page loaded ahead of time leaves the page in front alone', (await b.tab(preloads)).title === 'preloads.localhost' && !requests.includes('short.preloads.localhost/ahead'));
-  } finally { await b.chrome.close(); }
+
+    // A site that answers from a worker of its own gets past the rules.
+    const stores = await b.open(at('stores'));
+    const ready = await b.until(async () => (await b.tab(stores))?.title === 'ready', 2.5);
+    await b.until(async () => !await b.tab(stores), 6);
+    const stored = await b.open(at('stores'));
+    check('a blocked site that opens from what it stored is sent away', ready && await b.until(async () => (await b.tab(stored))?.url.startsWith(b.own + 'blocked.html?domain=stores.localhost'), 3), (await b.tab(stored))?.url.split('?')[0]);
+  } finally { await b.close(); }
+}
+
+// Every new installation starts with the adult list on.
+async function lists() {
+  const b = await browserWithCustos();
+  try {
+    const rulesets = () => b.ask('browser.declarativeNetRequest.getEnabledRulesets().then(ids => ids.sort().join())');
+    check('a new installation blocks adult sites', await b.until(async () => await rulesets() === 'adult', 6), await rulesets());
+    const site = (domain, rest = '/') => `http://${domain}:${port}${rest}`;
+    const before = requests.length;
+    const stopper = await b.attach((await b.targets()).find(target => target.url.startsWith(b.own + 'options.html')).targetId);
+    await b.chrome.send('ServiceWorker.enable', {}, stopper);
+    for (const [name, address, asleep] of [['a listed site', site(listed[0])], ['a part of it', site('www.' + listed[0], '/a?b=1#c')], ['a listed site, with the worker stopped', site(listed[2]), true]]) {
+      if (asleep) await b.chrome.send('ServiceWorker.stopAllWorkers', {}, stopper);
+      const id = await b.open(address);
+      const named = await b.until(async () => { const { url, title } = await b.tab(id); return url.startsWith(b.own + 'blocked.html?reason=adult&domain=' + (asleep ? listed[2] : listed[0])) && title.startsWith(asleep ? listed[2] : listed[0]); }, 4);
+      check('blocked, and named on the block page: ' + name, named, named ? '' : (await b.tab(id)).url.split('?')[1]);
+      await b.ask(`browser.tabs.remove(${id})`);
+    }
+    await b.open(site('free.test', '/frame-of-listed'));
+    const similar = await b.open(site('not' + listed[0]));
+    await sleep(700);
+    const asked = requests.slice(before).filter(url => !url.endsWith('/favicon.ico'));
+    check('nothing of a listed site was asked for, not even in a frame', asked.length === 2 && asked[0] === 'free.test/frame-of-listed' && asked[1] === 'not' + listed[0] + '/', asked.length + ' requests');
+    check('a name that only ends in the same way opens', (await b.tab(similar)).title === 'not' + listed[0]);
+
+    const searches = [['www.google.com', '/search?q=a', 'safe=active'], ['www.google.com.br', '/search?safe=active&q=a&safe=off', 'safe=active'], ['www.bing.com', '/images/search?q=a&adlt=off', 'adlt=strict'],
+      ['duckduckgo.com', '/?q=a&kp=-2', 'kp=1'], ['search.brave.com', '/search?q=a', 'safesearch=strict']];
+    // What Chrome asks for in the end; these sites themselves are not there.
+    await b.ask(`browser.webRequest.onBeforeRequest.addListener(({ url }) => { globalThis.asked = url; }, { urls: ['<all_urls>'], types: ['main_frame'] })`);
+    const search = async (host, rest) => {
+      const id = await b.open(site(host, rest));
+      await sleep(500);
+      await b.ask(`browser.tabs.remove(${id})`);
+      return b.ask('new URL(asked).search');
+    };
+    check('without SafeSearch a search stays as it is', await search(...searches[0]) === '?q=a');
+    await b.send({ type: 'saveAdultSites', enabled: true, safeSearch: true });
+    for (const [host, rest, wanted] of searches) {
+      const query = await search(host, rest);
+      const key = wanted.split('=')[0];
+      check('SafeSearch on ' + host, query.includes('q=a') && query.split('&').filter(part => part.replace('?', '').startsWith(key + '=')).join() === wanted, query);
+    }
+    await b.send({ type: 'saveAdultSites', enabled: false });
+    const off = await b.open(site(listed[0]));
+    check('with the protection off, a listed site opens', await rulesets() === '' && await b.until(async () => (await b.tab(off)).title === listed[0], 4));
+    const info = await b.errors();
+    check('no errors in the manifest or along the way', !info.length, info.join(' | '));
+  } finally { await b.close(); }
 }
 
 // The worker sleeps while the time runs: everything has to come back by itself.
@@ -144,10 +219,10 @@ async function sleepingWorker() {
     const over = await b.until(async () => (await b.ask('browser.declarativeNetRequest.getDynamicRules()')).length === 0, 15);
     const late = Date.now() - blocks['long.localhost'].until;
     check('and ends with the worker stopped', asleepAgain && over && late > -50 && late < 2500, late + ' ms late');
-  } finally { await b.chrome.close(); }
+  } finally { await b.close(); }
 }
 
-const outcomes = await Promise.allSettled([shortLimits(), sleepingWorker()]);
+const outcomes = await Promise.allSettled([shortLimits(), sleepingWorker(), lists()]);
 for (const { reason } of outcomes) if (reason) check('the run came to its end', false, reason.stack);
 server.close();
 server.closeAllConnections();

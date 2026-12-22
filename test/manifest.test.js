@@ -25,6 +25,8 @@ test('the Chrome package has the same version, pages and content scripts, and as
   assert.ok(chrome.permissions.includes('declarativeNetRequestWithHostAccess'));
   assert.deepEqual(chrome.permissions.filter(name => /Blocking|FilterResponse|^menus$/.test(name)), []);
 
+  assert.deepEqual(chrome.declarative_net_request.rule_resources.map(({ id, enabled }) => [id, enabled]), [['adult', false], ['safesearch', false]]);
+
   // Every icon is a PNG of the size it is listed under.
   for (const [size, file] of [...Object.entries(chrome.icons), ...Object.entries(chrome.action.default_icon)]) {
     const png = fs.readFileSync(path.join(__dirname, '..', file));
