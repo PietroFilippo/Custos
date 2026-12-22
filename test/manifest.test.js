@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const manifest = require('../manifest.json');
 
 test('extension CSP permits the bundled classifier WebAssembly runtime', () => {
@@ -22,6 +24,13 @@ test('the Chrome package has the same version, pages and content scripts, and as
   assert.equal(chrome.minimum_chrome_version, '153');
   assert.ok(chrome.permissions.includes('declarativeNetRequestWithHostAccess'));
   assert.deepEqual(chrome.permissions.filter(name => /Blocking|FilterResponse|^menus$/.test(name)), []);
+
+  // Every icon is a PNG of the size it is listed under.
+  for (const [size, file] of [...Object.entries(chrome.icons), ...Object.entries(chrome.action.default_icon)]) {
+    const png = fs.readFileSync(path.join(__dirname, '..', file));
+    assert.equal(png.toString('latin1', 1, 4), 'PNG');
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [Number(size), Number(size)], file);
+  }
 
   // The worker loads the same scripts in the same order, with Chrome's own ways just before the last.
   const loaded = [];

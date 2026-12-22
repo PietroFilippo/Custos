@@ -21,7 +21,7 @@ Both packages come from this tree: `npm run build` writes `dist/` for Firefox an
 - **X's labels can be read while signed in.** In the second signed-in run of the test extension (21 December) it read all 70 replies, knew all 159 marked pictures before they entered the page, and X worked as usual. No account-level warning came up, so matching one across replies is proven only on a stand-in. X leaves as much unmarked in Chrome as in Firefox, so the classifier has to be on here too.
 - **Timers, blocks and locks work.** The backup alarm is set to the exact second. A timed block stands as a rule of the browser, which also counts while the worker sleeps; an alarm takes it away at the end. The websites' time comes from an event that tells which answers are from the cache. Chrome runs a page's listeners in the order they came, so keeping it from asking "Leave site?" needs a way of its own.
 - **Tried in Chrome 159** (`tools/live/chrome-timers.mjs`): limits of 5 and 40 seconds held to 0.2 seconds, the longer one with the worker stopped twice, and blocks ended less than 0.1 seconds late. In private windows, once the user allows Custos there, limits and blocks hold as well; a blocked site shows Chrome's own error page instead of Custos's. A page that hangs at its limit stays open until it reacts, and does not hold up the rest.
-- **Still missing:** the adult list and SafeSearch as rules, X's replies, the classifier, the right-click menu, PNG icons, and texts that name Firefox.
+- **Still missing:** the adult list and SafeSearch as rules, X's replies, the classifier, the right-click menu, and texts that name Firefox.
 
 ## Previous milestone: 0.5.4
 
