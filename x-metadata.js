@@ -17,6 +17,9 @@
     }
   }
 
+  // X's client of late 2026 writes this field with underscores.
+  const visibilityResults = node => node.media_visibility_results ?? node.mediaVisibilityResults;
+
   function containsAgeVerificationPrompt(value, depth = 0, seen = new Set()) {
     if (!value || typeof value !== 'object' || depth > 8 || seen.has(value)) return false;
     seen.add(value);
@@ -312,7 +315,7 @@
     function inspect(node) {
       if (!node || typeof node !== 'object' || seen.has(node)) return;
       seen.add(node);
-      if (containsAgeVerificationPrompt(node.mediaVisibilityResults)) {
+      if (containsAgeVerificationPrompt(visibilityResults(node))) {
         const tweetId = tweetIdFromNode(node.tweet);
         if (tweetId) tweetIds.add(tweetId);
       }
@@ -564,10 +567,11 @@
         }
       }
 
-      const mvr = node.mediaVisibilityResults;
+      // X's own blur over the media of the post inside this node.
+      const mvr = visibilityResults(node);
       let pairedTweetSensitive = false;
       if (mvr && typeof mvr === 'object') {
-        pairedTweetSensitive = containsSensitivityMarker(mvr);
+        pairedTweetSensitive = !!mvr.blurred_image_interstitial || containsSensitivityMarker(mvr);
         if (ageVerificationTweetIds && containsAgeVerificationPrompt(mvr)) {
           const id = tweetIdFromNode(node.tweet);
           if (id) ageVerificationTweetIds.add(id);
