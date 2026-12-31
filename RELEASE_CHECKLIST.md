@@ -40,7 +40,7 @@ This script does not evaluate video sampling/aggregation or live X labels/DOM be
 - Confirm safe media remains hidden while pending and becomes visible only after a safe verdict.
 - Confirm X-labelled and model-flagged media remain protected. Image-check failures should stay covered and retry. Unavailable/incomplete video checks must retain a flagged thumbnail. A video of which neither thumbnail nor frames could be checked stays covered for two more tries and is then shown.
 - On a profile's Media tab and in a Media search, let the tiles settle and open a few: a hidden video must stay hidden once opened, and a video whose thumbnail its author chose (its picture's address has `/media/`, like a photo's) must list checked frames in Why hidden? or in the live report. Include drawn and 3D-rendered adult videos, not only filmed ones.
-- Recheck the earlier false positives in Balanced and Lenient: the Coltrane post `2101422716305744244` and the posts under “Video false-positive investigation” in `docs/PROJECT_STATUS.md` must all be shown. The scores listed there are the old model's. With the current one, the four that are still public stay below 0.02, except the last (0.36, which only Strict hides).
+- Recheck the earlier false positives in Balanced and Lenient: they must all be shown. Keep their addresses outside Git.
 - Check Why hidden for X labels, individual images, video frames, thumbnail fallback, manual choices, flagged-account replies, and failures. Clicking controls must not navigate or open the painting viewer.
 - Profile protection: with "Flagged accounts only", confirm pictures and banners of accounts X flags as sensitive are blurred in timelines, replies, hover cards, follow lists, DMs, and profile pages, and nobody else's are. With "Everyone except accounts I follow", confirm every unfollowed picture is blurred, followed unflagged accounts and your own picture stay clear, and a followed flagged account stays blurred. Clicking a blurred picture or banner opens nothing; a flagged author's avatar stays beside an aliased name, with one alias and no overlap with the post text. Verify where X currently delivers the following flag, avatar, and banner fields in live responses.
 - Hover over an aliased name, its @handle, and a mention, and open their hover cards: the real name and handle must never appear, and the alias must stay.
@@ -81,13 +81,11 @@ On a real phone, with a temporary copy under an ID of its own, so that an instal
 
 ## Publishing on addons.mozilla.org (listed)
 
-First submission (Developer Hub):
-
-1. Tag the release commit (`git tag v0.5.5`) and push the tag. Build `artifacts/custos-0.5.5.zip` (`npm run package`) and `artifacts/custos-0.5.5-source.zip` (`npm run package:source`) from that commit.
-2. In the [Developer Hub](https://addons.mozilla.org/developers/), choose **Submit a New Add-on** → **On this site**, upload the package, and select **Firefox** and **Firefox for Android**.
-3. Answer **Yes** to “Do you need to submit source code?” and upload the source archive.
-4. Fill in the listing from [docs/AMO_LISTING.md](docs/AMO_LISTING.md): summary, description (with the false-positive note), categories, tags, MIT license, homepage, support site, privacy policy (`PRIVACY.md`), screenshots, and the notes for reviewers.
+1. Bump `version` in `manifest.json` and `package.json`, and repeat the gates above.
+2. Tag the release commit (`git tag v0.5.5`) and push the tag. Build `artifacts/custos-0.5.5.zip` (`npm run package`) and `artifacts/custos-0.5.5-source.zip` (`npm run package:source`) from that commit.
+3. Either upload in the Developer Hub (**Upload New Version**, with the new source archive) or set `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET` only in the shell environment and run `npx web-ext sign --source-dir dist --channel listed --upload-source-code artifacts/custos-<version>-source.zip --api-key $WEB_EXT_API_KEY --api-secret $WEB_EXT_API_SECRET`.
+4. Bring the listing in step with [docs/AMO_LISTING.md](docs/AMO_LISTING.md), which also says what the upload does not set.
 5. After approval, install Custos from its AMO page in a clean profile and smoke-test timers, adult blocking, X protection, and an upgrade from the previous version.
 6. Publish release notes on GitHub Releases for the tag, with the model version and the false-positive disclosure.
 
-Later versions: bump `version` in `manifest.json` and `package.json`, repeat the gates above, then either upload in the Developer Hub (**Upload New Version**, with the new source archive) or set `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` only in the shell environment and run `npx web-ext sign --source-dir dist --channel listed --upload-source-code artifacts/custos-<version>-source.zip --api-key $AMO_JWT_ISSUER --api-secret $AMO_JWT_SECRET`. Never change the add-on ID, or installed copies stop receiving updates.
+Never change the add-on ID, or installed copies stop receiving updates.
