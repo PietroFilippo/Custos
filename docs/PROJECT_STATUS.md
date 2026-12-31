@@ -14,6 +14,16 @@
 - In throwaway profiles of Zen 1.27.1b, signed out on X, all 11 post pictures of a profile page were invisible in 0.5.4 with labels only and with protection off. In 0.5.5 they show in all three modes, on a profile and on a post. With labels only and with the classifier, posts that the check labels are still covered. The layout for phones was checked with labels only.
 - Open: whether X clears `<html>` for signed-in visitors too. In the signed-in reports up to 17 December, and on two pages in Chrome on 21 December, it did not.
 
+## In progress: Custos for Chrome
+
+Both packages come from this tree: `npm run build` writes `dist/` for Firefox and `dist-chrome/`. The Chrome one has the same files, a manifest derived from Firefox's (`scripts/chrome-manifest.mjs`), a worker that loads the same background scripts, and `chrome/platform.js` with what Chrome does another way. It needs Chrome 153, the first with alarms shorter than half a minute. Nothing of it is in the Firefox package.
+
+- **X's labels can be read while signed in.** In the second signed-in run of the test extension (21 December) it read all 70 replies, knew all 159 marked pictures before they entered the page, and X worked as usual. No account-level warning came up, so matching one across replies is proven only on a stand-in. X leaves as much unmarked in Chrome as in Firefox, so the classifier has to be on here too.
+- **Timers, blocks and locks work.** The backup alarm is set to the exact second. A timed block stands as a rule of the browser, which also counts while the worker sleeps; an alarm takes it away at the end. The websites' time comes from an event that tells which answers are from the cache. Chrome runs a page's listeners in the order they came, so keeping it from asking "Leave site?" needs a way of its own.
+- **Tried in Chrome 159** (`tools/live/chrome-check.mjs`): limits of 5 and 40 seconds held to 0.2 seconds, the longer one with the worker stopped twice, and blocks ended less than 0.1 seconds late. In private windows, once the user allows Custos there, limits and blocks hold as well; a blocked site shows Chrome's own error page instead of Custos's. A page that hangs at its limit stays open until it reacts, and does not hold up the rest.
+- **The adult list and SafeSearch work, as rules that come with the package** (`scripts/chrome-rules.mjs`, written to `dist-chrome/rules/` by the build). The whole list is one rule for pages and one for frames, about 40 MB of JSON, and Chrome takes two to three seconds to read it once, at the installation. The worker switches the rules with the settings, and again after an update, over which Chrome forgets them. The rule cannot tell the block page which site it was, so the worker does; the package therefore needs no store ID and works in any store. In real Chrome no request reached a listed site, also with the worker stopped, and all four search engines got their strictest setting. Weaker than in Firefox: searches that DuckDuckGo's HTML and Lite pages send as a form stay as they are.
+- **Still missing:** X's replies, the classifier, the right-click menu, and texts that name Firefox.
+
 ## Previous milestone: 0.5.2
 
 0.5.2 makes Custos work properly in Firefox for Android, and new installations start protected. AMO had offered Custos to phones since 0.5.0 by accident, without anybody having tried it. Version 0.5.1 was tried on a real phone first (Galaxy A35, Android 16, Firefox 162): timers, adult-site blocking, and the covers on X mostly worked; holding to reveal, the frames of videos, and timers in the background did not.
@@ -87,6 +97,8 @@ Known limits:
 - The domain list cannot identify every adult page or newly created domain. SafeSearch covers four engines only. The settings lock does not prevent browser-level add-on disabling/removal or a user editing their own profile.
 
 ## Release
+
+0.5.5 is public on addons.mozilla.org since 19 December 2026 (tag `v0.5.5`), as an update of the listed add-on, with the source archive. The signed files were tested in Firefox 162.0.1: the update from 0.5.4 keeps rules, settings and locks, post media shows again on X with labels only and with protection off, and a fresh install starts protected.
 
 0.5.4 is public on addons.mozilla.org since 17 December 2026 (tag `v0.5.4`), as an update of the listed add-on, with the source archive and an updated privacy policy. 0.5.3 was public from 16 December 2026 (tag `v0.5.3`).
 

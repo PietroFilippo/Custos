@@ -1,13 +1,16 @@
 const params = new URLSearchParams(location.search);
-const domain = params.get('domain') || '';
+let domain = params.get('domain') || '';
 const parsedUntil = Number.parseInt(params.get('until') || '', 10);
 let until = Number.isFinite(parsedUntil) ? parsedUntil : 0;
 const adult = params.get('reason') === 'adult';
 const unavailable = params.get('unavailable') === '1';
 
 const $ = id => document.getElementById(id);
-$('domain').textContent = domain;
-document.title = `${domain || 'Site'} blocked · Custos`;
+function nameSite() {
+  $('domain').textContent = domain;
+  document.title = `${domain || 'Site'} blocked · Custos`;
+}
+nameSite();
 // Firefox for Android opens settings in one more tab every time, and unseen when
 // this page is open inside another app. There they take this page's place.
 const onAndroid = !browser.windows;
@@ -54,6 +57,12 @@ function announceAdultBlock() {
 async function renderAdultBlock() {
   const s = await fetchState();
   if (!s) return;
+  // In Chrome the page opens without the name of the site.
+  if (!domain && s.blockedSite) {
+    domain = s.blockedSite;
+    nameSite();
+    history.replaceState(null, '', '?reason=adult&domain=' + encodeURIComponent(domain));
+  }
   const config = s.adultSites || {};
   const recovered = unavailable && config.enabled && !config.error;
   $('card').classList.toggle('expired', !config.enabled || recovered);

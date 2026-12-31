@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Custos label test",
+  "version": "1.1",
+  "description": "Checks for a few minutes whether Custos can read X's warning labels in Chrome. Remove it afterwards.",
+  "minimum_chrome_version": "153",
+  "permissions": ["alarms", "sidePanel", "storage", "unlimitedStorage", "webRequest"],
+  "host_permissions": ["*://x.com/*", "*://*.x.com/*", "*://twitter.com/*", "*://*.twitter.com/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "panel.html" },
+  "action": { "default_title": "Custos label test" },
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "content_scripts": [
+    {
+      "matches": ["*://x.com/*", "*://*.x.com/*", "*://twitter.com/*", "*://*.twitter.com/*"],
+      "css": ["cover.css"],
+      "js": ["scramble.js", "x-metadata.js", "labels.js", "page-reader.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://x.com/*", "*://*.x.com/*", "*://twitter.com/*", "*://*.twitter.com/*"],
+      "js": ["page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

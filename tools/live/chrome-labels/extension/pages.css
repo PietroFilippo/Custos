@@ -1,0 +1,18 @@
+main { max-width: 560px; margin: 0 auto; padding: 48px 24px; display: grid; gap: 18px; }
+.panel main { padding: 16px; gap: 14px; }
+h1 { font-size: 20px; }
+h2 { font-size: 15px; }
+.panel h1 { font-size: 16px; }
+ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+button.primary-action { justify-self: start; }
+.help { color: var(--muted); font-size: 13px; }
+.notice { border: 1px solid var(--warn-border); background: var(--warn-soft); color: var(--warn); border-radius: var(--radius-s); padding: 10px 12px; font-size: 13px; }
+#steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+#steps li { display: grid; grid-template-columns: 18px 1fr; column-gap: 10px; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: var(--radius-s); background: var(--card); font-size: 13px; }
+#steps li::before { content: ""; width: 14px; height: 14px; margin-top: 2px; border: 2px solid var(--control-border); border-radius: 50%; grid-row: span 2; }
+#steps li span { color: var(--muted); grid-column: 2; }
+#steps li.done::before { border-color: var(--ok); background: var(--ok); }
+#steps li.done { border-color: var(--ok-strong-border); }
+#finish, #done { display: grid; gap: 10px; border-top: 1px solid var(--panel-border); padding-top: 14px; }
+textarea { font: inherit; font-size: 13px; width: 100%; resize: vertical; color: var(--text); background: var(--control-bg); border: 1px solid var(--control-border); border-radius: var(--radius-s); padding: 8px 10px; }
+.buttons { display: flex; gap: 8px; }
